@@ -1,0 +1,448 @@
+//! The HTTP side of the CLI: one client for the API (which carries the API
+//! key) and one for signed download links (which never does).
+
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use url::{Host, Url};
+
+use crate::error::CliError;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const USER_AGENT: &str = concat!("spine-cli/", env!("CARGO_PKG_VERSION"));
+/// Error bodies are short; anything longer than this is not read.
+const MAX_ERROR_BODY: u64 = 64 * 1024;
+
+/// A failed API call, before it is turned into the message the user sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiError {
+    /// The server answered with a status outside 2xx.
+    Status {
+        status: u16,
+        detail: Option<String>,
+        method: &'static str,
+        path: String,
+    },
+    Timeout {
+        base_url: String,
+    },
+    Connection {
+        base_url: String,
+        reason: String,
+    },
+    /// A 2xx answer whose body was not what the contract promises.
+    BadResponse {
+        reason: String,
+        method: &'static str,
+        path: String,
+    },
+}
+
+impl ApiError {
+    /// One line that says what went wrong, for callers that add their own
+    /// headline.
+    pub fn summary(&self) -> String {
+        match self {
+            ApiError::Status {
+                status,
+                detail,
+                method,
+                path,
+            } => {
+                let detail = detail.as_deref().unwrap_or("The request failed");
+                format!("{detail} (HTTP {status} from {method} {path})")
+            }
+            ApiError::Timeout { base_url } => {
+                format!("The request to {base_url} timed out")
+            }
+            ApiError::Connection { base_url, reason } => {
+                format!("Could not reach {base_url}: {reason}")
+            }
+            ApiError::BadResponse {
+                reason,
+                method,
+                path,
+            } => format!("Unexpected response from {method} {path}: {reason}"),
+        }
+    }
+}
+
+impl From<ApiError> for CliError {
+    fn from(error: ApiError) -> Self {
+        let (message, hint): (String, Option<&str>) = match &error {
+            ApiError::Status { status, .. } => match status {
+                400 => ("The request was not accepted".into(), None),
+                401 => (
+                    "Authentication failed".into(),
+                    Some("The API key was rejected. Check it, or log in again with 'spine auth login'."),
+                ),
+                402 => (
+                    "Billing problem".into(),
+                    Some("The account cannot pay for this request. See 'spine billing balance'."),
+                ),
+                403 => (
+                    "Permission denied".into(),
+                    Some("This credential is not allowed to do that."),
+                ),
+                404 => ("Not found".into(), None),
+                422 => ("The server rejected the input".into(), None),
+                429 => (
+                    "Rate limit reached".into(),
+                    Some("Wait a moment, then try again."),
+                ),
+                500..=599 => (
+                    "The server could not handle the request".into(),
+                    Some("This is a problem on the server side. Try again later."),
+                ),
+                other => (format!("The request failed (HTTP {other})"), None),
+            },
+            ApiError::Timeout { .. } => (
+                "The request timed out".into(),
+                Some("Check the network connection, then try again."),
+            ),
+            ApiError::Connection { .. } => (
+                "Could not connect to Spine".into(),
+                Some("Check the network connection and SPINE_BASE_URL."),
+            ),
+            ApiError::BadResponse { .. } => {
+                ("The server returned an unexpected response".into(), None)
+            }
+        };
+        let mut details = String::new();
+        if let Some(hint) = hint {
+            details.push_str(hint);
+            details.push('\n');
+        }
+        details.push_str("Details: ");
+        details.push_str(&error.summary());
+        CliError::with_details(message, details)
+    }
+}
+
+/// Client for the Spine API. Every request carries the API key in the
+/// `X-API-Key` header and goes to the configured base URL only: redirects
+/// are not followed, so the key cannot be forwarded to another host.
+pub struct ApiClient {
+    agent: ureq::Agent,
+    base: Url,
+    base_display: String,
+    api_key: String,
+}
+
+impl ApiClient {
+    pub fn new(base_url: &str, api_key: &str) -> Result<Self, CliError> {
+        let base = Url::parse(base_url).map_err(|e| {
+            CliError::with_details(
+                "The Spine base URL is not valid",
+                format!("{base_url}: {e}. Check SPINE_BASE_URL."),
+            )
+        })?;
+        ensure_safe_transport(&base).map_err(|reason| {
+            CliError::with_details(
+                "Refusing to send the API key over an unencrypted connection",
+                format!("{reason} Check SPINE_BASE_URL."),
+            )
+        })?;
+        if api_key.is_empty() || !api_key.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(CliError::with_details(
+                "The API key is not valid",
+                "An API key is a single run of printable characters without spaces.",
+            ));
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .redirects(0)
+            .user_agent(USER_AGENT)
+            .build();
+        Ok(Self {
+            agent,
+            base,
+            base_display: base_url.to_string(),
+            api_key: api_key.to_string(),
+        })
+    }
+
+    /// `GET` a JSON document. `segments` are path segments below the base
+    /// URL; each is percent-encoded.
+    pub fn get_json(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Value, ApiError> {
+        let path = display_path(segments);
+        let response = self.request("GET", segments, query, None)?;
+        let body = response.into_string().map_err(|e| ApiError::BadResponse {
+            reason: e.to_string(),
+            method: "GET",
+            path: path.clone(),
+        })?;
+        serde_json::from_str(&body).map_err(|e| ApiError::BadResponse {
+            reason: format!("the body is not JSON ({e})"),
+            method: "GET",
+            path,
+        })
+    }
+
+    /// Send a request whose success carries no body worth reading.
+    pub fn send(
+        &self,
+        method: &'static str,
+        segments: &[&str],
+        body: Option<&Value>,
+    ) -> Result<(), ApiError> {
+        self.request(method, segments, &[], body).map(|_| ())
+    }
+
+    fn request(
+        &self,
+        method: &'static str,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<ureq::Response, ApiError> {
+        let path = display_path(segments);
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("the base URL was checked to be http(s)")
+            .pop_if_empty()
+            .extend(segments);
+        for (name, value) in query {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+        let request = self
+            .agent
+            .request_url(method, &url)
+            .set("X-API-Key", &self.api_key)
+            .set("Accept", "application/json");
+        let outcome = match body {
+            Some(body) => request
+                .set("Content-Type", "application/json")
+                .send_string(&body.to_string()),
+            None => request.call(),
+        };
+        match outcome {
+            Ok(response) if (200..300).contains(&response.status()) => Ok(response),
+            // With redirects off, a 3xx arrives here as an ordinary response.
+            Ok(response) => Err(ApiError::Status {
+                status: response.status(),
+                detail: Some("The server answered with a redirect, which is not followed".into()),
+                method,
+                path,
+            }),
+            Err(ureq::Error::Status(status, response)) => Err(ApiError::Status {
+                status,
+                detail: read_detail(response),
+                method,
+                path,
+            }),
+            Err(ureq::Error::Transport(transport)) => {
+                let reason = transport.to_string();
+                if reason.contains("timed out") {
+                    Err(ApiError::Timeout {
+                        base_url: self.base_display.clone(),
+                    })
+                } else {
+                    Err(ApiError::Connection {
+                        base_url: self.base_display.clone(),
+                        reason,
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// Client for signed download links. It sends no API key and follows
+/// redirects, since such links usually point at a storage service.
+pub fn download_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout_read(DOWNLOAD_READ_TIMEOUT)
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+/// Check a download link before fetching it: HTTPS, or HTTP on this machine.
+pub fn parse_download_url(raw: &str) -> Result<Url, CliError> {
+    let url = Url::parse(raw).map_err(|e| {
+        CliError::with_details(
+            "The server returned a download link that is not a valid URL",
+            e.to_string(),
+        )
+    })?;
+    ensure_safe_transport(&url).map_err(|reason| {
+        CliError::with_details("Refusing to follow an unencrypted download link", reason)
+    })?;
+    Ok(url)
+}
+
+/// Read a typed value out of a JSON document the server returned.
+pub fn decode<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, CliError> {
+    T::deserialize(value).map_err(|e| {
+        CliError::with_details(
+            "The server returned an unexpected response",
+            format!("{what}: {e}"),
+        )
+    })
+}
+
+/// HTTPS is required, except for a server on this machine (local testing).
+fn ensure_safe_transport(url: &Url) -> Result<(), String> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback(url) => Ok(()),
+        "http" => Err(format!(
+            "{} uses plain HTTP, which is only allowed for a server on this machine.",
+            url.host_str().unwrap_or("the host")
+        )),
+        other => Err(format!("The scheme '{other}' is not supported; use https.")),
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost" || domain.ends_with(".localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+fn display_path(segments: &[&str]) -> String {
+    format!("/{}", segments.join("/"))
+}
+
+fn read_detail(response: ureq::Response) -> Option<String> {
+    use std::io::Read;
+    let mut body = String::new();
+    response
+        .into_reader()
+        .take(MAX_ERROR_BODY)
+        .read_to_string(&mut body)
+        .ok()?;
+    error_detail(&body)
+}
+
+/// The message in an error body. Errors come as `{"detail": "..."}`; a
+/// list of validation problems (`{"detail": [{"loc": [...], "msg": "..."}]}`)
+/// is flattened into one line.
+pub fn error_detail(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    match value.get("detail")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(validation_item).collect();
+            (!parts.is_empty()).then(|| parts.join("; "))
+        }
+        Value::Null => None,
+        other => Some(other.to_string()),
+    }
+}
+
+fn validation_item(item: &Value) -> String {
+    let Some(message) = item.get("msg").and_then(Value::as_str) else {
+        return match item {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+    };
+    let location: Vec<String> = item
+        .get("loc")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| match part {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if location.is_empty() {
+        message.to_string()
+    } else {
+        format!("{}: {message}", location.join("."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_string_is_returned_as_is() {
+        assert_eq!(
+            error_detail(r#"{"detail": "Invalid API key"}"#).as_deref(),
+            Some("Invalid API key")
+        );
+    }
+
+    #[test]
+    fn validation_lists_are_flattened() {
+        let body = r#"{"detail": [
+            {"loc": ["query", "starting_on"], "msg": "must be on an hour boundary", "type": "value_error"},
+            {"loc": ["query", "ending_before"], "msg": "too far"}
+        ]}"#;
+        assert_eq!(
+            error_detail(body).as_deref(),
+            Some("query.starting_on: must be on an hour boundary; query.ending_before: too far")
+        );
+    }
+
+    #[test]
+    fn bodies_without_a_detail_give_nothing() {
+        assert_eq!(error_detail("<html>bad gateway</html>"), None);
+        assert_eq!(error_detail(r#"{"error": "x"}"#), None);
+        assert_eq!(error_detail(r#"{"detail": null}"#), None);
+    }
+
+    #[test]
+    fn plain_http_is_only_accepted_for_this_machine() {
+        for ok in [
+            "https://api.example.com",
+            "http://127.0.0.1:8080",
+            "http://localhost:3000/prefix",
+            "http://[::1]:9000",
+        ] {
+            assert!(ApiClient::new(ok, "key").is_ok(), "{ok}");
+        }
+        for bad in ["http://api.example.com", "http://10.0.0.5:8080", "ftp://x"] {
+            let error = ApiClient::new(bad, "key").err().expect(bad);
+            assert_eq!(
+                error.message,
+                "Refusing to send the API key over an unencrypted connection"
+            );
+        }
+    }
+
+    #[test]
+    fn keys_that_cannot_be_a_header_value_are_refused() {
+        for bad in ["", "two words", "line\nbreak", "tab\tkey"] {
+            assert!(ApiClient::new("https://api.example.com", bad).is_err());
+        }
+    }
+
+    #[test]
+    fn download_links_are_checked_too() {
+        assert!(parse_download_url("https://storage.example/a?sig=1").is_ok());
+        assert!(parse_download_url("http://127.0.0.1:9/a").is_ok());
+        assert!(parse_download_url("http://storage.example/a").is_err());
+        assert!(parse_download_url("not a url").is_err());
+    }
+
+    #[test]
+    fn status_errors_become_readable_messages() {
+        let error: CliError = ApiError::Status {
+            status: 401,
+            detail: Some("Invalid API key".into()),
+            method: "GET",
+            path: "/v1/auth/whoami".into(),
+        }
+        .into();
+        assert_eq!(error.message, "Authentication failed");
+        let details = error.details.unwrap();
+        assert!(details.contains("Invalid API key (HTTP 401 from GET /v1/auth/whoami)"));
+        assert_eq!(error.exit_code, 1);
+    }
+}

@@ -1,0 +1,326 @@
+//! The command tree and its help text.
+
+use std::path::PathBuf;
+
+use clap::{ArgGroup, Parser, Subcommand};
+
+use crate::output::Format;
+use crate::paths::CheckpointKind;
+
+const ENVIRONMENT_HELP: &str = "\
+Environment:
+  SPINE_API_KEY           API key to use; takes precedence over the stored credential
+  SPINE_BASE_URL          API base URL (default: https://api.mythein.com)
+  SPINE_CONSOLE_URL       Web console base URL (default: https://mythein.com)
+  SPINE_CREDENTIALS_FILE  Credentials file (default: ~/.spine/credentials.json)";
+
+const ENGINE_NOTE: &str = "\
+These commands use the training engine's part of the Spine API, which is \
+specified (docs/api.md in the source repository) but may not be served yet.";
+
+/// Command-line tool for the Spine training and serving API.
+#[derive(Debug, Parser)]
+#[command(
+    name = "spine",
+    version,
+    about,
+    after_help = ENVIRONMENT_HELP,
+    disable_help_subcommand = true,
+    max_term_width = 100
+)]
+pub struct Cli {
+    /// Output format
+    #[arg(
+        short = 'f',
+        long,
+        value_enum,
+        default_value_t = Format::Table,
+        global = true
+    )]
+    pub format: Format,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Manage authentication credentials
+    #[command(subcommand)]
+    Auth(AuthCommand),
+
+    /// View the balance, GPU prices and usage
+    #[command(subcommand)]
+    Billing(BillingCommand),
+
+    /// Manage checkpoints (needs the training engine API)
+    #[command(subcommand, after_help = ENGINE_NOTE)]
+    Checkpoint(CheckpointCommand),
+
+    /// Manage sessions (needs the training engine API)
+    #[command(subcommand, after_help = ENGINE_NOTE)]
+    Session(SessionCommand),
+
+    /// Show the version of this tool
+    Version,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Initiate the authentication flow to store credentials for the Spine SDK
+    ///
+    /// Prints the web console page that creates an API key named after this
+    /// machine, asks for the key (the input is hidden), checks it with the
+    /// server and stores it as the default credential. Refuses when a default
+    /// credential is already stored: log out first.
+    Login,
+
+    /// Clear stored Spine credentials
+    ///
+    /// Removes the default credential from this machine. The API key itself
+    /// stays active on the server unless --revoke is given; the command says
+    /// where it can be deleted.
+    Logout {
+        /// Also revoke the API key on the server, for every machine that uses it
+        #[arg(long)]
+        revoke: bool,
+    },
+
+    /// Check local credential availability and live access to Spine
+    ///
+    /// Exits with an error when no credential is available or the server
+    /// does not accept it.
+    Status,
+
+    /// Show the user and organization of the active credential
+    Whoami,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BillingCommand {
+    /// Show the prepaid balance
+    Balance,
+
+    /// Show the price of each GPU type per GPU-hour
+    Prices,
+
+    /// Show hourly GPU usage and its cost for a time window
+    ///
+    /// STARTING_ON (inclusive) and ENDING_BEFORE (exclusive) are RFC 3339
+    /// timestamps on UTC hour boundaries, for example 2026-12-01T00:00:00Z,
+    /// at most 14 days apart. A plain date such as 2026-12-01 means midnight
+    /// UTC. There is one row per hour, usage type, GPU type, base model,
+    /// session and user. The table shows the main columns and a total; JSON
+    /// and CSV carry every field the server returns. There are no filter
+    /// options: export the window and filter the CSV or JSON.
+    Usage {
+        /// Start of the window (inclusive)
+        starting_on: String,
+
+        /// End of the window (exclusive)
+        ending_before: String,
+
+        /// Write the rows as CSV to PATH instead of a table or JSON ('-' for standard output)
+        #[arg(long, value_name = "PATH")]
+        csv: Option<String>,
+    },
+
+    /// Show how much storage the organization's checkpoints take (needs the training engine API)
+    #[command(after_help = ENGINE_NOTE)]
+    CheckpointStorage {
+        /// Write the rows as CSV to PATH instead of a table or JSON ('-' for standard output)
+        #[arg(long, value_name = "PATH")]
+        csv: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CheckpointCommand {
+    /// List checkpoints
+    ///
+    /// With --run-id, lists the checkpoints of that training run; otherwise
+    /// the checkpoints of all runs, newest first.
+    List {
+        /// Only the checkpoints of this training run
+        #[arg(long, value_name = "ID")]
+        run_id: Option<String>,
+
+        /// Most checkpoints to show when listing all runs (0 shows all)
+        #[arg(long, default_value_t = 20, value_name = "N")]
+        limit: u64,
+    },
+
+    /// Show the details of a checkpoint
+    Info {
+        /// Checkpoint path, for example spine://<run-id>/weights/<name>
+        checkpoint_path: String,
+    },
+
+    /// Delete checkpoints permanently
+    ///
+    /// Give the checkpoints by path, or give --run-id to delete a training
+    /// run's checkpoints, optionally narrowed by --type, --before and
+    /// --after. The command lists what it will delete and asks before doing
+    /// it. Deleting cannot be undone.
+    #[command(group(ArgGroup::new("target").required(true).args(["checkpoint_paths", "run_id"])))]
+    Delete {
+        /// Checkpoint paths to delete
+        #[arg(value_name = "CHECKPOINT_PATH")]
+        checkpoint_paths: Vec<String>,
+
+        /// Delete the checkpoints of this training run
+        #[arg(long, value_name = "ID", conflicts_with = "checkpoint_paths")]
+        run_id: Option<String>,
+
+        /// With --run-id: only this kind of checkpoint
+        #[arg(
+            long = "type",
+            value_enum,
+            value_name = "TYPE",
+            conflicts_with = "checkpoint_paths"
+        )]
+        checkpoint_type: Option<CheckpointKind>,
+
+        /// With --run-id: only checkpoints created before this time (UTC; a date or RFC 3339)
+        #[arg(long, value_name = "TIME", conflicts_with = "checkpoint_paths")]
+        before: Option<String>,
+
+        /// With --run-id: only checkpoints created after this time (UTC; a date or RFC 3339)
+        #[arg(long, value_name = "TIME", conflicts_with = "checkpoint_paths")]
+        after: Option<String>,
+
+        /// Do not ask for confirmation
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+
+    /// Download the files of a checkpoint
+    ///
+    /// The files go into a new directory named after the checkpoint
+    /// (<run-id>_<kind>_<name>) inside the output directory. The server may
+    /// need a while to prepare them.
+    Download {
+        /// Checkpoint path, for example spine://<run-id>/weights/<name>
+        checkpoint_path: String,
+
+        /// Directory to create the checkpoint directory in (default: the current directory)
+        #[arg(short = 'o', long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Replace the checkpoint directory if it already exists
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Make a checkpoint usable by anyone who has its path
+    Publish {
+        /// Checkpoint path, for example spine://<run-id>/weights/<name>
+        checkpoint_path: String,
+    },
+
+    /// Make a published checkpoint private again
+    Unpublish {
+        /// Checkpoint path, for example spine://<run-id>/weights/<name>
+        checkpoint_path: String,
+    },
+
+    /// Set or remove the time after which a checkpoint is deleted
+    #[command(group(ArgGroup::new("change").required(true).args(["ttl", "remove"])))]
+    SetTtl {
+        /// Checkpoint path, for example spine://<run-id>/weights/<name>
+        checkpoint_path: String,
+
+        /// Expire the checkpoint this many seconds from now
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
+        ttl: Option<u64>,
+
+        /// Remove the expiry, so the checkpoint is kept until it is deleted
+        #[arg(long)]
+        remove: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionCommand {
+    /// Export the timeline of a session as a trace file
+    ///
+    /// The server builds a trace of the session's requests; this command
+    /// waits for it and downloads it. With --url-only it prints the download
+    /// link instead, which expires.
+    ExportTrace {
+        /// Session ID
+        session_id: String,
+
+        /// File to write (default: ./<session-id>.trace)
+        #[arg(short = 'o', long, value_name = "PATH", conflicts_with = "url_only")]
+        output: Option<PathBuf>,
+
+        /// Print the download link instead of downloading the trace
+        #[arg(long)]
+        url_only: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_tree_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_format_option_is_accepted_before_and_after_the_command() {
+        for arguments in [
+            ["spine", "-f", "json", "auth", "whoami"],
+            ["spine", "auth", "whoami", "-f", "json"],
+            ["spine", "auth", "--format", "json", "whoami"],
+        ] {
+            let cli = Cli::try_parse_from(arguments).unwrap();
+            assert_eq!(cli.format, Format::Json);
+        }
+        let cli = Cli::try_parse_from(["spine", "auth", "whoami"]).unwrap();
+        assert_eq!(cli.format, Format::Table);
+    }
+
+    #[test]
+    fn delete_needs_paths_or_a_run_and_not_both() {
+        let parse = |arguments: &[&str]| {
+            Cli::try_parse_from(["spine", "checkpoint", "delete"].iter().chain(arguments))
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["spine://r/weights/1"]).is_ok());
+        assert!(parse(&["--run-id", "r"]).is_ok());
+        assert!(parse(&["--run-id", "r", "spine://r/weights/1"]).is_err());
+        assert!(parse(&["spine://r/weights/1", "--before", "2026-01-01"]).is_err());
+        assert!(parse(&[
+            "--run-id",
+            "r",
+            "--type",
+            "weights",
+            "--before",
+            "2026-01-01"
+        ])
+        .is_ok());
+        assert!(parse(&["--run-id", "r", "--type", "other"]).is_err());
+    }
+
+    #[test]
+    fn set_ttl_needs_exactly_one_of_ttl_and_remove() {
+        let parse = |arguments: &[&str]| {
+            Cli::try_parse_from(
+                ["spine", "checkpoint", "set-ttl", "spine://r/weights/1"]
+                    .iter()
+                    .chain(arguments),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--ttl", "3600"]).is_ok());
+        assert!(parse(&["--remove"]).is_ok());
+        assert!(parse(&["--ttl", "3600", "--remove"]).is_err());
+        assert!(parse(&["--ttl", "0"]).is_err());
+        assert!(parse(&["--ttl", "soon"]).is_err());
+    }
+}

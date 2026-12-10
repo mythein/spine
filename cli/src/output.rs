@@ -1,0 +1,351 @@
+//! Printing: tables for people, JSON and CSV for programs.
+
+use std::io::{self, ErrorKind, IsTerminal, Write};
+
+use clap::ValueEnum;
+use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
+use serde_json::{Map, Value};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
+
+use crate::error::{CliError, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    Table,
+    Json,
+}
+
+/// Write a line to standard output. A closed pipe (`spine ... | head`) ends
+/// the program quietly instead of with a panic.
+pub fn out(text: impl AsRef<str>) {
+    let mut stdout = io::stdout().lock();
+    if let Err(error) = writeln!(stdout, "{}", text.as_ref()) {
+        if error.kind() == ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+    }
+}
+
+/// Write a line to standard error (progress, prompts, notes).
+pub fn note(text: impl AsRef<str>) {
+    let _ = writeln!(io::stderr().lock(), "{}", text.as_ref());
+}
+
+pub fn print_json(value: &Value) {
+    out(serde_json::to_string_pretty(value).expect("a JSON value always serializes"));
+}
+
+/// A titled table. With no rows only the title is printed.
+pub struct TableView {
+    pub title: Option<String>,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl TableView {
+    pub fn new(columns: &[&str]) -> Self {
+        Self {
+            title: None,
+            columns: columns.iter().map(|c| c.to_string()).collect(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn properties(title: impl Into<String>) -> Self {
+        let mut view = Self::new(&["Property", "Value"]);
+        view.title = Some(title.into());
+        view
+    }
+
+    pub fn titled(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn row<I, S>(&mut self, cells: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.rows.push(cells.into_iter().map(Into::into).collect());
+    }
+
+    pub fn property(&mut self, name: &str, value: impl Into<String>) {
+        self.row([name.to_string(), value.into()]);
+    }
+
+    pub fn render(&self) -> String {
+        let mut text = String::new();
+        if let Some(title) = &self.title {
+            text.push_str(title);
+        }
+        if self.rows.is_empty() || self.columns.is_empty() {
+            return text;
+        }
+        let mut table = Table::new();
+        table.load_style(UTF8_FULL_CONDENSED);
+        if io::stdout().is_terminal() {
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+        }
+        table.set_header(self.columns.clone());
+        for row in &self.rows {
+            table.add_row(row.clone());
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&table.to_string());
+        text
+    }
+
+    pub fn print(&self) {
+        out(self.render());
+    }
+}
+
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut size = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{size:.1} {}", UNITS[unit])
+}
+
+pub fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// An RFC 3339 timestamp as `2026-12-10 13:00:00 UTC`; anything else is
+/// shown as it came.
+pub fn format_time(raw: &str) -> String {
+    match OffsetDateTime::parse(raw, &Rfc3339) {
+        Ok(parsed) => {
+            let utc = parsed.to_offset(UtcOffset::UTC);
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                utc.year(),
+                u8::from(utc.month()),
+                utc.day(),
+                utc.hour(),
+                utc.minute(),
+                utc.second()
+            )
+        }
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// Micro-units (millionths) as a decimal number with at least two decimals:
+/// `1250000` is `1.25`, `1234567` is `1.234567`.
+pub fn format_micros(micros: i128) -> String {
+    let sign = if micros < 0 { "-" } else { "" };
+    let absolute = micros.unsigned_abs();
+    let whole = absolute / 1_000_000;
+    let fraction = format!("{:06}", absolute % 1_000_000);
+    let trimmed = fraction.trim_end_matches('0');
+    let fraction = if trimmed.len() < 2 {
+        &fraction[..2]
+    } else {
+        trimmed
+    };
+    format!("{sign}{whole}.{fraction}")
+}
+
+/// A JSON value as a table or CSV cell: text without quotes, `null` as the
+/// given placeholder.
+pub fn cell(value: Option<&Value>, null: &str) -> String {
+    match value {
+        None | Some(Value::Null) => null.to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// The union of the rows' keys: the first row's order, then keys that only
+/// later rows carry.
+pub fn columns_of(rows: &[Map<String, Value>]) -> Vec<String> {
+    let mut columns: Vec<String> = Vec::new();
+    for row in rows {
+        for key in row.keys() {
+            if !columns.iter().any(|column| column == key) {
+                columns.push(key.clone());
+            }
+        }
+    }
+    columns
+}
+
+/// Rows as CSV text: a header line, then one line per row; `null` and
+/// missing values are empty cells.
+pub fn to_csv(rows: &[Map<String, Value>]) -> String {
+    let columns = columns_of(rows);
+    let mut text = String::new();
+    if columns.is_empty() {
+        return text;
+    }
+    let header: Vec<String> = columns.iter().map(|c| csv_field(c)).collect();
+    text.push_str(&header.join(","));
+    text.push('\n');
+    for row in rows {
+        let line: Vec<String> = columns
+            .iter()
+            .map(|column| csv_field(&cell(row.get(column), "")))
+            .collect();
+        text.push_str(&line.join(","));
+        text.push('\n');
+    }
+    text
+}
+
+fn csv_field(value: &str) -> String {
+    let needs_quotes =
+        value.contains([',', '"', '\n', '\r']) || value.starts_with(' ') || value.ends_with(' ');
+    if needs_quotes {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+/// Write CSV rows to a file, or to standard output for `-`.
+pub fn write_csv(rows: &[Map<String, Value>], path: &str) -> Result<()> {
+    let text = to_csv(rows);
+    if path == "-" {
+        let mut stdout = io::stdout().lock();
+        if let Err(error) = stdout.write_all(text.as_bytes()) {
+            if error.kind() == ErrorKind::BrokenPipe {
+                std::process::exit(0);
+            }
+        }
+        return Ok(());
+    }
+    std::fs::write(path, text).map_err(|e| {
+        CliError::with_details("Could not write the CSV file", format!("{path}: {e}"))
+    })?;
+    note(format!("Wrote {} row(s) to {path}", rows.len()));
+    Ok(())
+}
+
+/// The objects of a JSON array, for generic row rendering.
+pub fn object_rows(value: Option<&Value>, what: &str) -> Result<Vec<Map<String, Value>>> {
+    let unexpected = |reason: &str| {
+        CliError::with_details(
+            "The server returned an unexpected response",
+            format!("{what}: {reason}"),
+        )
+    };
+    let items = value
+        .and_then(Value::as_array)
+        .ok_or_else(|| unexpected("expected a list"))?;
+    items
+        .iter()
+        .map(|item| {
+            item.as_object()
+                .cloned()
+                .ok_or_else(|| unexpected("expected a list of objects"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rows(value: Value) -> Vec<Map<String, Value>> {
+        object_rows(Some(&value), "test").unwrap()
+    }
+
+    #[test]
+    fn sizes_use_binary_units() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1.0 KiB");
+        assert_eq!(format_size(1536), "1.5 KiB");
+        assert_eq!(format_size(5 * 1024 * 1024 * 1024), "5.0 GiB");
+        assert_eq!(format_size(u64::MAX), "16.0 EiB");
+    }
+
+    #[test]
+    fn times_are_shown_in_utc() {
+        assert_eq!(
+            format_time("2026-12-10T13:00:00Z"),
+            "2026-12-10 13:00:00 UTC"
+        );
+        assert_eq!(
+            format_time("2026-12-10T15:30:05+03:00"),
+            "2026-12-10 12:30:05 UTC"
+        );
+        assert_eq!(format_time("yesterday"), "yesterday");
+    }
+
+    #[test]
+    fn micros_keep_exact_decimals() {
+        assert_eq!(format_micros(0), "0.00");
+        assert_eq!(format_micros(1_250_000), "1.25");
+        assert_eq!(format_micros(1_200_000), "1.20");
+        assert_eq!(format_micros(1_234_567), "1.234567");
+        assert_eq!(format_micros(-500_000), "-0.50");
+        assert_eq!(format_micros(3), "0.000003");
+    }
+
+    #[test]
+    fn csv_has_the_union_of_columns_and_blank_nulls() {
+        let csv = to_csv(&rows(json!([
+            {"hour": "h1", "gpu_type": "a", "base_model": null},
+            {"hour": "h2", "gpu_type": "b", "base_model": "m", "extra": 3}
+        ])));
+        assert_eq!(csv, "hour,gpu_type,base_model,extra\nh1,a,,\nh2,b,m,3\n");
+    }
+
+    #[test]
+    fn csv_quotes_only_where_needed() {
+        let csv = to_csv(&rows(
+            json!([{"a": "x,y", "b": "say \"hi\"", "c": "line\nbreak", "d": "plain"}]),
+        ));
+        assert_eq!(
+            csv,
+            "a,b,c,d\n\"x,y\",\"say \"\"hi\"\"\",\"line\nbreak\",plain\n"
+        );
+    }
+
+    #[test]
+    fn csv_of_no_rows_is_empty() {
+        assert_eq!(to_csv(&[]), "");
+    }
+
+    #[test]
+    fn a_table_without_rows_is_only_its_title() {
+        let view = TableView::new(&["A", "B"]).titled("Nothing here");
+        assert_eq!(view.render(), "Nothing here");
+    }
+
+    #[test]
+    fn a_table_lists_every_cell() {
+        let mut view = TableView::properties("Thing");
+        view.property("Name", "value-1");
+        let text = view.render();
+        assert!(text.starts_with("Thing\n"));
+        for expected in ["Property", "Value", "Name", "value-1"] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn object_rows_rejects_other_shapes() {
+        assert!(object_rows(Some(&json!({"a": 1})), "x").is_err());
+        assert!(object_rows(Some(&json!([1, 2])), "x").is_err());
+        assert!(object_rows(None, "x").is_err());
+    }
+}
