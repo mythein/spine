@@ -209,13 +209,16 @@ fn whoami(format: Format, settings: &Settings) -> Result<()> {
 }
 
 /// The name suggested for a key made for this machine: `spine-cli-<host>`,
-/// where `<host>` is the host name up to its first dot.
+/// where `<host>` is the host name up to its first dot. A machine whose host
+/// name is missing or is an IP address (some networks hand those out) gets
+/// plain `spine-cli`.
 pub fn api_key_name(hostname: &str) -> String {
+    let hostname = hostname.trim();
     let short = hostname.split('.').next().unwrap_or("").trim();
-    format!(
-        "spine-cli-{}",
-        if short.is_empty() { "unknown" } else { short }
-    )
+    if short.is_empty() || hostname.parse::<std::net::IpAddr>().is_ok() {
+        return "spine-cli".to_string();
+    }
+    format!("spine-cli-{short}")
 }
 
 fn machine_name() -> String {
@@ -244,7 +247,9 @@ mod tests {
 
     #[test]
     fn an_empty_host_name_falls_back() {
-        assert_eq!(api_key_name(""), "spine-cli-unknown");
-        assert_eq!(api_key_name(".local"), "spine-cli-unknown");
+        assert_eq!(api_key_name(""), "spine-cli");
+        assert_eq!(api_key_name(".local"), "spine-cli");
+        assert_eq!(api_key_name("192.168.1.4"), "spine-cli");
+        assert_eq!(api_key_name("::1"), "spine-cli");
     }
 }

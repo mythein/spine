@@ -4,23 +4,60 @@ Spine is Mythein's API for training and serving models. This repository holds
 its command-line tool, `spine` (written in Rust, in `cli/`), and its Python SDK
 (in `sdk/`).
 
+Guides and examples live in the
+[Spine cookbook](https://github.com/mythein/spine-cookbook).
+
 ## Status
 
-This is an early skeleton. Read this before relying on anything here.
+This is an early version. Read this before relying on anything here.
 
 - The **account and billing** commands (`spine auth`, `spine billing balance`,
-  `prices`, `usage`) follow the server's fixed contract.
+  `prices`, `usage`) and the SDK's `Client` work against the live API at
+  `api.mythein.com`.
 - The **checkpoint, session and checkpoint-storage** commands are written
   against a proposed contract, [`docs/api.md`](docs/api.md), which the
-  training engine has yet to implement. Against a server without those
-  routes they fail with "Not found" and say why.
-- Nothing in this repository has been run against a live service. Every test
-  uses a local mock server.
-- The **Python SDK** only resolves the API key and the base URL. It has no
-  training or sampling clients yet.
-- No binaries or packages are published. Install from source.
+  training engine has yet to implement. Until the server offers those routes
+  they fail with "Not found" and say why.
+- **Training runs are not open yet.** The Python SDK has no training or
+  sampling clients.
+- The SDK is not on PyPI; it installs from this repository.
 
-## Install from source
+## Install
+
+The command-line tool, on macOS and Linux (Apple silicon, Intel and ARM):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mythein/spine/main/install.sh | sh
+```
+
+The script downloads the `spine` binary for your machine from this
+repository's [releases](https://github.com/mythein/spine/releases), checks it
+against the published SHA-256 and puts it in `~/.local/bin`. Set
+`SPINE_INSTALL_DIR` for another place and `SPINE_VERSION` for a particular
+release. Read [`install.sh`](install.sh) first if you prefer; it is short.
+
+The Python SDK needs Python 3.9 or newer and has no dependencies:
+
+```sh
+pip install "git+https://github.com/mythein/spine.git#subdirectory=sdk"
+```
+
+Then sign in and make a first request:
+
+```sh
+spine auth login        # paste an API key from https://mythein.com/platform/keys
+spine auth whoami
+```
+
+```python
+import spine
+
+client = spine.Client()          # uses the key `spine auth login` stored
+print(client.whoami().email)
+print(client.balance().usd)
+```
+
+### From source
 
 The command-line tool needs a Rust toolchain. It is developed and tested with
 Rust 1.100; the declared minimum, 1.88, is the highest minimum among its
@@ -30,14 +67,6 @@ dependencies and has not been tested itself.
 git clone https://github.com/mythein/spine.git
 cd spine
 cargo install --path cli --locked   # puts `spine` into ~/.cargo/bin
-```
-
-Or build without installing: `cargo build --release` leaves the binary at
-`target/release/spine`.
-
-The SDK needs Python 3.9 or newer and has no dependencies:
-
-```sh
 pip install ./sdk
 ```
 
@@ -150,6 +179,12 @@ local machine. Download links are fetched without the key.
 ```python
 import spine
 
+client = spine.Client()                  # key and address as the CLI resolves them
+me = client.whoami()                     # me.email, me.org_name, me.user_id, me.org_id
+client.balance().usd                     # Decimal, exact
+client.prices()                          # [Price(gpu_type, micros_per_gpu_hour, active), ...]
+client.usage("2026-12-01", "2026-12-08") # rows by the hour; dates mean midnight UTC
+
 spine.has_credentials()      # True if a key is available; no network access
 spine.resolve_api_key()      # the key to use, or raises spine.SpineError
 spine.resolve_base_url()     # "https://api.mythein.com" unless overridden
@@ -158,17 +193,20 @@ store = spine.CredentialStore()          # the same file the CLI writes
 key = store.default_key()                # a spine.StoredKey, or None
 ```
 
+`spine.Client(api_key=..., base_url=...)` overrides either. A rejected key
+raises `spine.AuthenticationError`; any other failure of a request raises
+`spine.APIError`, with `.status` and `.detail`; both are `spine.SpineError`.
+
 ## Not there yet
 
 - Server side of the checkpoint, session and checkpoint-storage commands (see
   [`docs/api.md`](docs/api.md), Part 2).
-- The web console pages that the `auth` commands link to.
 - `spine billing` commands for the ledger of credits and debits and for raw
   usage events.
 - Uploading a checkpoint to an external model hub.
 - Training and sampling clients in the SDK.
-- Published binaries and packages; shell completions; proxy settings;
-  automatic retries.
+- A package on PyPI; binaries for Windows; shell completions; proxy
+  settings; automatic retries.
 - Windows has not been tested.
 
 ## Development

@@ -52,11 +52,13 @@ fn balance(format: Format, settings: &Settings) -> Result<()> {
         print_json(&response);
         return Ok(());
     }
-    let amount = match (response.get("balance_usd"), response.get("balance_micros")) {
-        (Some(Value::String(text)), _) => text.clone(),
-        (_, Some(Value::Number(micros))) if micros.is_i64() => {
+    // The exact integer first: it prints as dollars and cents, with further
+    // digits only when the balance has them.
+    let amount = match (response.get("balance_micros"), response.get("balance_usd")) {
+        (Some(Value::Number(micros)), _) if micros.is_i64() => {
             format_micros(micros.as_i64().unwrap_or(0).into())
         }
+        (_, Some(Value::String(text))) => text.clone(),
         _ => {
             return Err(unexpected(
                 "the balance",

@@ -19,7 +19,7 @@ fn login_checks_the_key_and_stores_it_as_the_default() {
     let first_line = outcome.stdout.lines().next().unwrap();
     assert!(
         first_line.starts_with(
-            "Create an API key: https://console.example/platform/keys/new?name=spine-cli-"
+            "Create an API key: https://console.example/platform/keys/new?name=spine-cli"
         ),
         "{first_line}"
     );
