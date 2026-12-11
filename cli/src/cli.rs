@@ -77,6 +77,14 @@ pub enum Command {
     #[command(subcommand)]
     Run(RunCommand),
 
+    /// See the models your runs trained, and ask one for a decision
+    ///
+    /// A run that finishes leaves a model. You see how it was trained and
+    /// how it did against the current method, and you can have it served.
+    /// A served model answers 'spine model decide'.
+    #[command(subcommand)]
+    Model(ModelCommand),
+
     /// Show the version of this tool
     Version,
 }
@@ -129,6 +137,70 @@ impl FileKind {
             FileKind::Knowledge => "knowledge",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelCommand {
+    /// List the models of your organization
+    List {
+        /// Only the models that are served now
+        #[arg(long)]
+        served: bool,
+    },
+
+    /// Show a model: how it was trained, how it did and whether it is served
+    Info { model_id: String },
+
+    /// Give a model another name
+    Rename { model_id: String, name: String },
+
+    /// Turn serving on for a model, so that it answers
+    #[command(visible_alias = "enable")]
+    Serve { model_id: String },
+
+    /// Turn serving off for a model. The model itself is kept
+    #[command(visible_alias = "disable")]
+    Stop { model_id: String },
+
+    /// Show how to call a model from your own code
+    ///
+    /// Prints the requests a served model answers: a decision for a state,
+    /// and a question in words through the OpenAI-compatible route.
+    Use { model_id: String },
+
+    /// Ask a served model a question in words
+    ///
+    /// The answer is written from the model's own decision. This is the
+    /// OpenAI-compatible chat route; software that needs the decision itself
+    /// calls 'spine model decide'.
+    Ask {
+        model_id: String,
+
+        /// The question
+        question: String,
+    },
+
+    /// Ask a served model what to do in a state
+    Decide {
+        model_id: String,
+
+        /// The state, as JSON, as @FILE, or - to read it from standard input
+        #[arg(long, value_name = "JSON")]
+        state: String,
+
+        /// What was done in this state, to compare with the model's decision
+        #[arg(long, value_name = "JSON")]
+        taken: Option<String>,
+    },
+
+    /// Delete a model permanently
+    Delete {
+        model_id: String,
+
+        /// Do not ask for confirmation
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

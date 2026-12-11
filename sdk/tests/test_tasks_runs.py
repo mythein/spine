@@ -27,6 +27,8 @@ class Platform:
         self.uploads_fail = False
         self.unsafe_name = None
         self.training_open = True
+        self.models: dict = {}
+        self.serving_open = True
         # What a run is, read after read, until it ends.
         self.script = [("planning", 8), ("training", 60), ("evaluating", 92)]
         self.ends = ("succeeded", {"verdict": "better", "difference": 1.75})
@@ -67,6 +69,17 @@ def platform() -> Iterator[tuple]:
             state.requests.append((method, url.path, body))
             if parts[:2] == ["v1", "tasks"]:
                 return self.tasks(method, parts[2:], body, base)
+            if parts[:3] == ["v1", "chat", "completions"]:
+                model = state.models.get(body.get("model"))
+                if model is None:
+                    return self.send(404, {"detail": "The model does not exist or you do not have access to it."})
+                if model["serving"]["status"] != "on":
+                    return self.send(409, {"detail": "The model is not being served. Start serving it first."})
+                return self.send(200, {"object": "chat.completion", "model": model["id"], "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Order 3 cases."}}],
+                    "decision": {"action": {"order_cases": 3}, "confidence": 0.82}})
+            if parts[:2] == ["v1", "models"]:
+                return self.models(method, parts[2:], body)
             if parts[:2] == ["v1", "runs"]:
                 return self.runs(method, parts[2:], body, parse_qs(url.query))
             self.send(404, {"detail": "Not Found"})
@@ -109,6 +122,34 @@ def platform() -> Iterator[tuple]:
                 record["status"] = "ready"
                 return self.send(200, record)
             return self.send(200, {"url": f"{base}/storage/{record['id']}", "expires_at": "2026-12-11T10:05:00Z"})
+
+        def models(self, method, rest, body) -> None:
+            if not rest:
+                return self.send(200, {"models": list(state.models.values()), "serving_open": state.serving_open})
+            model = state.models.get(rest[0])
+            if model is None:
+                return self.send(404, {"detail": "Model not found."})
+            action = rest[1] if len(rest) > 1 else None
+            if method == "DELETE":
+                del state.models[rest[0]]
+                return self.send(204)
+            if method == "PATCH":
+                model["name"] = body["name"]
+            elif action == "serve":
+                if not state.serving_open:
+                    return self.send(403, {"detail": "Serving is not open yet."})
+                model["serving"]["status"] = "on"
+            elif action == "stop":
+                model["serving"]["status"] = "off"
+            elif action == "decide":
+                if model["serving"]["status"] != "on":
+                    return self.send(409, {"detail": "The model is not being served. Start serving it first."})
+                answer = {"model": model["id"], "action": {"order_cases": 3}, "confidence": 0.82, "value": -1.4,
+                          "alternatives": [{"action": {"order_cases": 3}, "probability": 0.82}]}
+                if "taken" in body:
+                    answer["agrees_with_taken"] = body["taken"] == answer["action"]
+                return self.send(200, answer)
+            return self.send(200, model)
 
         def runs(self, method, rest, body, query) -> None:
             if not rest and method == "GET":
@@ -269,3 +310,56 @@ def test_a_run_needs_a_usable_budget_and_open_training(platform) -> None:
     assert closed.value.status == 403
     with pytest.raises(spine.APIError, match="Run not found"):
         client.run("run-of-another-organization")
+
+
+def test_a_model_is_seen_served_asked_and_deleted(platform) -> None:
+    client, state = platform
+    assert client.models() == [] and client.serving_open() is True
+    state.models["model-1"] = {
+        "id": "model-1", "name": "Stock orders", "task_name": "Stock orders", "run_id": "run-1",
+        "training": {"seconds": 42.5, "practice_episodes": 640, "steps": 120, "gpu_hours": 0.0118},
+        "evaluation": {"verdict": "better", "difference": 1.7, "margin": 0.27, "scenarios": 64},
+        "input_schema": {"fields": {"stock": "integer"}}, "output_schema": {"fields": {"order_cases": "integer"}},
+        "serving": {"status": "off", "since": None, "decisions": 0, "last_decision_at": None},
+    }
+    assert [m["id"] for m in client.models()] == ["model-1"]
+    assert client.model("model-1")["evaluation"]["verdict"] == "better"
+    assert client.rename_model("model-1", "Dispatch")["name"] == "Dispatch"
+    assert state.requests[-1] == ("PATCH", "/v1/models/model-1", {"name": "Dispatch"})
+    with pytest.raises(spine.APIError, match="Start serving it first") as unserved:
+        client.decide("model-1", {"stock": 4})
+    assert unserved.value.status == 409
+    before = len(state.requests)
+    with pytest.raises(spine.SpineError, match="state is a dictionary"):
+        client.decide("model-1", [4])  # type: ignore[arg-type]
+    assert len(state.requests) == before
+    assert client.serve_model("model-1")["serving"]["status"] == "on"
+    decision = client.decide("model-1", {"stock": 4}, taken={"order_cases": 0})
+    assert state.requests[-1] == ("POST", "/v1/models/model-1/decide",
+                                  {"state": {"stock": 4}, "taken": {"order_cases": 0}})
+    assert decision["action"] == {"order_cases": 3} and decision["agrees_with_taken"] is False
+    assert "agrees_with_taken" not in client.decide("model-1", {"stock": 4})
+    assert [m["id"] for m in client.models(served=True)] == ["model-1"]
+    answer = client.ask("model-1", "What should I order?")
+    assert state.requests[-1] == ("POST", "/v1/chat/completions",
+                                  {"model": "model-1", "messages": [{"role": "user", "content": "What should I order?"}]})
+    assert answer["choices"][0]["message"]["content"] == "Order 3 cases." and answer["decision"]["action"] == {"order_cases": 3}
+    assert client.ask("model-1", [{"role": "user", "content": "And tomorrow?"}])["model"] == "model-1"
+    before = len(state.requests)
+    for bad in ([], [{"role": "user"}], [{"role": "user", "content": 4}]):
+        with pytest.raises(spine.SpineError, match="question is a text"):
+            client.ask("model-1", bad)  # type: ignore[arg-type]
+    assert len(state.requests) == before
+    assert client.openai_base_url == client.base_url + "/v1"
+    with pytest.raises(spine.APIError, match="does not exist or you do not have access"):
+        client.ask("model-of-another-organization", "Hello")
+    assert client.stop_model("model-1")["serving"]["status"] == "off"
+    assert client.models(served=True) == []
+    state.serving_open = False
+    with pytest.raises(spine.APIError, match="Serving is not open yet") as closed:
+        client.serve_model("model-1")
+    assert closed.value.status == 403
+    with pytest.raises(spine.APIError, match="Model not found"):
+        client.model("model-of-another-organization")
+    client.delete_model("model-1")
+    assert client.models() == []

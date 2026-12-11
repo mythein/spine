@@ -91,6 +91,32 @@ answers `403` while training is not open, `404` for a task that is not the
 caller's, and `409` when the task has no data file or three runs are already
 queued or running. A run of another organization is a `404`.
 
+### Models
+
+| Request | Used by | Fields the tool reads |
+| --- | --- | --- |
+| `GET /v1/models` | `model list` | `serving_open`, `models[].{id, name, evaluation.verdict, training.seconds, serving.status, created_at}` |
+| `GET /v1/models/{id}` | `model info` | `name`, `task_name`, `run_id`, `size_bytes`, `training`, `evaluation`, `input_schema`, `output_schema`, `serving`, `created_at` |
+| `PATCH /v1/models/{id}` | `model rename` | the model. Body `{name}` |
+| `POST /v1/models/{id}/serve` | `model serve` | `serving.status` |
+| `POST /v1/models/{id}/stop` | `model stop` | `serving.status` |
+| `POST /v1/models/{id}/decide` | `model decide` | `action`, `confidence`, `alternatives[].{action, probability}`, `value`, `agrees_with_taken`. Body `{state, taken?}` |
+| `DELETE /v1/models/{id}` → `204` | `model delete` | nothing |
+| `POST /v1/chat/completions` | `model ask` | `choices[0].message.content`, `decision`. Body `{model, messages}` in the OpenAI shape, `model` a model id |
+
+A finished run carries `model_id` once its model is stored. `training` holds
+`seconds`, `practice_episodes`, `steps` and `gpu_hours`; `evaluation` holds
+`verdict`, `policy_score`, `baseline_score`, `difference`, `margin` and
+`scenarios`; `serving.status` is `off`, `starting`, `on` or `stopping`, with
+`since`, `decisions`, `last_decision_at` and `chat` (whether the served model
+also answers questions in words). `model list --served` and `model use` read
+`GET /v1/models` and `GET /v1/models/{id}`. `serve` answers `403` while
+serving is not open and `409` for a model that did not beat the current
+method; `decide` answers `409` for a model that is not served and `422` for a
+state that is not in the model's form, or for any field besides `state` and
+`taken`; `delete` answers `409` while the model is served. A model of another
+organization is a `404`.
+
 ## Part 2: training engine (proposal, not implemented)
 
 The routes below share three path prefixes, which must reach the engine

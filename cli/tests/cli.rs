@@ -1910,6 +1910,366 @@ fn run_start_says_when_training_is_not_open_and_checks_the_budget_first() {
     );
 }
 
+fn a_model(id: &str, verdict: &str, serving: &str) -> Value {
+    json!({
+        "id": id, "name": "Stock orders", "task_name": "Stock orders", "run_id": "run-web",
+        "size_bytes": 482_133, "created_by": "ada@example.com", "created_at": "2026-12-11T09:30:00Z",
+        "training": {"seconds": 3725.0, "practice_episodes": 64000, "steps": 1200, "gpu_hours": 1.0347},
+        "evaluation": {
+            "verdict": verdict, "policy_score": -4.285, "baseline_score": -5.995, "difference": 1.71,
+            "margin": 0.27, "scenarios": 64,
+        },
+        "input_schema": {"type": "object", "fields": {"stock": "integer", "day": "integer"}},
+        "output_schema": {"type": "object", "fields": {"order_cases": "integer"}},
+        "serving": {"status": serving, "since": null, "decisions": 12, "last_decision_at": null},
+    })
+}
+
+#[test]
+fn model_list_and_info_show_how_a_model_was_trained_and_nothing_of_how_it_works() {
+    let sandbox = Sandbox::logged_in();
+    let empty = sandbox.run(&["model", "list"]).success().stdout;
+    assert!(
+        empty.contains("No models yet. A run that finishes leaves one."),
+        "{empty}"
+    );
+    sandbox
+        .server
+        .state()
+        .models
+        .push(a_model("model-web", "better", "off"));
+    let listed = sandbox.run(&["model", "list"]).success().stdout;
+    for cell in [
+        "1 model(s)",
+        "model-web",
+        "Stock orders",
+        "Better",
+        "1 h 2 min 5 s",
+        "Not served",
+    ] {
+        assert!(listed.contains(cell), "{cell} in {listed}");
+    }
+    let info = sandbox
+        .run(&["model", "info", "model-web"])
+        .success()
+        .stdout;
+    for line in [
+        "Model model-web",
+        "run-web",
+        "470.8 KiB",
+        "1 h 2 min 5 s",
+        "1.0347",
+        "64000",
+        "1200",
+        "Better than the current method",
+        "1.71 ± 0.27",
+        "Held-out scenarios",
+        "Not served",
+        "A state has this form:",
+        "\"stock\": \"integer\"",
+        "A decision has this form:",
+    ] {
+        assert!(info.contains(line), "{line} in {info}");
+    }
+    let json = sandbox
+        .run(&["model", "info", "model-web", "-f", "json"])
+        .success()
+        .stdout;
+    let parsed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["evaluation"]["verdict"], "better");
+    let renamed = sandbox
+        .run(&["model", "rename", "model-web", "Dispatch v2"])
+        .success()
+        .stdout;
+    assert!(renamed.contains("is now named 'Dispatch v2'"), "{renamed}");
+    let missing = sandbox.run(&["model", "info", "model-other"]).failure(1);
+    assert!(
+        missing.stderr.contains("Model not found."),
+        "{}",
+        missing.stderr
+    );
+}
+
+#[test]
+fn model_serve_decide_stop_and_delete() {
+    let sandbox = Sandbox::logged_in();
+    sandbox
+        .server
+        .state()
+        .models
+        .push(a_model("model-web", "better", "off"));
+    sandbox
+        .server
+        .state()
+        .models
+        .push(a_model("model-weak", "not_better", "off"));
+    let closed = sandbox.run(&["model", "serve", "model-web"]).failure(1);
+    assert!(
+        closed.stderr.contains("Serving is not open yet."),
+        "{}",
+        closed.stderr
+    );
+    let unserved = sandbox
+        .run(&["model", "decide", "model-web", "--state", "{\"stock\": 4}"])
+        .failure(1);
+    assert!(
+        unserved.stderr.contains("Start serving it first"),
+        "{}",
+        unserved.stderr
+    );
+    sandbox.server.state().serving_open = true;
+    let weak = sandbox.run(&["model", "serve", "model-weak"]).failure(1);
+    assert!(
+        weak.stderr.contains("did not beat the current method"),
+        "{}",
+        weak.stderr
+    );
+    let starting = sandbox
+        .run(&["model", "serve", "model-web"])
+        .success()
+        .stdout;
+    assert!(
+        starting.contains("Model model-web is starting."),
+        "{starting}"
+    );
+    sandbox.server.state().models[0]["serving"]["status"] = json!("on");
+
+    // A state that is not JSON never leaves this machine.
+    let before = sandbox.server.requests().len();
+    let bad = sandbox
+        .run(&["model", "decide", "model-web", "--state", "stock=4"])
+        .failure(1);
+    assert!(bad.stderr.contains("--state is not JSON"), "{}", bad.stderr);
+    assert_eq!(sandbox.server.requests().len(), before);
+
+    let decided = sandbox
+        .run(&[
+            "model",
+            "decide",
+            "model-web",
+            "--state",
+            "{\"stock\": 4, \"day\": 2}",
+            "--taken",
+            "{\"order_cases\": 0}",
+        ])
+        .success()
+        .stdout;
+    for line in [
+        "{\"order_cases\":3}",
+        "82%",
+        "-1.4",
+        "Same as what was done",
+        "No",
+        "What it weighed",
+        "11%",
+    ] {
+        assert!(decided.contains(line), "{line} in {decided}");
+    }
+    let sent = sandbox.server.requests();
+    let request = sent
+        .iter()
+        .rev()
+        .find(|r| r.target == "/v1/models/model-web/decide")
+        .unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"state": {"stock": 4, "day": 2}, "taken": {"order_cases": 0}})
+    );
+    let state_file = sandbox.path("state.json");
+    std::fs::write(&state_file, "{\"stock\": 99}").unwrap();
+    let refused = sandbox
+        .run(&[
+            "model",
+            "decide",
+            "model-web",
+            "--state",
+            &format!("@{}", state_file.display()),
+        ])
+        .failure(1);
+    assert!(
+        refused.stderr.contains("stock must be between 0 and 40"),
+        "{}",
+        refused.stderr
+    );
+    let as_json = sandbox
+        .run(&[
+            "model",
+            "decide",
+            "model-web",
+            "--state",
+            "{\"stock\": 1}",
+            "-f",
+            "json",
+        ])
+        .success()
+        .stdout;
+    let parsed: Value = serde_json::from_str(&as_json).unwrap();
+    assert_eq!(parsed["action"], json!({"order_cases": 3}));
+
+    let serving = sandbox
+        .run(&["model", "delete", "model-web", "--yes"])
+        .failure(1);
+    assert!(
+        serving.stderr.contains("Stop serving the model"),
+        "{}",
+        serving.stderr
+    );
+    let stopped = sandbox
+        .run(&["model", "stop", "model-web"])
+        .success()
+        .stdout;
+    assert!(stopped.contains("is no longer served"), "{stopped}");
+    let deleted = sandbox
+        .run(&["model", "delete", "model-web", "--yes"])
+        .success()
+        .stdout;
+    assert!(deleted.contains("Deleted model model-web."), "{deleted}");
+    assert_eq!(sandbox.server.state().models.len(), 1);
+}
+
+#[test]
+fn model_serving_is_listed_turned_on_and_off_and_explained() {
+    let sandbox = Sandbox::logged_in();
+    sandbox.server.state().serving_open = true;
+    sandbox
+        .server
+        .state()
+        .models
+        .push(a_model("model-web", "better", "off"));
+    sandbox
+        .server
+        .state()
+        .models
+        .push(a_model("model-two", "better", "off"));
+    let none = sandbox.run(&["model", "list", "--served"]).success().stdout;
+    assert!(none.contains("No model is served now."), "{none}");
+
+    // 'enable' and 'disable' are other names for 'serve' and 'stop'.
+    let on = sandbox
+        .run(&["model", "enable", "model-web"])
+        .success()
+        .stdout;
+    assert!(on.contains("Model model-web is starting."), "{on}");
+    sandbox.server.state().models[0]["serving"]["status"] = json!("on");
+    let served = sandbox.run(&["model", "list", "--served"]).success().stdout;
+    assert!(
+        served.contains("1 model(s) served") && served.contains("model-web"),
+        "{served}"
+    );
+    assert!(!served.contains("model-two"), "{served}");
+    let as_json = sandbox
+        .run(&["model", "list", "--served", "-f", "json"])
+        .success()
+        .stdout;
+    let parsed: Value = serde_json::from_str(&as_json).unwrap();
+    assert_eq!(parsed["models"].as_array().unwrap().len(), 1);
+
+    // How to call it: the two requests, with this model's id and this API's address.
+    let how = sandbox.run(&["model", "use", "model-web"]).success().stdout;
+    for line in [
+        "spine model decide model-web --state @state.json",
+        "/v1/models/model-web/decide",
+        "Authorization: Bearer $SPINE_API_KEY",
+        "from openai import OpenAI",
+        "model=\"model-web\"",
+        "/v1\", api_key=",
+        "questions in words are not on for it",
+    ] {
+        assert!(how.contains(line), "{line} in {how}");
+    }
+    let off = sandbox.run(&["model", "use", "model-two"]).success().stdout;
+    assert!(
+        off.contains("is not served now. Turn serving on with 'spine model serve model-two'"),
+        "{off}"
+    );
+    let info = sandbox
+        .run(&["model", "info", "model-web"])
+        .success()
+        .stdout;
+    assert!(
+        info.contains("Questions in words") && info.contains("spine model use model-web"),
+        "{info}"
+    );
+
+    // A question in words needs the model to answer them.
+    let decisions_only = sandbox
+        .run(&["model", "ask", "model-web", "What should I order?"])
+        .failure(1);
+    assert!(
+        decisions_only.stderr.contains("answers decisions only"),
+        "{}",
+        decisions_only.stderr
+    );
+    sandbox.server.state().models[0]["serving"]["chat"] = json!(true);
+    let answer = sandbox
+        .run(&["model", "ask", "model-web", "What should I order?"])
+        .success()
+        .stdout;
+    assert!(
+        answer.contains("Order 3 cases: stock is low for the second day."),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("{\"order_cases\":3}") && answer.contains("82%"),
+        "{answer}"
+    );
+    let sent = sandbox.server.requests();
+    let request = sent
+        .iter()
+        .rev()
+        .find(|r| r.target == "/v1/chat/completions")
+        .unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"model": "model-web", "messages": [{"role": "user", "content": "What should I order?"}]})
+    );
+    let unknown = sandbox
+        .run(&["model", "ask", "model-other", "Hello"])
+        .failure(1);
+    assert!(
+        unknown
+            .stderr
+            .contains("does not exist or you do not have access"),
+        "{}",
+        unknown.stderr
+    );
+
+    let disabled = sandbox
+        .run(&["model", "disable", "model-web"])
+        .success()
+        .stdout;
+    assert!(disabled.contains("is no longer served"), "{disabled}");
+    assert!(sandbox
+        .run(&["model", "list", "--served"])
+        .success()
+        .stdout
+        .contains("No model is served now."));
+    assert!(sandbox
+        .run(&["model", "list"])
+        .success()
+        .stdout
+        .contains("2 model(s)"));
+}
+
+#[test]
+fn model_commands_need_a_credential() {
+    let sandbox = Sandbox::new();
+    for command in [
+        vec!["model", "list"],
+        vec!["model", "info", "model-1"],
+        vec!["model", "decide", "model-1", "--state", "{}"],
+    ] {
+        let refused = sandbox.run(&command).failure(1);
+        assert!(
+            refused.stderr.contains("spine auth login"),
+            "{}",
+            refused.stderr
+        );
+    }
+}
+
 #[test]
 fn run_commands_need_a_credential() {
     let sandbox = Sandbox::new();

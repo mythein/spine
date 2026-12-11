@@ -69,6 +69,10 @@ pub struct State {
     pub runs: Vec<Value>,
     /// Whether a run may be started.
     pub training_open: bool,
+    /// Trained models, as the API returns them.
+    pub models: Vec<Value>,
+    /// Whether a model may be served.
+    pub serving_open: bool,
     /// What a run becomes, one step for each time it is read: (stage, progress, message).
     /// When the steps run out the run finishes with `run_ends`.
     pub run_steps: Vec<(String, u64, String)>,
@@ -95,6 +99,8 @@ impl State {
             unsafe_task_file_name: None,
             next_task: 0,
             runs: Vec::new(),
+            models: Vec::new(),
+            serving_open: false,
             training_open: true,
             run_steps: Vec::new(),
             run_ends: (
@@ -472,6 +478,8 @@ fn route(
         },
         (_, ["v1", "tasks", rest @ ..]) => tasks(state, method, rest, body, base_url),
         (_, ["v1", "runs", rest @ ..]) => runs(state, method, rest, body, &query),
+        (_, ["v1", "models", rest @ ..]) => models(state, method, rest, body),
+        (Method::Post, ["v1", "chat", "completions"]) => chat(state, body),
         _ => error(404, "Not Found"),
     }
 }
@@ -500,6 +508,118 @@ fn summary(task: &Value, with_files: bool) -> Value {
             .remove("files");
     }
     task
+}
+
+/// The OpenAI-compatible route: a question in words, answered from a served model's decision.
+fn chat(state: &mut State, body: &str) -> Reply {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let id = parsed["model"].as_str().unwrap_or("");
+    let Some(model) = state.models.iter().find(|m| m["id"] == id) else {
+        return error(
+            404,
+            "The model does not exist or you do not have access to it.",
+        );
+    };
+    if model["serving"]["status"] != "on" {
+        return error(
+            409,
+            "The model is not being served. Start serving it first.",
+        );
+    }
+    if model["serving"]["chat"] != true {
+        return error(409, "This model answers decisions only.");
+    }
+    ok(json!({
+        "id": "chatcmpl-1", "object": "chat.completion", "created": 1_797_000_000, "model": id,
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {
+            "role": "assistant", "content": "Order 3 cases: stock is low for the second day."}}],
+        "decision": {"action": {"order_cases": 3}, "confidence": 0.82, "value": -1.4,
+                     "alternatives": [{"action": {"order_cases": 3}, "probability": 0.82}]},
+    }))
+}
+
+/// Trained models: read, renamed, served, asked and deleted as the API does it.
+fn models(state: &mut State, method: &Method, rest: &[&str], body: &str) -> Reply {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if let (Method::Get, []) = (method, rest) {
+        let models: Vec<Value> = state.models.iter().rev().cloned().collect();
+        return ok(json!({"models": models, "serving_open": state.serving_open}));
+    }
+    let Some(id) = rest.first() else {
+        return error(404, "Not Found");
+    };
+    let open = state.serving_open;
+    let Some(index) = state.models.iter().position(|m| m["id"] == *id) else {
+        return error(404, "Model not found.");
+    };
+    let model = &mut state.models[index];
+    match (method, &rest[1..]) {
+        (Method::Get, []) => ok(model.clone()),
+        (Method::Patch, []) => match parsed["name"].as_str() {
+            Some(name) if !name.trim().is_empty() => {
+                model["name"] = json!(name.trim());
+                ok(model.clone())
+            }
+            _ => error(422, "name: Field required"),
+        },
+        (Method::Delete, []) => {
+            if model["serving"]["status"] != "off" {
+                return error(409, "Stop serving the model before deleting it.");
+            }
+            state.models.remove(index);
+            no_content()
+        }
+        (Method::Post, ["serve"]) => {
+            if !open {
+                return error(403, "Serving is not open yet.");
+            }
+            if model["evaluation"]["verdict"] != "better" {
+                return error(
+                    409,
+                    "This model did not beat the current method, so it is not served.",
+                );
+            }
+            model["serving"]["status"] = json!("starting");
+            ok(model.clone())
+        }
+        (Method::Post, ["stop"]) => {
+            if model["serving"]["status"] == "off" {
+                return error(409, "The model is not being served.");
+            }
+            model["serving"]["status"] = json!("off");
+            ok(model.clone())
+        }
+        (Method::Post, ["decide"]) => {
+            if model["serving"]["status"] != "on" {
+                return error(
+                    409,
+                    "The model is not being served. Start serving it first.",
+                );
+            }
+            if !parsed["state"].is_object() {
+                return error(422, "state: Input should be a valid dictionary");
+            }
+            if parsed["state"]["stock"].as_i64().is_some_and(|s| s > 40) {
+                return error(
+                    422,
+                    "The state is not in the form this model takes: stock must be between 0 and 40",
+                );
+            }
+            let mut decision = json!({
+                "model": id, "action": {"order_cases": 3}, "confidence": 0.82,
+                "alternatives": [
+                    {"action": {"order_cases": 3}, "probability": 0.82},
+                    {"action": {"order_cases": 2}, "probability": 0.11},
+                ],
+                "value": -1.4,
+            });
+            if !parsed["taken"].is_null() {
+                decision["agrees_with_taken"] = json!(parsed["taken"] == decision["action"]);
+            }
+            ok(decision)
+        }
+        _ => error(404, "Not Found"),
+    }
 }
 
 fn runs(

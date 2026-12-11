@@ -23,6 +23,9 @@ This is an early version. Read this before relying on anything here.
 - The **run** commands (`spine run`) and the SDK's task and run calls are
   written and tested against the API's run routes. **Training is not open
   yet**: until it is, `spine run start` says so and starts nothing.
+- The **model** commands (`spine model`) and the SDK's model calls are
+  written and tested against the API's model routes. **Serving is not open
+  yet**: until it is, `spine model serve` says so and starts nothing.
 - The Python SDK has no low-level training or sampling clients.
 - The SDK is not on PyPI; it installs from this repository.
 
@@ -97,6 +100,18 @@ spine run start TASK_ID --max-gpu-hours N [--watch]
 spine run info RUN_ID            Where a run is and, once it has ended, its result
 spine run watch RUN_ID           Follow a run with a progress bar until it ends
 spine run cancel RUN_ID [-y]
+
+spine model list [--served]      Models your runs trained, or only those served now
+spine model info MODEL_ID        How it was trained, how it did, whether it is served
+spine model rename MODEL_ID NAME
+spine model serve MODEL_ID       Turn serving on (also: enable)
+spine model stop MODEL_ID        Turn serving off; the model is kept (also: disable)
+spine model use MODEL_ID         How to call the model from your own code
+spine model decide MODEL_ID --state JSON|@FILE|- [--taken JSON|@FILE]
+                                 Ask a served model what to do in a state
+spine model ask MODEL_ID QUESTION
+                                 Ask a served model a question in words
+spine model delete MODEL_ID [-y]
 
 spine billing balance            Prepaid balance
 spine billing prices             Price of each GPU type per GPU-hour
@@ -203,6 +218,36 @@ start a new run. `watch` exits 0 for a run that succeeded and 1 for one that
 failed or was cancelled. `cancel` stops a waiting run at once and a running
 one at its next step.
 
+### Models
+
+A run that finishes leaves a model. It is the same model in the web console.
+
+```
+spine model info MODEL_ID
+spine model serve MODEL_ID
+spine model decide MODEL_ID --state '{"stock": 4, "day": 2}'
+```
+
+`info` shows how long the model trained and on how much practice, how it did
+against your current method on scenarios it never trained on, the form a
+state and a decision have for this model, and whether it is served. A model
+is served only if it did better than your current method. A served model
+answers `decide`: you give a state (as JSON, as `@FILE`, or `-` for standard
+input) and get the action it would take, how sure it is, the other actions it
+weighed with their shares, and the outcome it expects. With `--taken`, what
+your own system did in that state, it also says whether the two agree. A
+state that is not in the model's form is refused with the reason. `stop` ends
+serving and keeps the model, so it can be turned on again; `list --served`
+shows what is on; `delete` removes a model for good, once it is no longer
+served.
+
+`use` prints the requests a served model answers, written out for that
+model: the decision route, and a question in words through an
+OpenAI-compatible route (`/v1/chat/completions`), which any OpenAI client can
+call with your Spine API key and the model's id. `ask` sends one such
+question from the terminal; its answer is written from the model's own
+decision and takes longer than `decide`.
+
 ### Output and exit codes
 
 - `-f json` (or `--format json`) prints JSON instead of tables. For commands
@@ -270,6 +315,18 @@ if client.training_open():
     done = client.wait_run(run["id"], on_progress=lambda r: print(spine.progress_bar(r)))
     done["status"], done["result"]                     # "succeeded", {"verdict": "better", ...}
 client.runs(); client.run(run_id); client.cancel_run(run_id)
+
+model = client.model(done["model_id"])                 # training, evaluation, serving
+if client.serving_open():
+    client.serve_model(model["id"])                    # serving["status"]: "starting", then "on"
+    answer = client.decide(model["id"], {"stock": 4, "day": 2})
+    answer["action"], answer["confidence"], answer["alternatives"]
+    words = client.ask(model["id"], "Stock is at 4 on day 2. How much should I order?")
+    words["choices"][0]["message"]["content"], words["decision"]
+    client.models(served=True)                         # what is served now
+    client.stop_model(model["id"])                     # off; the model is kept
+client.models(); client.rename_model(model_id, "Dispatch v2"); client.delete_model(model_id)
+client.openai_base_url                                 # base_url for an OpenAI client
 ```
 
 Files go from this machine straight to storage through a signed link; the API
@@ -287,7 +344,7 @@ raises `spine.AuthenticationError`; any other failure of a request raises
   usage events.
 - Uploading a checkpoint to an external model hub.
 - Low-level training and sampling clients in the SDK.
-- Asking a trained model for decisions from the CLI or the SDK.
+- Downloading a trained model.
 - A package on PyPI; binaries for Windows; shell completions; proxy
   settings; automatic retries.
 - Windows has not been tested.

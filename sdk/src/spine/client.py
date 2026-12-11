@@ -126,7 +126,12 @@ class Client:
         return self._request("GET", path, query)
 
     def _request(
-        self, method: str, path: str, query: Optional[Dict[str, str]] = None, body: Any = None
+        self,
+        method: str,
+        path: str,
+        query: Optional[Dict[str, str]] = None,
+        body: Any = None,
+        timeout: Optional[float] = None,
     ) -> Any:
         url = self.base_url + path
         if query:
@@ -144,7 +149,7 @@ class Client:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with self._opener.open(request, timeout=self.timeout) as response:
+            with self._opener.open(request, timeout=timeout or self.timeout) as response:
                 body = response.read()
                 if response.status == 204 or not body:
                     return None
@@ -400,6 +405,91 @@ class Client:
             if deadline is not None and time.monotonic() >= deadline:
                 raise SpineError(f"Run {run_id} did not end within {timeout} seconds; it is still going")
             time.sleep(max(0.2, interval))
+
+    # -- models ------------------------------------------------------------
+
+    def models(self, served: bool = False) -> List[Dict[str, Any]]:
+        """Return the models your organization's runs trained, newest first.
+
+        With ``served=True``, only those that are served now or are starting or stopping.
+        """
+        models = list(self._get("/v1/models").get("models", []))
+        if served:
+            models = [m for m in models if (m.get("serving") or {}).get("status") in ("on", "starting", "stopping")]
+        return models
+
+    def serving_open(self) -> bool:
+        """Whether a model can be served now."""
+        return bool(self._get("/v1/models").get("serving_open"))
+
+    def model(self, model_id: str) -> Dict[str, Any]:
+        """Return one model.
+
+        ``training`` says how long it trained and on how much practice,
+        ``evaluation`` how it did against the current method on scenarios it
+        never trained on, ``input_schema`` and ``output_schema`` the form of a
+        state and of a decision, and ``serving`` whether it answers now.
+        """
+        return self._get(f"/v1/models/{_segment(model_id)}")
+
+    def rename_model(self, model_id: str, name: str) -> Dict[str, Any]:
+        """Give a model another name."""
+        return self._request("PATCH", f"/v1/models/{_segment(model_id)}", body={"name": name})
+
+    def delete_model(self, model_id: str) -> None:
+        """Delete a model permanently. A model that is served is stopped first."""
+        self._request("DELETE", f"/v1/models/{_segment(model_id)}")
+
+    def serve_model(self, model_id: str) -> Dict[str, Any]:
+        """Have a model served. It answers once ``serving["status"]`` is ``on``."""
+        return self._request("POST", f"/v1/models/{_segment(model_id)}/serve")
+
+    def stop_model(self, model_id: str) -> Dict[str, Any]:
+        """Stop serving a model."""
+        return self._request("POST", f"/v1/models/{_segment(model_id)}/stop")
+
+    def decide(self, model_id: str, state: Dict[str, Any], *, taken: Any = None) -> Dict[str, Any]:
+        """Ask a served model what to do in ``state``.
+
+        Returns ``action``, ``confidence`` (0 to 1), ``alternatives`` (the
+        actions it weighed, each with a ``probability``) and ``value`` (the
+        outcome it expects). With ``taken``, what your own system did in this
+        state, the answer also carries ``agrees_with_taken``.
+        """
+        if not isinstance(state, dict):
+            raise SpineError("state is a dictionary in the form the model's input_schema gives")
+        body: Dict[str, Any] = {"state": state}
+        if taken is not None:
+            body["taken"] = taken
+        return self._request("POST", f"/v1/models/{_segment(model_id)}/decide", body=body)
+
+    def ask(self, model_id: str, question: Union[str, List[Dict[str, str]]]) -> Dict[str, Any]:
+        """Ask a served model a question in words.
+
+        ``question`` is a text, or a conversation as a list of
+        ``{"role": "user" | "assistant", "content": ...}``. The answer is an
+        OpenAI-style chat completion: the text is at
+        ``answer["choices"][0]["message"]["content"]`` and the decision it was
+        written from at ``answer["decision"]``. The same route answers the
+        OpenAI client: ``OpenAI(base_url=client.openai_base_url, api_key=<your key>)``
+        with ``model=model_id``.
+        """
+        messages = [{"role": "user", "content": question}] if isinstance(question, str) else list(question)
+        if not messages or not all(isinstance(m, dict) and isinstance(m.get("content"), str) for m in messages):
+            raise SpineError("question is a text, or a list of messages with a role and a content")
+        # An answer in words takes longer than a decision.
+        return self._request(
+            "POST",
+            "/v1/chat/completions",
+            body={"model": model_id, "messages": messages},
+            timeout=max(self.timeout, 180.0),
+        )
+
+    @property
+    def openai_base_url(self) -> str:
+        """The address an OpenAI-compatible client takes as its ``base_url``."""
+        return self.base_url + "/v1"
+
 
 
 PathLike = Union[str, "os.PathLike[str]"]
