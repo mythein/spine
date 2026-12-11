@@ -197,6 +197,11 @@ spine task list
 spine task download TASK_ID -o dispatch
 ```
 
+Bring the files as you have them. Read when a model is trained: tables as CSV
+or TSV (with a comma, semicolon or tab), Excel (`.xlsx`), JSON and JSON Lines;
+documents as Markdown, Word (`.docx`) and text. Any other file is kept with the
+task and the upload says that its format is not read yet.
+
 Files go straight from this machine to storage through a signed link; the API
 key is never sent there. `download` writes a folder with `task.json`, `data/`
 and `knowledge/`, and refuses a directory that already has something in it

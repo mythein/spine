@@ -306,11 +306,42 @@ fn content_type(name: &str) -> &'static str {
         Some("tsv") => "text/tab-separated-values",
         Some("json") => "application/json",
         Some("jsonl" | "ndjson") => "application/x-ndjson",
-        Some("md") => "text/markdown",
+        Some("md" | "markdown") => "text/markdown",
         Some("txt" | "log") => "text/plain",
+        Some("yaml" | "yml") => "application/yaml",
+        Some("xml") => "application/xml",
+        Some("html") => "text/html",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("xlsm") => "application/vnd.ms-excel.sheet.macroenabled.12",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("pdf") => "application/pdf",
         Some("parquet") => "application/vnd.apache.parquet",
         _ => "application/octet-stream",
+    }
+}
+
+/// What to do about a file whose format is not read yet when a model is
+/// trained, or None. The console keeps the same list. It never stops an upload.
+fn advice(name: &str) -> Option<&'static str> {
+    let extension = name
+        .rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "" | "csv" | "tsv" | "tab" | "psv" | "json" | "jsonl" | "ndjson" | "xlsx" | "xlsm"
+        | "docx" | "md" | "markdown" | "txt" | "rst" | "log" | "yaml" | "yml" | "xml" | "html"
+        | "htm" | "toml" | "ini" => None,
+        "xls" | "xlsb" | "ods" | "numbers" => Some(
+            "this spreadsheet format is not read yet: save it as Excel (.xlsx) or CSV to have it used",
+        ),
+        "doc" | "odt" | "pages" | "rtf" | "pdf" => Some(
+            "this document format is not read yet: save it as Word (.docx), Markdown or text to have it used",
+        ),
+        _ => Some(
+            "this format is kept with the task but not read yet (read today: CSV, Excel .xlsx, JSON, JSON Lines, Markdown, Word .docx and text)",
+        ),
     }
 }
 
@@ -344,6 +375,9 @@ fn upload_all(
             kind.as_str()
         ));
         uploaded.push(upload_one(client, &agent, task_id, &file, kind)?);
+        if let Some(advice) = advice(file.name) {
+            note(format!("Note: {}: {advice}.", file.name));
+        }
     }
     Ok(uploaded)
 }
@@ -638,5 +672,37 @@ mod tests {
         assert_eq!(content_type("Orders.CSV"), "text/csv");
         assert_eq!(content_type("notes.md"), "text/markdown");
         assert_eq!(content_type("archive"), "application/octet-stream");
+        assert_eq!(
+            content_type("Orders 2026.XLSX"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(
+            content_type("rules.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(content_type("events.jsonl"), "application/x-ndjson");
+    }
+
+    #[test]
+    fn a_format_that_is_not_read_yet_gets_a_note_and_one_that_is_gets_none() {
+        for name in [
+            "orders.csv",
+            "orders.xlsx",
+            "events.JSONL",
+            "rules.md",
+            "rules.docx",
+            "notes.txt",
+            "README",
+            ".hidden",
+        ] {
+            assert_eq!(advice(name), None, "{name}");
+        }
+        assert!(advice("orders.xls")
+            .unwrap()
+            .contains("Excel (.xlsx) or CSV"));
+        assert!(advice("manual.pdf")
+            .unwrap()
+            .contains("Word (.docx), Markdown or text"));
+        assert!(advice("table.parquet").unwrap().contains("not read yet"));
     }
 }

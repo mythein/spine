@@ -267,11 +267,11 @@ pub enum TaskCommand {
         #[command(flatten)]
         fields: TaskFields,
 
-        /// A data file to upload (repeatable)
+        /// A data file to upload (repeatable): CSV, Excel (.xlsx), JSON, JSON Lines
         #[arg(long, value_name = "FILE")]
         data: Vec<PathBuf>,
 
-        /// A knowledge file to upload (repeatable)
+        /// A knowledge file to upload (repeatable): Markdown, Word (.docx), text
         #[arg(long, value_name = "FILE")]
         knowledge: Vec<PathBuf>,
     },

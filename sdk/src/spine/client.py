@@ -498,7 +498,11 @@ _CONTENT_TYPES = {
     ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json",
     ".jsonl": "application/x-ndjson", ".ndjson": "application/x-ndjson", ".txt": "text/plain",
     ".md": "text/markdown", ".pdf": "application/pdf", ".parquet": "application/vnd.apache.parquet",
-    ".yaml": "application/yaml", ".yml": "application/yaml",
+    ".yaml": "application/yaml", ".yml": "application/yaml", ".markdown": "text/markdown",
+    ".tab": "text/tab-separated-values", ".log": "text/plain", ".xml": "application/xml", ".html": "text/html",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xlsm": "application/vnd.ms-excel.sheet.macroenabled.12", ".xls": "application/vnd.ms-excel",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }  # fmt: skip
 
 
