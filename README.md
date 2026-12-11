@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
+  <img src=".github/assets/banner-light.png" width="100%" alt="Spine: the command-line tool and the Python SDK for the Training Spine API. A print of a mountain range with one way along its crest to a flag on the highest summit.">
+</picture>
+
 # Spine
 
 Spine is Mythein's API for training and serving models. This repository holds
