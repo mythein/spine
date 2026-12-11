@@ -83,10 +83,18 @@ impl From<ApiError> for CliError {
                     "Billing problem".into(),
                     Some("The account cannot pay for this request. See 'spine billing balance'."),
                 ),
-                403 => (
-                    "Permission denied".into(),
-                    Some("This credential is not allowed to do that."),
-                ),
+                // A refusal has more than one cause (a part of the service that is not open
+                // yet, a credential without the right): when the server says which, its own
+                // words are the explanation, and the credential is blamed only when it says nothing.
+                403 => match &error {
+                    ApiError::Status {
+                        detail: Some(_), ..
+                    } => ("The request was refused".into(), None),
+                    _ => (
+                        "Permission denied".into(),
+                        Some("This credential is not allowed to do that."),
+                    ),
+                },
                 404 => ("Not found".into(), None),
                 422 => ("The server rejected the input".into(), None),
                 429 => (
@@ -423,6 +431,29 @@ mod tests {
             error_detail(body).as_deref(),
             Some("query.starting_on: must be on an hour boundary; query.ending_before: too far")
         );
+    }
+
+    #[test]
+    fn a_refusal_blames_the_credential_only_when_the_server_gives_no_reason() {
+        let refused = |detail: Option<&str>| {
+            CliError::from(ApiError::Status {
+                status: 403,
+                detail: detail.map(str::to_string),
+                method: "POST",
+                path: "/v1/models/m/serve".into(),
+            })
+        };
+        let said = refused(Some("Serving is not open yet."));
+        assert_eq!(said.message, "The request was refused");
+        let details = said.details.unwrap_or_default();
+        assert!(details.contains("Serving is not open yet."), "{details}");
+        assert!(!details.contains("credential"), "{details}");
+        let silent = refused(None);
+        assert_eq!(silent.message, "Permission denied");
+        assert!(silent
+            .details
+            .unwrap_or_default()
+            .contains("This credential is not allowed to do that."));
     }
 
     #[test]

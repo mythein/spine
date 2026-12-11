@@ -2009,6 +2009,12 @@ fn model_serve_decide_stop_and_delete() {
         "{}",
         closed.stderr
     );
+    // The server said why: the credential is not blamed for it.
+    assert!(
+        closed.stderr.contains("The request was refused") && !closed.stderr.contains("credential"),
+        "{}",
+        closed.stderr
+    );
     let unserved = sandbox
         .run(&["model", "decide", "model-web", "--state", "{\"stock\": 4}"])
         .failure(1);

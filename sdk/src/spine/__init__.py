@@ -19,7 +19,7 @@ from .credentials import (
 )
 from .errors import APIError, AuthenticationError, SpineError
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "APIError",
