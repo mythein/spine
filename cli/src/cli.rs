@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 use crate::output::Format;
 use crate::paths::CheckpointKind;
@@ -61,8 +61,213 @@ pub enum Command {
     #[command(subcommand, after_help = ENGINE_NOTE)]
     Session(SessionCommand),
 
+    /// Manage tasks: a goal, its instructions and the files that describe it
+    ///
+    /// A task is what you want a model to learn to decide. It is the same
+    /// task in the web console and here: what you create or upload in one
+    /// shows up in the other, for your organization only.
+    #[command(subcommand)]
+    Task(TaskCommand),
+
+    /// Train a task and follow how far the run is
+    ///
+    /// A run trains a model for one task, within the GPU-hours you allow.
+    /// It is the same run in the web console and here: start it in one and
+    /// follow it in the other.
+    #[command(subcommand)]
+    Run(RunCommand),
+
     /// Show the version of this tool
     Version,
+}
+
+/// The text of a task. On `update`, an option given as "" clears that text.
+#[derive(Debug, Args)]
+pub struct TaskFields {
+    /// A short name for the task
+    #[arg(long, value_name = "TEXT")]
+    pub name: Option<String>,
+
+    /// What the model should learn to decide
+    #[arg(long, value_name = "TEXT")]
+    pub goal: Option<String>,
+
+    /// How the result will be judged
+    #[arg(long, value_name = "TEXT")]
+    pub success: Option<String>,
+
+    /// What is done today; the result is compared with it
+    #[arg(long, value_name = "TEXT")]
+    pub current_method: Option<String>,
+
+    /// Limits a decision must respect
+    #[arg(long, value_name = "TEXT")]
+    pub constraints: Option<String>,
+
+    /// Anything else to know: how the data is to be read, what to leave out
+    #[arg(long, value_name = "TEXT", conflicts_with = "instructions_file")]
+    pub instructions: Option<String>,
+
+    /// Read the instructions from a text file
+    #[arg(long, value_name = "FILE")]
+    pub instructions_file: Option<PathBuf>,
+}
+
+/// Which of a task's two folders a file belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FileKind {
+    /// Records to learn from: logs, tables, exports
+    Data,
+    /// Documents that explain the work: rules, notes, manuals
+    Knowledge,
+}
+
+impl FileKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileKind::Data => "data",
+            FileKind::Knowledge => "knowledge",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RunCommand {
+    /// List the runs of your organization
+    List {
+        /// Only the runs of this task
+        #[arg(long, value_name = "TASK_ID")]
+        task: Option<String>,
+    },
+
+    /// Start training a task
+    Start {
+        task_id: String,
+
+        /// The most GPU-hours the run may use
+        #[arg(long, value_name = "HOURS")]
+        max_gpu_hours: String,
+
+        /// Follow the run with a progress bar until it ends
+        #[arg(long)]
+        watch: bool,
+
+        /// Seconds between looks at the run, with --watch
+        #[arg(long, default_value_t = 3, value_name = "SECONDS")]
+        interval: u64,
+    },
+
+    /// Show a run: where it is and, once it has ended, its result
+    Info { run_id: String },
+
+    /// Follow a run with a progress bar until it ends
+    ///
+    /// Exits with 0 when the run finished and with 1 when it failed or was
+    /// cancelled. Stopping this command does not stop the run.
+    Watch {
+        run_id: String,
+
+        /// Seconds between looks at the run
+        #[arg(long, default_value_t = 3, value_name = "SECONDS")]
+        interval: u64,
+    },
+
+    /// Stop a run
+    Cancel {
+        run_id: String,
+
+        /// Do not ask before cancelling
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TaskCommand {
+    /// List the tasks of your organization
+    List,
+
+    /// Create a task, and upload its files
+    ///
+    /// --goal is required. --data and --knowledge may be repeated; each file
+    /// is uploaded straight to storage under its own name.
+    Create {
+        #[command(flatten)]
+        fields: TaskFields,
+
+        /// A data file to upload (repeatable)
+        #[arg(long, value_name = "FILE")]
+        data: Vec<PathBuf>,
+
+        /// A knowledge file to upload (repeatable)
+        #[arg(long, value_name = "FILE")]
+        knowledge: Vec<PathBuf>,
+    },
+
+    /// Show a task and its files
+    Info {
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
+    },
+
+    /// Change the text of a task
+    Update {
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
+
+        #[command(flatten)]
+        fields: TaskFields,
+    },
+
+    /// Upload files to a task
+    Upload {
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
+
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+
+        /// The folder the files belong to
+        #[arg(long, value_enum, default_value_t = FileKind::Data)]
+        kind: FileKind,
+    },
+
+    /// Download a task as a folder: task.json, data/ and knowledge/
+    Download {
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
+
+        /// Directory to write to (default: a folder named after the task)
+        #[arg(short = 'o', long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Write into a directory that is not empty
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Remove one file from a task
+    RemoveFile {
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
+
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// The folder the file is in
+        #[arg(long, value_enum, default_value_t = FileKind::Data)]
+        kind: FileKind,
+    },
+
+    /// Delete a task and its files permanently
+    Delete {
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
+
+        /// Do not ask for confirmation
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

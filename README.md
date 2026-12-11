@@ -14,12 +14,16 @@ This is an early version. Read this before relying on anything here.
 - The **account and billing** commands (`spine auth`, `spine billing balance`,
   `prices`, `usage`) and the SDK's `Client` work against the live API at
   `api.mythein.com`.
+- The **task** commands (`spine task`) are written and tested against the
+  API's task routes; they work once the server offers those routes.
 - The **checkpoint, session and checkpoint-storage** commands are written
   against a proposed contract, [`docs/api.md`](docs/api.md), which the
   training engine has yet to implement. Until the server offers those routes
   they fail with "Not found" and say why.
-- **Training runs are not open yet.** The Python SDK has no training or
-  sampling clients.
+- The **run** commands (`spine run`) and the SDK's task and run calls are
+  written and tested against the API's run routes. **Training is not open
+  yet**: until it is, `spine run start` says so and starts nothing.
+- The Python SDK has no low-level training or sampling clients.
 - The SDK is not on PyPI; it installs from this repository.
 
 ## Install
@@ -77,6 +81,22 @@ spine auth login                 Store an API key on this machine
 spine auth logout [--revoke]     Remove the stored key
 spine auth status                Check that a key is available and accepted
 spine auth whoami                Show the user and organization of the active key
+
+spine task list                  Tasks of your organization
+spine task create --goal TEXT [--name --success --current-method --constraints
+                  --instructions | --instructions-file FILE]
+                  [--data FILE]... [--knowledge FILE]...
+spine task info TASK_ID          A task and its files
+spine task update TASK_ID ...    Change its text ("" clears a field)
+spine task upload TASK_ID FILE... [--kind data|knowledge]
+spine task download TASK_ID [-o DIR] [--force]
+spine task remove-file TASK_ID NAME [--kind data|knowledge]
+spine task delete TASK_ID [-y]
+spine run list [--task TASK_ID]  Training runs of your organization
+spine run start TASK_ID --max-gpu-hours N [--watch]
+spine run info RUN_ID            Where a run is and, once it has ended, its result
+spine run watch RUN_ID           Follow a run with a progress bar until it ends
+spine run cancel RUN_ID [-y]
 
 spine billing balance            Prepaid balance
 spine billing prices             Price of each GPU type per GPU-hour
@@ -141,6 +161,48 @@ There is one row per hour, usage type, GPU type, base model, session and
 user. The table shows the main columns and a total; CSV and JSON carry every
 field the server returns.
 
+### Tasks
+
+A task is what you want a model to learn to decide: a goal, how the result is
+judged, what is done today, limits, instructions, and files. Files are either
+`data` (records to learn from) or `knowledge` (documents that explain the
+work). It is the same task in the web console: what you create or upload here
+shows there, and the other way round, for your organization only.
+
+```
+spine task create --goal "Assign each order to a vehicle with less delay" \
+    --current-method "The nearest free vehicle takes the order" \
+    --data orders.csv --knowledge how-we-dispatch.md
+spine task list
+spine task download TASK_ID -o dispatch
+```
+
+Files go straight from this machine to storage through a signed link; the API
+key is never sent there. `download` writes a folder with `task.json`, `data/`
+and `knowledge/`, and refuses a directory that already has something in it
+unless `--force` is given.
+
+### Training runs
+
+A run trains a model for one task, within the GPU-hours you allow. It is the
+same run in the web console: start it in one and follow it in the other.
+
+```
+spine run start TASK_ID --max-gpu-hours 1 --watch
+[##############----------]  57%  Training
+```
+
+`watch` asks every few seconds (`--interval`) and redraws one line: a bar, a
+percentage and what the run is doing (planning, building and checking a
+simulator from your data, training, evaluating, packaging). When the run ends
+it prints the result: whether the model does better than your current method
+on scenarios it never trained on, both scores, the difference with its
+margin, and the GPU-hours used. If more detail is needed before a model can
+be trained, the result lists the questions; add the answers to the task and
+start a new run. `watch` exits 0 for a run that succeeded and 1 for one that
+failed or was cancelled. `cancel` stops a waiting run at once and a running
+one at its next step.
+
 ### Output and exit codes
 
 - `-f json` (or `--format json`) prints JSON instead of tables. For commands
@@ -193,6 +255,26 @@ store = spine.CredentialStore()          # the same file the CLI writes
 key = store.default_key()                # a spine.StoredKey, or None
 ```
 
+Tasks and runs, the same ones the console and the CLI show:
+
+```python
+task = client.create_task("Assign each order to a vehicle with less delay",
+                          current_method="The nearest free vehicle takes the order",
+                          data=["orders.csv"], knowledge=["how-we-dispatch.md"])
+client.tasks(); client.task(task["id"])
+client.upload_file(task["id"], "returns.csv")          # kind="data" or "knowledge"
+client.download_task(task["id"], "dispatch")           # task.json, data/, knowledge/
+
+if client.training_open():
+    run = client.start_run(task["id"], max_gpu_hours=1)
+    done = client.wait_run(run["id"], on_progress=lambda r: print(spine.progress_bar(r)))
+    done["status"], done["result"]                     # "succeeded", {"verdict": "better", ...}
+client.runs(); client.run(run_id); client.cancel_run(run_id)
+```
+
+Files go from this machine straight to storage through a signed link; the API
+key is never sent there.
+
 `spine.Client(api_key=..., base_url=...)` overrides either. A rejected key
 raises `spine.AuthenticationError`; any other failure of a request raises
 `spine.APIError`, with `.status` and `.detail`; both are `spine.SpineError`.
@@ -204,7 +286,8 @@ raises `spine.AuthenticationError`; any other failure of a request raises
 - `spine billing` commands for the ledger of credits and debits and for raw
   usage events.
 - Uploading a checkpoint to an external model hub.
-- Training and sampling clients in the SDK.
+- Low-level training and sampling clients in the SDK.
+- Asking a trained model for decisions from the CLI or the SDK.
 - A package on PyPI; binaries for Windows; shell completions; proxy
   settings; automatic retries.
 - Windows has not been tested.

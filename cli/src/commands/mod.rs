@@ -3,7 +3,9 @@
 pub mod auth;
 pub mod billing;
 pub mod checkpoint;
+pub mod run;
 pub mod session;
+pub mod task;
 
 use std::time::{Duration, Instant};
 

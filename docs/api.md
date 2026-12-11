@@ -47,6 +47,50 @@ days apart. With `-f json` the tool prints the response unchanged; with
 The tool does not call `GET /v1/billing/ledger` or
 `GET /v1/billing/usage/events` yet.
 
+### Tasks
+
+| Request | Used by | Fields the tool reads |
+| --- | --- | --- |
+| `GET /v1/tasks` | `task list` | `tasks[].{id, name, file_count, total_bytes, created_via, updated_at}` |
+| `POST /v1/tasks` → `201` | `task create` | `id`, `name` |
+| `GET /v1/tasks/{id}` | `task info`, `download`, `remove-file`, `delete`, and `create` at its end | the text fields, `created_via`, `created_by`, `created_at`, `updated_at`, `file_count`, `files[].{id, kind, name, size_bytes, status, created_via}` |
+| `PATCH /v1/tasks/{id}` | `task update` | as above |
+| `DELETE /v1/tasks/{id}` → `204` | `task delete` | none |
+| `POST /v1/tasks/{id}/files` → `201` | `task upload`, `task create` | `file.id`, `upload.url`, `upload.headers` |
+| `POST /v1/tasks/{id}/files/{file}/complete` | after each upload | the file |
+| `GET /v1/tasks/{id}/files/{file}/download` | `task download` | `url` |
+| `DELETE /v1/tasks/{id}/files/{file}` → `204` | `task remove-file`, and after a failed upload | none |
+
+An upload is three steps: reserve the file (`name`, `kind`, `size_bytes`,
+`content_type`), `PUT` its bytes to `upload.url` with exactly `upload.headers`,
+then `complete`. The tool sends no API key to `upload.url` or to a download
+`url`, accepts only HTTPS for them (HTTP on this machine, for tests), and
+releases a reservation whose upload failed. A name from the server is written
+to disk only if it is a plain file name; a downloaded file must be the size
+the server recorded.
+
+`created_via` is `console` or `api_key`; the tool shows `api_key` as "CLI".
+A task of another organization is a `404`, like one that does not exist.
+
+### Training runs
+
+| Request | Used by | Fields the tool reads |
+| --- | --- | --- |
+| `GET /v1/runs[?task_id=]` | `run list` | `training_open`, `runs[].{id, task_name, status, stage, progress, created_via, created_at}` |
+| `POST /v1/runs` → `201` | `run start` | the run. Body `{task_id, max_gpu_hours}`, the hours as a decimal string |
+| `GET /v1/runs/{id}` | `run info`, `run watch` | `status`, `stage`, `progress`, `message`, `max_gpu_hours`, `cancel_requested`, `result`, `created_via`, `created_by`, the times |
+| `POST /v1/runs/{id}/cancel` | `run cancel` | `status`, `cancel_requested` |
+
+`status` is `queued`, `running`, `succeeded`, `failed` or `cancelled`; `stage`
+is `queued`, `preparing`, `planning`, `building`, `checking`, `training`,
+`evaluating`, `packaging` or `done`; `progress` is 0 to 100 and never goes
+back. `result`, once a run has ended, may carry `verdict` (`better`,
+`not_better`, `inconclusive`), `policy_score`, `baseline_score`, `difference`,
+`margin`, `scenarios`, `gpu_hours`, `reason` and `questions`. `POST /v1/runs`
+answers `403` while training is not open, `404` for a task that is not the
+caller's, and `409` when the task has no data file or three runs are already
+queued or running. A run of another organization is a `404`.
+
 ## Part 2: training engine (proposal, not implemented)
 
 The routes below share three path prefixes, which must reach the engine

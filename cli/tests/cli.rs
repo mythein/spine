@@ -1313,3 +1313,616 @@ fn usage_errors_exit_with_2() {
         .failure(2);
     sandbox.run(&["billing", "usage", "2026-12-01"]).failure(2);
 }
+
+// ---------------------------------------------------------------------- task
+
+fn write(sandbox: &Sandbox, relative: &str, text: &str) -> String {
+    let path = sandbox.path(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+#[test]
+fn task_create_uploads_the_files_straight_to_storage_without_the_key() {
+    let sandbox = Sandbox::logged_in();
+    let orders = write(&sandbox, "in/orders.csv", "id,zone\n1,4\n2,7\n");
+    let rules = write(
+        &sandbox,
+        "in/how we work.md",
+        "# Rules\nNearest vehicle first.\n",
+    );
+    let outcome = sandbox
+        .run(&[
+            "task",
+            "create",
+            "--goal",
+            "Assign orders with less delay.",
+            "--name",
+            "Dispatch",
+            "--current-method",
+            "Nearest vehicle.",
+            "--data",
+            &orders,
+            "--knowledge",
+            &rules,
+        ])
+        .success();
+    assert_eq!(
+        outcome.stdout,
+        "Created task task-1 (Dispatch).\nThe task has 2 file(s). It is in the web console too.\n"
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("Uploading orders.csv (16 B) to data/"),
+        "{}",
+        outcome.stderr
+    );
+
+    let state = sandbox.server.state();
+    let task = &state.tasks[0];
+    assert_eq!(task["goal"], "Assign orders with less delay.");
+    assert_eq!(task["current_method"], "Nearest vehicle.");
+    let files = task["files"].as_array().unwrap();
+    assert_eq!(files[0]["name"], "orders.csv");
+    assert_eq!(
+        (&files[0]["kind"], &files[0]["content_type"]),
+        (&json!("data"), &json!("text/csv"))
+    );
+    assert_eq!(
+        (&files[1]["name"], &files[1]["kind"]),
+        (&json!("how we work.md"), &json!("knowledge"))
+    );
+    assert!(files.iter().all(|file| file["status"] == "ready"));
+    assert_eq!(
+        state.task_objects[files[0]["id"].as_str().unwrap()],
+        b"id,zone\n1,4\n2,7\n"
+    );
+    // The API gets the key; the signed upload links never do.
+    for request in &state.requests {
+        let signed = request.target.starts_with("/_signed/");
+        assert_eq!(request.api_key.is_none(), signed, "{}", request.target);
+    }
+    assert_eq!(
+        state.requests.iter().filter(|r| r.method == "PUT").count(),
+        2
+    );
+}
+
+#[test]
+fn task_create_needs_a_goal_and_readable_files_before_anything_is_made() {
+    let sandbox = Sandbox::logged_in();
+    let outcome = sandbox.run(&["task", "create", "--name", "x"]).failure(1);
+    assert!(
+        outcome.stderr.starts_with("Error: A task needs a goal"),
+        "{}",
+        outcome.stderr
+    );
+    let empty = write(&sandbox, "in/empty.csv", "");
+    for bad in [
+        empty.as_str(),
+        sandbox.path("in/missing.csv").to_str().unwrap(),
+        sandbox.path("in").to_str().unwrap(),
+    ] {
+        let outcome = sandbox
+            .run(&["task", "create", "--goal", "g", "--data", bad])
+            .failure(1);
+        assert!(
+            outcome.stderr.starts_with("Error: Cannot upload this file"),
+            "{}",
+            outcome.stderr
+        );
+    }
+    assert!(sandbox.server.state().tasks.is_empty());
+    assert!(sandbox.server.calls("/v1/tasks").is_empty());
+}
+
+#[test]
+fn task_list_info_and_update_show_what_the_console_made() {
+    let sandbox = Sandbox::logged_in();
+    sandbox.server.state().tasks.push(json!({
+        "id": "task-web", "name": "Restock", "goal": "Order the right number of cases.",
+        "success": null, "current_method": "Order 3 below 30.", "constraints": null,
+        "instructions": "Weekends sell more.", "created_via": "console", "created_by": "ada@example.com",
+        "created_at": "2026-12-10T09:00:00Z", "updated_at": "2026-12-10T09:30:00Z",
+        "files": [{"id": "f1", "kind": "data", "name": "sales.csv", "size_bytes": 2048,
+                   "content_type": "text/csv", "status": "ready", "created_via": "console",
+                   "created_at": "2026-12-10T09:01:00Z", "uploaded_at": "2026-12-10T09:01:05Z"}],
+    }));
+    let listed = sandbox.run(&["task", "list"]).success().stdout;
+    assert!(listed.contains("1 task(s)"), "{listed}");
+    for cell in ["task-web", "Restock", "Console", "2.0 KiB"] {
+        assert!(listed.contains(cell), "{cell} in {listed}");
+    }
+    let info = sandbox.run(&["task", "info", "task-web"]).success().stdout;
+    for cell in [
+        "Order the right number of cases.",
+        "Weekends sell more.",
+        "from the console by ada@example.com",
+        "sales.csv",
+        "ready",
+    ] {
+        assert!(info.contains(cell), "{cell} in {info}");
+    }
+    assert!(!info.contains("Success"));
+
+    let updated = sandbox
+        .run(&[
+            "-f",
+            "json",
+            "task",
+            "update",
+            "task-web",
+            "--success",
+            "Lower cost.",
+            "--instructions",
+            "",
+        ])
+        .success()
+        .json();
+    assert_eq!(updated["success"], "Lower cost.");
+    assert_eq!(updated["instructions"], Value::Null);
+    assert_eq!(updated["goal"], "Order the right number of cases.");
+    let nothing = sandbox.run(&["task", "update", "task-web"]).failure(1);
+    assert!(nothing.stderr.starts_with("Error: Nothing to change"));
+    let missing = sandbox
+        .run(&["task", "info", "task-of-another-org"])
+        .failure(1);
+    assert!(
+        missing.stderr.contains("Task not found. (HTTP 404"),
+        "{}",
+        missing.stderr
+    );
+    assert!(sandbox
+        .run(&["task", "list"])
+        .success()
+        .stdout
+        .contains("task-web"));
+}
+
+#[test]
+fn task_download_writes_a_folder_the_agent_can_work_in() {
+    let sandbox = Sandbox::logged_in();
+    let orders = write(&sandbox, "in/orders.csv", "id,zone\n1,4\n");
+    let notes = write(&sandbox, "in/notes.md", "Fuel does not count.\n");
+    sandbox
+        .run(&[
+            "task",
+            "create",
+            "--goal",
+            "Assign orders.",
+            "--name",
+            "Dispatch v2",
+            "--instructions",
+            "Be quick.",
+            "--data",
+            &orders,
+            "--knowledge",
+            &notes,
+        ])
+        .success();
+    let target = sandbox.path("work");
+    let outcome = sandbox
+        .run(&["task", "download", "task-1", "-o", target.to_str().unwrap()])
+        .success();
+    assert_eq!(
+        outcome.stdout,
+        format!("Wrote task.json and 2 file(s) to {}\n", target.display())
+    );
+    assert_eq!(read(&target.join("data/orders.csv")), "id,zone\n1,4\n");
+    assert_eq!(
+        read(&target.join("knowledge/notes.md")),
+        "Fuel does not count.\n"
+    );
+    let task: Value = serde_json::from_str(&read(&target.join("task.json"))).unwrap();
+    assert_eq!(task["goal"], "Assign orders.");
+    assert_eq!(task["instructions"], "Be quick.");
+    assert_eq!(task["data"], json!(["data/orders.csv"]));
+    assert_eq!(task["knowledge"], json!(["knowledge/notes.md"]));
+    assert_eq!(task["source"]["task_id"], "task-1");
+    assert!(task.get("success").is_none());
+
+    // A folder that has something in it is left alone unless --force is given.
+    let again = sandbox
+        .run(&["task", "download", "task-1", "-o", target.to_str().unwrap()])
+        .failure(1);
+    assert!(again.stderr.contains("is not empty"), "{}", again.stderr);
+    sandbox
+        .run(&[
+            "task",
+            "download",
+            "task-1",
+            "-o",
+            target.to_str().unwrap(),
+            "--force",
+        ])
+        .success();
+}
+
+#[test]
+fn task_download_refuses_a_file_name_that_leaves_the_folder() {
+    let sandbox = Sandbox::logged_in();
+    let orders = write(&sandbox, "in/orders.csv", "x\n");
+    sandbox.server.state().unsafe_task_file_name = Some("../../escaped.csv".into());
+    sandbox
+        .run(&["task", "create", "--goal", "g", "--data", &orders])
+        .success();
+    let target = sandbox.path("work");
+    let outcome = sandbox
+        .run(&["task", "download", "task-1", "-o", target.to_str().unwrap()])
+        .failure(1);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("Error: Refusing to write a file outside the task folder"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!sandbox.path("escaped.csv").exists());
+}
+
+#[test]
+fn a_failed_upload_releases_its_reservation_and_says_what_to_do() {
+    let sandbox = Sandbox::logged_in();
+    let orders = write(&sandbox, "in/orders.csv", "x\n");
+    sandbox.server.state().uploads_fail = true;
+    let outcome = sandbox
+        .run(&["task", "create", "--goal", "g", "--data", &orders])
+        .failure(1);
+    assert!(
+        outcome
+            .stderr
+            .contains("Error: Could not upload orders.csv\nthe link answered with HTTP 403"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(outcome
+        .stderr
+        .contains("add the remaining files with 'spine task upload task-1 <FILE>'"));
+    assert_eq!(sandbox.server.state().tasks[0]["files"], json!([]));
+
+    sandbox.server.state().uploads_fail = false;
+    let outcome = sandbox
+        .run(&["task", "upload", "task-1", &orders])
+        .success();
+    assert_eq!(outcome.stdout, "Uploaded 1 file(s) to task task-1.\n");
+    // The same name twice is the server's to refuse.
+    let twice = sandbox
+        .run(&["task", "upload", "task-1", &orders])
+        .failure(1);
+    assert!(
+        twice.stderr.contains("already has a file with that name"),
+        "{}",
+        twice.stderr
+    );
+}
+
+#[test]
+fn task_remove_file_and_delete_ask_before_deleting() {
+    let sandbox = Sandbox::logged_in();
+    let orders = write(&sandbox, "in/orders.csv", "x\n");
+    sandbox
+        .run(&[
+            "task", "create", "--goal", "g", "--name", "T", "--data", &orders,
+        ])
+        .success();
+    let wrong = sandbox
+        .run(&[
+            "task",
+            "remove-file",
+            "task-1",
+            "orders.csv",
+            "--kind",
+            "knowledge",
+        ])
+        .failure(1);
+    assert!(wrong
+        .stderr
+        .starts_with("Error: The task has no file knowledge/orders.csv"));
+    let removed = sandbox
+        .run(&["task", "remove-file", "task-1", "orders.csv"])
+        .success();
+    assert_eq!(
+        removed.stdout,
+        "Removed data/orders.csv from task task-1.\n"
+    );
+    assert!(sandbox.server.state().task_objects.is_empty());
+
+    let kept = sandbox
+        .run_with_input(&["task", "delete", "task-1"], "n\n")
+        .success();
+    assert!(
+        kept.stderr
+            .contains("Will delete task 'T' and its 0 file(s)"),
+        "{}",
+        kept.stderr
+    );
+    assert!(kept.stderr.contains("Nothing was deleted."));
+    assert_eq!(sandbox.server.state().tasks.len(), 1);
+    let deleted = sandbox
+        .run(&["task", "delete", "task-1", "--yes"])
+        .success();
+    assert_eq!(deleted.stdout, "Deleted task task-1.\n");
+    assert!(sandbox.server.state().tasks.is_empty());
+}
+
+#[test]
+fn task_commands_need_a_credential() {
+    let sandbox = Sandbox::new();
+    let outcome = sandbox.run(&["task", "list"]).failure(1);
+    assert!(
+        outcome.stderr.contains("spine auth login"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(sandbox.server.requests().is_empty());
+}
+
+// ---------------------------------------------------------------------- runs
+
+fn a_task(sandbox: &Sandbox) {
+    sandbox.server.state().tasks.push(json!({
+        "id": "task-web", "name": "Order dispatch", "goal": "Assign orders to vehicles.",
+        "created_via": "console", "created_by": "ada@example.com", "files": [],
+    }));
+}
+
+fn steps(sandbox: &Sandbox, steps: &[(&str, u64, &str)]) {
+    sandbox.server.state().run_steps = steps
+        .iter()
+        .map(|(stage, progress, message)| (stage.to_string(), *progress, message.to_string()))
+        .collect();
+}
+
+#[test]
+fn run_start_watch_follows_a_run_to_its_result() {
+    let sandbox = Sandbox::logged_in();
+    a_task(&sandbox);
+    steps(
+        &sandbox,
+        &[
+            ("planning", 8, "Planning the training."),
+            ("building", 18, "Building a simulator from the data."),
+            (
+                "training",
+                68,
+                "Training: 50% of the planned practice is done.",
+            ),
+            (
+                "evaluating",
+                92,
+                "Evaluating on scenarios the model never trained on.",
+            ),
+        ],
+    );
+    let outcome = sandbox
+        .run(&[
+            "run",
+            "start",
+            "task-web",
+            "--max-gpu-hours",
+            "0.5",
+            "--watch",
+            "--interval",
+            "1",
+        ])
+        .success();
+    let sent = sandbox.server.requests();
+    let started = sent
+        .iter()
+        .find(|r| r.method == "POST" && r.target == "/v1/runs")
+        .unwrap();
+    let body: Value = serde_json::from_str(&started.body).unwrap();
+    assert_eq!(body, json!({"task_id": "task-web", "max_gpu_hours": "0.5"}));
+    // Each change is one line when the output is not a terminal, with the bar in front.
+    let lines: Vec<&str> = outcome
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with('['))
+        .collect();
+    assert_eq!(lines.len(), 5, "{}", outcome.stderr);
+    assert!(
+        lines[0].contains("  8%  Planning: Planning the training."),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[2].starts_with("[################--------]  68%  Training:"),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        lines[4].starts_with("[########################] 100%  Finished:"),
+        "{}",
+        lines[4]
+    );
+    for cell in [
+        "Run run-1",
+        "Order dispatch",
+        "Finished",
+        "Better than the current method",
+        "-4.25",
+        "1.75 ± 0.3",
+        "0.5 GPU-hours",
+        "from the CLI by ada@example.com",
+    ] {
+        assert!(
+            outcome.stdout.contains(cell),
+            "{cell} in {}",
+            outcome.stdout
+        );
+    }
+}
+
+#[test]
+fn run_watch_ends_with_an_error_when_the_run_fails_and_shows_its_questions() {
+    let sandbox = Sandbox::logged_in();
+    a_task(&sandbox);
+    steps(&sandbox, &[("planning", 8, "Planning the training.")]);
+    sandbox.server.state().run_ends = (
+        "failed".to_string(),
+        "The task needs more detail before it can be trained.".to_string(),
+        json!({"reason": "needs_detail", "questions": ["What counts as a late delivery?"]}),
+    );
+    sandbox
+        .run(&["run", "start", "task-web", "--max-gpu-hours", "1"])
+        .success();
+    let outcome = sandbox
+        .run(&["run", "watch", "run-1", "--interval", "1"])
+        .failure(1);
+    assert!(outcome.stdout.contains("Failed"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("- What counts as a late delivery?"),
+        "{}",
+        outcome.stdout
+    );
+    // The bar stays where the run stopped.
+    assert!(outcome.stdout.contains("]   8%"), "{}", outcome.stdout);
+    assert!(
+        outcome.stderr.contains("The run failed"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(
+        outcome.stderr.contains("needs more detail"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn run_list_info_and_cancel_show_what_the_console_started() {
+    let sandbox = Sandbox::logged_in();
+    let empty = sandbox.run(&["run", "list"]).success().stdout;
+    assert!(empty.contains("No runs yet. Start one with"), "{empty}");
+    sandbox.server.state().runs.push(json!({
+        "id": "run-web", "task_id": "task-web", "task_name": "Order dispatch", "status": "running",
+        "stage": "training", "progress": 60, "message": "Training.", "max_gpu_hours": 2.0,
+        "cancel_requested": false, "result": null, "stages": [], "created_via": "console",
+        "created_by": "ada@example.com", "created_at": "2026-12-11T09:00:00Z",
+        "started_at": "2026-12-11T09:00:10Z", "finished_at": null, "updated_at": "2026-12-11T09:10:00Z",
+    }));
+    let listed = sandbox
+        .run(&["run", "list", "--task", "task-web"])
+        .success()
+        .stdout;
+    for cell in [
+        "1 run(s)",
+        "run-web",
+        "Order dispatch",
+        "Training",
+        " 60%",
+        "Console",
+    ] {
+        assert!(listed.contains(cell), "{cell} in {listed}");
+    }
+    assert!(sandbox
+        .server
+        .requests()
+        .iter()
+        .any(|r| r.target == "/v1/runs?task_id=task-web"));
+    let other = sandbox
+        .run(&["run", "list", "--task", "task-other"])
+        .success()
+        .stdout;
+    assert!(other.contains("No runs yet"), "{other}");
+    let info = sandbox.run(&["run", "info", "run-web"]).success().stdout;
+    for cell in [
+        "Run run-web",
+        "Running",
+        "Training",
+        "2 GPU-hours",
+        "from the console by ada@example.com",
+    ] {
+        assert!(info.contains(cell), "{cell} in {info}");
+    }
+    let json_out = sandbox
+        .run(&["run", "info", "run-web", "-f", "json"])
+        .success()
+        .stdout;
+    let parsed: Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(parsed["progress"], 60);
+
+    let kept = sandbox
+        .run_with_input(&["run", "cancel", "run-web"], "n\n")
+        .success();
+    assert!(
+        kept.stderr.contains("Nothing was cancelled"),
+        "{}",
+        kept.stderr
+    );
+    assert!(!sandbox
+        .server
+        .requests()
+        .iter()
+        .any(|r| r.target.ends_with("/cancel")));
+    let asked = sandbox
+        .run(&["run", "cancel", "run-web", "-y"])
+        .success()
+        .stdout;
+    assert!(asked.contains("was asked to stop"), "{asked}");
+    assert!(sandbox
+        .run(&["run", "info", "missing"])
+        .failure(1)
+        .stderr
+        .contains("Run not found"));
+}
+
+#[test]
+fn run_start_says_when_training_is_not_open_and_checks_the_budget_first() {
+    let sandbox = Sandbox::logged_in();
+    a_task(&sandbox);
+    for bad in ["0", "0.00001", "lots", "1e3"] {
+        let refused = sandbox
+            .run(&["run", "start", "task-web", "--max-gpu-hours", bad])
+            .failure(1);
+        assert!(
+            refused.stderr.contains("not a usable budget"),
+            "{}",
+            refused.stderr
+        );
+    }
+    assert!(!sandbox
+        .server
+        .requests()
+        .iter()
+        .any(|r| r.target == "/v1/runs"));
+    sandbox.server.state().training_open = false;
+    let closed = sandbox
+        .run(&["run", "start", "task-web", "--max-gpu-hours", "1"])
+        .failure(1);
+    assert!(
+        closed.stderr.contains("Training is not open yet."),
+        "{}",
+        closed.stderr
+    );
+    let listed = sandbox.run(&["run", "list"]).success().stdout;
+    assert!(listed.contains("Training is not open yet."), "{listed}");
+    sandbox.server.state().training_open = true;
+    let missing = sandbox
+        .run(&["run", "start", "task-none", "--max-gpu-hours", "1"])
+        .failure(1);
+    assert!(
+        missing.stderr.contains("Task not found"),
+        "{}",
+        missing.stderr
+    );
+}
+
+#[test]
+fn run_commands_need_a_credential() {
+    let sandbox = Sandbox::new();
+    for command in [
+        vec!["run", "list"],
+        vec!["run", "info", "run-1"],
+        vec!["run", "watch", "run-1"],
+    ] {
+        let refused = sandbox.run(&command).failure(1);
+        assert!(
+            refused.stderr.contains("spine auth login"),
+            "{}",
+            refused.stderr
+        );
+    }
+}

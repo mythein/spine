@@ -56,6 +56,24 @@ pub struct State {
     pub unsafe_file_path: Option<String>,
     /// Behave like a server without the engine routes.
     pub engine_available: bool,
+    /// Tasks, each with its `files`, as the API returns them.
+    pub tasks: Vec<Value>,
+    /// What was uploaded to storage, by file id.
+    pub task_objects: HashMap<String, Vec<u8>>,
+    /// Make storage refuse uploads, as an expired link would.
+    pub uploads_fail: bool,
+    /// Name the next reserved file this, whatever the client asked for.
+    pub unsafe_task_file_name: Option<String>,
+    next_task: u32,
+    /// Training runs, as the API returns them.
+    pub runs: Vec<Value>,
+    /// Whether a run may be started.
+    pub training_open: bool,
+    /// What a run becomes, one step for each time it is read: (stage, progress, message).
+    /// When the steps run out the run finishes with `run_ends`.
+    pub run_steps: Vec<(String, u64, String)>,
+    /// (status, message, result) of a run whose steps ran out.
+    pub run_ends: (String, String, Value),
 }
 
 impl State {
@@ -71,6 +89,21 @@ impl State {
             links_expire_soon: false,
             unsafe_file_path: None,
             engine_available: true,
+            tasks: Vec::new(),
+            task_objects: HashMap::new(),
+            uploads_fail: false,
+            unsafe_task_file_name: None,
+            next_task: 0,
+            runs: Vec::new(),
+            training_open: true,
+            run_steps: Vec::new(),
+            run_ends: (
+                "succeeded".to_string(),
+                "Done. On scenarios it never trained on, the model beats the current method."
+                    .to_string(),
+                json!({"verdict": "better", "policy_score": -4.25, "baseline_score": -6.0,
+                       "difference": 1.75, "margin": 0.3, "scenarios": 64, "gpu_hours": 0.2}),
+            ),
         }
     }
 
@@ -284,6 +317,11 @@ fn handle(mut request: Request, state: &Arc<Mutex<State>>, base_url: &str) {
         .iter()
         .find(|header| header.field.equiv("X-API-Key"))
         .map(|header| header.value.as_str().to_string());
+    let content_type = request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("Content-Type"))
+        .map(|header| header.value.as_str().to_string());
     let mut body = String::new();
     let _ = request.as_reader().read_to_string(&mut body);
 
@@ -301,6 +339,7 @@ fn handle(mut request: Request, state: &Arc<Mutex<State>>, base_url: &str) {
             &target,
             api_key.as_deref(),
             &body,
+            content_type.as_deref(),
             base_url,
         )
     };
@@ -320,6 +359,7 @@ fn route(
     target: &str,
     api_key: Option<&str>,
     body: &str,
+    content_type: Option<&str>,
     base_url: &str,
 ) -> Reply {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -339,7 +379,14 @@ fn route(
         if api_key.is_some() {
             return error(400, "The API key must not be sent to a download link");
         }
-        return signed(&segments[1..]);
+        return match (method, &segments[1..]) {
+            (Method::Put, ["task-upload", file]) => task_upload(state, file, body, content_type),
+            (Method::Get, ["task-file", file]) => match state.task_objects.get(*file) {
+                Some(data) => bytes(data.clone()),
+                None => error(404, "No such file"),
+            },
+            _ => signed(&segments[1..]),
+        };
     }
 
     match api_key {
@@ -423,7 +470,294 @@ fn route(
                 }
             }
         },
+        (_, ["v1", "tasks", rest @ ..]) => tasks(state, method, rest, body, base_url),
+        (_, ["v1", "runs", rest @ ..]) => runs(state, method, rest, body, &query),
         _ => error(404, "Not Found"),
+    }
+}
+
+fn created(value: Value) -> Reply {
+    Reply {
+        status: 201,
+        ..ok(value)
+    }
+}
+
+/// A task as the list shows it: with counts of its ready files, without them.
+fn summary(task: &Value, with_files: bool) -> Value {
+    let mut task = task.clone();
+    let ready: Vec<&Value> = task["files"]
+        .as_array()
+        .map(|files| files.iter().filter(|f| f["status"] == "ready").collect())
+        .unwrap_or_default();
+    let count = ready.len();
+    let total: u64 = ready.iter().filter_map(|f| f["size_bytes"].as_u64()).sum();
+    task["file_count"] = json!(count);
+    task["total_bytes"] = json!(total);
+    if !with_files {
+        task.as_object_mut()
+            .expect("a task is an object")
+            .remove("files");
+    }
+    task
+}
+
+fn runs(
+    state: &mut State,
+    method: &Method,
+    rest: &[&str],
+    body: &str,
+    query: &HashMap<String, String>,
+) -> Reply {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match (method, rest) {
+        (Method::Get, []) => {
+            let task = query.get("task_id").map(String::as_str);
+            let runs: Vec<Value> = state
+                .runs
+                .iter()
+                .rev()
+                .filter(|run| task.is_none_or(|t| run["task_id"] == t))
+                .cloned()
+                .collect();
+            ok(json!({"runs": runs, "training_open": state.training_open}))
+        }
+        (Method::Post, []) => {
+            if !state.training_open {
+                return error(403, "Training is not open yet.");
+            }
+            let Some(task_id) = parsed["task_id"].as_str() else {
+                return error(422, "task_id: Field required");
+            };
+            let Some(task) = state.tasks.iter().find(|task| task["id"] == task_id) else {
+                return error(404, "Task not found.");
+            };
+            let run = json!({
+                "id": format!("run-{}", state.runs.len() + 1), "task_id": task_id,
+                "task_name": task["name"], "status": "queued", "stage": "queued", "progress": 0,
+                "message": "Waiting to start.", "max_gpu_hours": parsed["max_gpu_hours"].as_str().and_then(|h| h.parse::<f64>().ok()),
+                "cancel_requested": false, "result": null, "stages": [], "created_via": "api_key",
+                "created_by": USER_EMAIL, "created_at": "2026-12-11T10:00:00Z", "started_at": null,
+                "finished_at": null, "updated_at": "2026-12-11T10:00:00Z",
+            });
+            state.runs.push(run.clone());
+            created(run)
+        }
+        (Method::Get, [id]) => {
+            let steps = state.run_steps.clone();
+            let ends = state.run_ends.clone();
+            let Some(run) = state.runs.iter_mut().find(|run| run["id"] == *id) else {
+                return error(404, "Run not found.");
+            };
+            let seen = run["_seen"].as_u64().unwrap_or(0) as usize;
+            let over = matches!(
+                run["status"].as_str(),
+                Some("succeeded" | "failed" | "cancelled")
+            );
+            if !over && run["_scripted"] != json!(false) {
+                if let Some((stage, progress, message)) = steps.get(seen) {
+                    run["status"] = json!("running");
+                    run["stage"] = json!(stage);
+                    run["progress"] = json!(progress);
+                    run["message"] = json!(message);
+                    run["started_at"] = json!("2026-12-11T10:00:05Z");
+                } else if !steps.is_empty() {
+                    run["status"] = json!(ends.0);
+                    run["stage"] = json!("done");
+                    if ends.0 == "succeeded" {
+                        run["progress"] = json!(100);
+                    }
+                    run["message"] = json!(ends.1);
+                    run["result"] = ends.2;
+                    run["finished_at"] = json!("2026-12-11T10:20:00Z");
+                }
+                run["_seen"] = json!(seen + 1);
+            }
+            let mut shown = run.clone();
+            let fields = shown.as_object_mut().expect("a run is an object");
+            fields.remove("_seen");
+            fields.remove("_scripted");
+            ok(shown)
+        }
+        (Method::Post, [id, "cancel"]) => {
+            let Some(run) = state.runs.iter_mut().find(|run| run["id"] == *id) else {
+                return error(404, "Run not found.");
+            };
+            match run["status"].as_str() {
+                Some("queued") => {
+                    run["status"] = json!("cancelled");
+                    run["stage"] = json!("done");
+                    run["message"] = json!("Cancelled before it started.");
+                }
+                Some("running") => run["cancel_requested"] = json!(true),
+                _ => return error(409, "The run has already finished."),
+            }
+            run["_scripted"] = json!(false);
+            ok(run.clone())
+        }
+        _ => error(404, "Not Found"),
+    }
+}
+
+fn tasks(state: &mut State, method: &Method, rest: &[&str], body: &str, base_url: &str) -> Reply {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if rest.is_empty() {
+        return match method {
+            Method::Get => ok(
+                json!({"tasks": state.tasks.iter().rev().map(|t| summary(t, false)).collect::<Vec<_>>()}),
+            ),
+            Method::Post => {
+                let Some(goal) = parsed["goal"].as_str().filter(|g| !g.trim().is_empty()) else {
+                    return error(422, "goal: Field required");
+                };
+                state.next_task += 1;
+                let mut task = json!({
+                    "id": format!("task-{}", state.next_task),
+                    "name": parsed["name"].as_str().unwrap_or(goal),
+                    "goal": goal,
+                    "created_via": "api_key",
+                    "created_by": "ada@example.com",
+                    "created_at": "2026-12-11T10:00:00Z",
+                    "updated_at": "2026-12-11T10:00:00Z",
+                    "files": [],
+                });
+                for key in ["success", "current_method", "constraints", "instructions"] {
+                    task[key] = parsed.get(key).cloned().unwrap_or(Value::Null);
+                }
+                state.tasks.push(task.clone());
+                created(summary(&task, true))
+            }
+            _ => error(405, "Method Not Allowed"),
+        };
+    }
+    let Some(index) = state.tasks.iter().position(|t| t["id"] == rest[0]) else {
+        return error(404, "Task not found.");
+    };
+    let file_index = |state: &State, id: &str| {
+        state.tasks[index]["files"]
+            .as_array()
+            .and_then(|files| files.iter().position(|f| f["id"] == id))
+    };
+    match (method, &rest[1..]) {
+        (Method::Get, []) => ok(summary(&state.tasks[index], true)),
+        (Method::Patch, []) => {
+            for (key, value) in parsed.as_object().into_iter().flatten() {
+                let blank = value.as_str().is_some_and(|text| text.trim().is_empty());
+                state.tasks[index][key] = if blank { Value::Null } else { value.clone() };
+            }
+            state.tasks[index]["updated_at"] = json!("2026-12-11T11:00:00Z");
+            ok(summary(&state.tasks[index], true))
+        }
+        (Method::Delete, []) => {
+            let task = state.tasks.remove(index);
+            for file in task["files"].as_array().into_iter().flatten() {
+                state.task_objects.remove(file["id"].as_str().unwrap_or(""));
+            }
+            no_content()
+        }
+        (Method::Post, ["files"]) => {
+            let (name, kind) = (
+                parsed["name"].as_str().unwrap_or(""),
+                parsed["kind"].as_str().unwrap_or("data"),
+            );
+            let files = state.tasks[index]["files"].as_array().expect("files");
+            if files.iter().any(|f| f["name"] == name && f["kind"] == kind) {
+                return error(
+                    409,
+                    "This task already has a file with that name; delete it first.",
+                );
+            }
+            state.next_task += 1;
+            let id = format!("file-{}", state.next_task);
+            let content_type = parsed["content_type"]
+                .as_str()
+                .unwrap_or("application/octet-stream");
+            let file = json!({
+                "id": id,
+                "kind": kind,
+                "name": state.unsafe_task_file_name.take().unwrap_or_else(|| name.to_string()),
+                "size_bytes": parsed["size_bytes"],
+                "content_type": content_type,
+                "status": "pending",
+                "created_via": "api_key",
+                "created_at": "2026-12-11T10:00:00Z",
+                "uploaded_at": null,
+            });
+            state.tasks[index]["files"]
+                .as_array_mut()
+                .expect("files")
+                .push(file.clone());
+            created(json!({
+                "file": file,
+                "upload": {
+                    "method": "PUT",
+                    "url": format!("{base_url}/_signed/task-upload/{id}"),
+                    "headers": {"Content-Length": parsed["size_bytes"].to_string(), "Content-Type": content_type},
+                    "expires_at": in_seconds(900),
+                },
+            }))
+        }
+        (Method::Post, ["files", id, "complete"]) => {
+            let Some(at) = file_index(state, id) else {
+                return error(404, "File not found.");
+            };
+            let size = state.tasks[index]["files"][at]["size_bytes"].as_u64();
+            match state.task_objects.get(*id) {
+                None => error(409, "The file has not been uploaded yet."),
+                Some(data) if Some(data.len() as u64) != size => {
+                    error(409, "The uploaded file is not the size that was reserved.")
+                }
+                Some(_) => {
+                    let file = &mut state.tasks[index]["files"][at];
+                    file["status"] = json!("ready");
+                    file["uploaded_at"] = json!("2026-12-11T10:00:05Z");
+                    ok(file.clone())
+                }
+            }
+        }
+        (Method::Get, ["files", id, "download"]) => match file_index(state, id) {
+            Some(_) => ok(
+                json!({"url": format!("{base_url}/_signed/task-file/{id}"), "expires_at": in_seconds(300)}),
+            ),
+            None => error(404, "File not found."),
+        },
+        (Method::Delete, ["files", id]) => match file_index(state, id) {
+            Some(at) => {
+                state.tasks[index]["files"]
+                    .as_array_mut()
+                    .expect("files")
+                    .remove(at);
+                state.task_objects.remove(*id);
+                no_content()
+            }
+            None => error(404, "File not found."),
+        },
+        _ => error(404, "Not Found"),
+    }
+}
+
+/// Storage accepts an upload only as it was signed: that size, that content type.
+fn task_upload(state: &mut State, file_id: &str, body: &str, content_type: Option<&str>) -> Reply {
+    if state.uploads_fail {
+        return error(403, "Request has expired");
+    }
+    let reserved = state
+        .tasks
+        .iter()
+        .flat_map(|task| task["files"].as_array().into_iter().flatten())
+        .find(|file| file["id"] == file_id);
+    match reserved {
+        Some(file)
+            if file["size_bytes"].as_u64() == Some(body.len() as u64)
+                && file["content_type"].as_str() == content_type =>
+        {
+            state
+                .task_objects
+                .insert(file_id.to_string(), body.as_bytes().to_vec());
+            ok(json!({}))
+        }
+        Some(_) => error(403, "SignatureDoesNotMatch"),
+        None => error(404, "No such file"),
     }
 }
 

@@ -19,13 +19,15 @@ Only the standard library is used.
 from __future__ import annotations
 
 import json
+import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
 from .auth import _Path, resolve_api_key
 from .config import resolve_base_url
@@ -121,22 +123,31 @@ class Client:
     # -- requests ----------------------------------------------------------
 
     def _get(self, path: str, query: Optional[Dict[str, str]] = None) -> Any:
+        return self._request("GET", path, query)
+
+    def _request(
+        self, method: str, path: str, query: Optional[Dict[str, str]] = None, body: Any = None
+    ) -> Any:
         url = self.base_url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
         from . import __version__
 
-        request = urllib.request.Request(
-            url,
-            headers={
-                "X-API-Key": self._api_key,
-                "Accept": "application/json",
-                "User-Agent": f"spine-python/{__version__}",
-            },
-        )
+        headers = {
+            "X-API-Key": self._api_key,
+            "Accept": "application/json",
+            "User-Agent": f"spine-python/{__version__}",
+        }
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
                 body = response.read()
+                if response.status == 204 or not body:
+                    return None
         except urllib.error.HTTPError as error:
             detail = _detail(error.read())
             if error.code == 401:
@@ -197,6 +208,254 @@ class Client:
             {"starting_on": _hour(starting_on), "ending_before": _hour(ending_before)},
         )
         return list(data.get("rows", []))
+
+    # -- tasks -------------------------------------------------------------
+
+    def tasks(self) -> List[Dict[str, Any]]:
+        """Return the organization's tasks, newest first: the same tasks the console shows."""
+        return list(self._get("/v1/tasks").get("tasks", []))
+
+    def task(self, task_id: str) -> Dict[str, Any]:
+        """Return one task with its ``files``."""
+        return self._get(f"/v1/tasks/{_segment(task_id)}")
+
+    def create_task(
+        self,
+        goal: str,
+        *,
+        name: Optional[str] = None,
+        success: Optional[str] = None,
+        current_method: Optional[str] = None,
+        constraints: Optional[str] = None,
+        instructions: Optional[str] = None,
+        data: Iterable[PathLike] = (),
+        knowledge: Iterable[PathLike] = (),
+    ) -> Dict[str, Any]:
+        """Create a task and upload its files. Returns the task with its ``files``.
+
+        ``data`` are records to learn from, ``knowledge`` documents that explain
+        the work. Every file is checked before anything is created.
+        """
+        files = [(os.fspath(p), "data") for p in data] + [(os.fspath(p), "knowledge") for p in knowledge]
+        for path, _ in files:
+            _local_file(path)
+        fields = {
+            "name": name, "goal": goal, "success": success, "current_method": current_method,
+            "constraints": constraints, "instructions": instructions,
+        }  # fmt: skip
+        task = self._request("POST", "/v1/tasks", body={k: v for k, v in fields.items() if v is not None})
+        for path, kind in files:
+            self.upload_file(task["id"], path, kind=kind)
+        return self.task(task["id"]) if files else task
+
+    def update_task(self, task_id: str, **fields: Optional[str]) -> Dict[str, Any]:
+        """Change a task's text. A field given as ``None`` or ``""`` is cleared."""
+        unknown = set(fields) - set(_TASK_FIELDS)
+        if unknown:
+            raise SpineError(f"A task has no {', '.join(sorted(unknown))}; its text is {', '.join(_TASK_FIELDS)}")
+        return self._request("PATCH", f"/v1/tasks/{_segment(task_id)}", body=fields)
+
+    def delete_task(self, task_id: str) -> None:
+        """Delete a task and its files. This cannot be undone."""
+        self._request("DELETE", f"/v1/tasks/{_segment(task_id)}")
+
+    def upload_file(
+        self, task_id: str, path: PathLike, *, kind: str = "data", name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Upload one file to a task and return its record.
+
+        The file goes straight to storage through a signed link, which never
+        receives the API key. A failed upload leaves nothing reserved.
+        """
+        path = os.fspath(path)
+        size = _local_file(path)
+        name = name or os.path.basename(path)
+        base = f"/v1/tasks/{_segment(task_id)}/files"
+        reserved = self._request(
+            "POST", base,
+            body={"name": name, "kind": kind, "size_bytes": size, "content_type": _content_type(name)},
+        )  # fmt: skip
+        file_id = reserved["file"]["id"]
+        try:
+            upload = reserved["upload"]
+            _safe_link(upload["url"])
+            headers = {k: v for k, v in upload["headers"].items() if k.lower() != "content-length"}
+            with open(path, "rb") as source:
+                request = urllib.request.Request(upload["url"], data=source, headers=headers, method="PUT")
+                request.add_header("Content-Length", str(size))
+                with self._opener.open(request, timeout=max(self.timeout, 600.0)):
+                    pass
+            return self._request("POST", f"{base}/{_segment(file_id)}/complete")
+        except Exception as error:
+            try:
+                self._request("DELETE", f"{base}/{_segment(file_id)}")
+            except SpineError:
+                pass
+            if isinstance(error, SpineError):
+                raise
+            raise APIError(f"Could not upload {name}: {error}") from None
+
+    def delete_file(self, task_id: str, file_id: str) -> None:
+        """Delete one file of a task."""
+        self._request("DELETE", f"/v1/tasks/{_segment(task_id)}/files/{_segment(file_id)}")
+
+    def download_task(self, task_id: str, directory: PathLike, *, overwrite: bool = False) -> str:
+        """Write a task to ``directory`` as ``task.json``, ``data/`` and ``knowledge/``.
+
+        Refuses a directory that already has something in it unless
+        ``overwrite`` is set. Returns the directory.
+        """
+        directory = os.fspath(directory)
+        if os.path.isdir(directory) and os.listdir(directory) and not overwrite:
+            raise SpineError(f"{directory} is not empty; pass overwrite=True to write into it")
+        task = self.task(task_id)
+        files = [f for f in task.get("files", []) if f.get("status") == "ready"]
+        for record in files:
+            if record.get("kind") not in ("data", "knowledge") or not _plain_name(record.get("name")):
+                raise SpineError("The server named a file that cannot be written here; nothing was written")
+        os.makedirs(directory, exist_ok=True)
+        listed: Dict[str, List[str]] = {"data": [], "knowledge": []}
+        for record in files:
+            link = self._get(f"/v1/tasks/{_segment(task_id)}/files/{_segment(record['id'])}/download")
+            _safe_link(link["url"])
+            folder = os.path.join(directory, record["kind"])
+            os.makedirs(folder, exist_ok=True)
+            target = os.path.join(folder, record["name"])
+            try:
+                with self._opener.open(link["url"], timeout=max(self.timeout, 600.0)) as source:
+                    with open(target, "wb") as out:
+                        while True:
+                            chunk = source.read(1 << 20)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+            except (urllib.error.URLError, OSError) as error:
+                raise APIError(f"Could not download {record['name']}: {error}") from None
+            if os.path.getsize(target) != record["size_bytes"]:
+                raise APIError(f"{record['name']} did not arrive whole")
+            listed[record["kind"]].append(f"{record['kind']}/{record['name']}")
+        described = {k: task[k] for k in _TASK_FIELDS if k != "name" and task.get(k)}
+        described.update({k: v for k, v in listed.items() if v})
+        described["source"] = {"task_id": task["id"], "name": task["name"], "api": self.base_url}
+        with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as out:
+            json.dump(described, out, indent=1, ensure_ascii=False)
+            out.write("\n")
+        return directory
+
+    # -- training runs -----------------------------------------------------
+
+    def runs(self, task_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return the organization's training runs, newest first, or those of one task."""
+        query = {"task_id": task_id} if task_id else None
+        return list(self._get("/v1/runs", query).get("runs", []))
+
+    def training_open(self) -> bool:
+        """Whether a run can be started now."""
+        return bool(self._get("/v1/runs").get("training_open"))
+
+    def start_run(self, task_id: str, max_gpu_hours: Union[int, float, str, Decimal]) -> Dict[str, Any]:
+        """Start training a task, within at most ``max_gpu_hours`` GPU-hours."""
+        try:
+            hours = Decimal(str(max_gpu_hours))
+        except ArithmeticError:
+            hours = Decimal(0)
+        if not hours.is_finite() or hours <= 0 or hours > 1000 or -hours.as_tuple().exponent > 4:
+            raise SpineError("max_gpu_hours is a number above 0 and at most 1000, with at most four decimals")
+        return self._request("POST", "/v1/runs", body={"task_id": task_id, "max_gpu_hours": str(hours)})
+
+    def run(self, run_id: str) -> Dict[str, Any]:
+        """Return one run: its ``status``, ``stage``, ``progress`` (0 to 100), ``message`` and ``result``."""
+        return self._get(f"/v1/runs/{_segment(run_id)}")
+
+    def cancel_run(self, run_id: str) -> Dict[str, Any]:
+        """Stop a run. A queued run is cancelled at once; a running one stops at its next step."""
+        return self._request("POST", f"/v1/runs/{_segment(run_id)}/cancel")
+
+    def wait_run(
+        self,
+        run_id: str,
+        *,
+        interval: float = 3.0,
+        timeout: Optional[float] = None,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
+        """Follow a run until it ends and return it.
+
+        ``on_progress`` is called with the run each time its status, stage,
+        progress or message changes. The returned run's ``status`` is
+        ``succeeded``, ``failed`` or ``cancelled``; a failed run is returned,
+        not raised. Raises :class:`SpineError` when ``timeout`` seconds pass
+        first; the run itself goes on.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        seen = None
+        while True:
+            run = self.run(run_id)
+            now = (run.get("status"), run.get("stage"), run.get("progress"), run.get("message"))
+            if now != seen and on_progress is not None:
+                on_progress(run)
+            seen = now
+            if run.get("status") in ("succeeded", "failed", "cancelled"):
+                return run
+            if deadline is not None and time.monotonic() >= deadline:
+                raise SpineError(f"Run {run_id} did not end within {timeout} seconds; it is still going")
+            time.sleep(max(0.2, interval))
+
+
+PathLike = Union[str, "os.PathLike[str]"]
+_TASK_FIELDS = ("name", "goal", "success", "current_method", "constraints", "instructions")
+_CONTENT_TYPES = {
+    ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json",
+    ".jsonl": "application/x-ndjson", ".ndjson": "application/x-ndjson", ".txt": "text/plain",
+    ".md": "text/markdown", ".pdf": "application/pdf", ".parquet": "application/vnd.apache.parquet",
+    ".yaml": "application/yaml", ".yml": "application/yaml",
+}  # fmt: skip
+
+
+def progress_bar(run: Dict[str, Any], width: int = 24) -> str:
+    """One line for a run, as ``spine run watch`` draws it: ``[######------]  25%  Training``."""
+    percent = max(0, min(100, int(run.get("progress") or 0)))
+    filled = percent * width // 100
+    label = str(run.get("stage") if run.get("status") == "running" else run.get("status") or "")
+    return "[%s%s] %3d%%  %s" % ("#" * filled, "-" * (width - filled), percent, label.replace("_", " "))
+
+
+def _segment(value: str) -> str:
+    return urllib.parse.quote(str(value), safe="")
+
+
+def _plain_name(name: Any) -> bool:
+    return (
+        isinstance(name, str)
+        and name not in ("", ".", "..")
+        and not name.startswith(".")
+        and "/" not in name
+        and "\\" not in name
+        and all(ord(c) >= 32 for c in name)
+    )
+
+
+def _local_file(path: str) -> int:
+    if not os.path.isfile(path):
+        raise SpineError(f"{path} is not a file")
+    size = os.path.getsize(path)
+    if size == 0:
+        raise SpineError(f"{path} is empty")
+    return size
+
+
+def _content_type(name: str) -> str:
+    return _CONTENT_TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream")
+
+
+def _safe_link(url: str) -> None:
+    """A storage link is https, or http on this machine: it carries its own permission."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https" and parts.hostname:
+        return
+    if parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS:
+        return
+    raise SpineError("The server sent a storage link that is not safe to use")
 
 
 def _detail(body: bytes) -> Optional[str]:

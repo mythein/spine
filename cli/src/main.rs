@@ -46,6 +46,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::Billing(command) => commands::billing::run(command, format, &settings),
         Command::Checkpoint(command) => commands::checkpoint::run(command, format, &settings),
         Command::Session(command) => commands::session::run(command, format, &settings),
+        Command::Task(command) => commands::task::run(command, format, &settings),
+        Command::Run(command) => commands::run::run(command, format, &settings),
         Command::Version => {
             let version = env!("CARGO_PKG_VERSION");
             match format {

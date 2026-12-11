@@ -183,6 +183,27 @@ impl ApiClient {
         })
     }
 
+    /// Send a request and read the JSON document it answers with.
+    pub fn send_json(
+        &self,
+        method: &'static str,
+        segments: &[&str],
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        let path = display_path(segments);
+        let response = self.request(method, segments, &[], body)?;
+        let text = response.into_string().map_err(|e| ApiError::BadResponse {
+            reason: e.to_string(),
+            method,
+            path: path.clone(),
+        })?;
+        serde_json::from_str(&text).map_err(|e| ApiError::BadResponse {
+            reason: format!("the body is not JSON ({e})"),
+            method,
+            path,
+        })
+    }
+
     /// Send a request whose success carries no body worth reading.
     pub fn send(
         &self,
@@ -272,6 +293,20 @@ pub fn parse_download_url(raw: &str) -> Result<Url, CliError> {
     })?;
     ensure_safe_transport(&url).map_err(|reason| {
         CliError::with_details("Refusing to follow an unencrypted download link", reason)
+    })?;
+    Ok(url)
+}
+
+/// Check an upload link before sending a file to it: HTTPS, or HTTP on this machine.
+pub fn parse_upload_url(raw: &str) -> Result<Url, CliError> {
+    let url = Url::parse(raw).map_err(|e| {
+        CliError::with_details(
+            "The server returned an upload link that is not a valid URL",
+            e.to_string(),
+        )
+    })?;
+    ensure_safe_transport(&url).map_err(|reason| {
+        CliError::with_details("Refusing to upload over an unencrypted link", reason)
     })?;
     Ok(url)
 }
