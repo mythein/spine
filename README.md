@@ -101,7 +101,7 @@ spine task download TASK_ID [-o DIR] [--force]
 spine task remove-file TASK_ID NAME [--kind data|knowledge]
 spine task delete TASK_ID [-y]
 spine run list [--task TASK_ID]  Training runs of your organization
-spine run start TASK_ID --max-gpu-hours N [--watch]
+spine run start TASK_ID --max-gpu-hours N [--device auto|cpu|cuda] [--algorithm auto|vtrace|ppo|mcts] [--watch]
 spine run info RUN_ID            Where a run is and, once it has ended, its result
 spine run watch RUN_ID           Follow a run with a progress bar until it ends
 spine run cancel RUN_ID [-y]
@@ -217,6 +217,11 @@ spine run start TASK_ID --max-gpu-hours 1 --watch
 [##############----------]  57%  Training
 ```
 
+When supported by the API and worker, `--device cuda` requires a reviewed GPU simulator.
+Automatic placement can use the CPU. The learning rule defaults to V-trace when the plan
+does not select one. PPO and MCTS require a single-node worker. The run records the
+requested options, and the worker reports the effective device and algorithm in the result.
+
 `watch` asks every few seconds (`--interval`) and redraws one line: a bar, a
 percentage and what the run is doing (planning, building and checking a
 simulator from your data, training, evaluating, packaging). When the run ends
@@ -321,7 +326,7 @@ client.upload_file(task["id"], "returns.csv")          # kind="data" or "knowled
 client.download_task(task["id"], "dispatch")           # task.json, data/, knowledge/
 
 if client.training_open():
-    run = client.start_run(task["id"], max_gpu_hours=1)
+    run = client.start_run(task["id"], max_gpu_hours=1, device="auto", algorithm="vtrace")
     done = client.wait_run(run["id"], on_progress=lambda r: print(spine.progress_bar(r)))
     done["status"], done["result"]                     # "succeeded", {"verdict": "better", ...}
 client.runs(); client.run(run_id); client.cancel_run(run_id)

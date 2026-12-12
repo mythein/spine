@@ -220,6 +220,14 @@ pub enum RunCommand {
         #[arg(long, value_name = "HOURS")]
         max_gpu_hours: String,
 
+        /// Require a training device or let the worker select a compatible device
+        #[arg(long, value_parser = ["auto", "cpu", "cuda"])]
+        device: Option<String>,
+
+        /// Select the learning algorithm or let the planner choose
+        #[arg(long, value_parser = ["auto", "vtrace", "ppo", "mcts"])]
+        algorithm: Option<String>,
+
         /// Follow the run with a progress bar until it ends
         #[arg(long)]
         watch: bool,

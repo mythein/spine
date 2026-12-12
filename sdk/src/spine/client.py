@@ -358,7 +358,10 @@ class Client:
         """Whether a run can be started now."""
         return bool(self._get("/v1/runs").get("training_open"))
 
-    def start_run(self, task_id: str, max_gpu_hours: Union[int, float, str, Decimal]) -> Dict[str, Any]:
+    def start_run(
+        self, task_id: str, max_gpu_hours: Union[int, float, str, Decimal], *,
+        device: str = "auto", algorithm: str = "auto",
+    ) -> Dict[str, Any]:
         """Start training a task, within at most ``max_gpu_hours`` GPU-hours."""
         try:
             hours = Decimal(str(max_gpu_hours))
@@ -366,7 +369,16 @@ class Client:
             hours = Decimal(0)
         if not hours.is_finite() or hours <= 0 or hours > 1000 or -hours.as_tuple().exponent > 4:
             raise SpineError("max_gpu_hours is a number above 0 and at most 1000, with at most four decimals")
-        return self._request("POST", "/v1/runs", body={"task_id": task_id, "max_gpu_hours": str(hours)})
+        if device not in ("auto", "cpu", "cuda"):
+            raise SpineError("device must be auto, cpu or cuda")
+        if algorithm not in ("auto", "vtrace", "ppo", "mcts"):
+            raise SpineError("algorithm must be auto, vtrace, ppo or mcts")
+        payload = {"task_id": task_id, "max_gpu_hours": str(hours)}
+        if device != "auto":
+            payload["device"] = device
+        if algorithm != "auto":
+            payload["algorithm"] = algorithm
+        return self._request("POST", "/v1/runs", body=payload)
 
     def run(self, run_id: str) -> Dict[str, Any]:
         """Return one run: its ``status``, ``stage``, ``progress`` (0 to 100), ``message`` and ``result``."""

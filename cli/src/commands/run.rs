@@ -27,11 +27,19 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
         RunCommand::Start {
             task_id,
             max_gpu_hours,
+            device,
+            algorithm,
             watch,
             interval,
         } => {
             let hours = budget(&max_gpu_hours)?;
-            let body = json!({"task_id": task_id, "max_gpu_hours": hours});
+            let mut body = json!({"task_id": task_id, "max_gpu_hours": hours});
+            if let Some(device) = device {
+                body["device"] = json!(device);
+            }
+            if let Some(algorithm) = algorithm {
+                body["algorithm"] = json!(algorithm);
+            }
             let started = client.send_json("POST", &["v1", "runs"], Some(&body))?;
             let run_id = cell(started.get("id"), "");
             if watch {

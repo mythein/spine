@@ -1703,6 +1703,10 @@ fn run_start_watch_follows_a_run_to_its_result() {
             "task-web",
             "--max-gpu-hours",
             "0.5",
+            "--device",
+            "cuda",
+            "--algorithm",
+            "ppo",
             "--watch",
             "--interval",
             "1",
@@ -1714,7 +1718,10 @@ fn run_start_watch_follows_a_run_to_its_result() {
         .find(|r| r.method == "POST" && r.target == "/v1/runs")
         .unwrap();
     let body: Value = serde_json::from_str(&started.body).unwrap();
-    assert_eq!(body, json!({"task_id": "task-web", "max_gpu_hours": "0.5"}));
+    assert_eq!(
+        body,
+        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "device": "cuda", "algorithm": "ppo"})
+    );
     // Each change is one line when the output is not a terminal, with the bar in front.
     let lines: Vec<&str> = outcome
         .stderr

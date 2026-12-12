@@ -295,6 +295,16 @@ def test_a_run_is_started_and_followed_to_its_result(platform) -> None:
     assert client.cancel_run(slow["id"])["status"] == "cancelled"
 
 
+def test_run_preferences(platform) -> None:
+    client, state = platform
+    task = client.create_task("goal")
+    client.start_run(task["id"], 1, algorithm="mcts", device="cuda")
+    assert state.requests[-1][2]["device"] == "cuda"
+    assert state.requests[-1][2]["algorithm"] == "mcts"
+    with pytest.raises(spine.SpineError):
+        client.start_run(task["id"], 1, device="invalid")
+
+
 def test_a_run_needs_a_usable_budget_and_open_training(platform) -> None:
     client, state = platform
     task = client.create_task("goal")
