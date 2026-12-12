@@ -1877,6 +1877,34 @@ fn run_list_info_and_cancel_show_what_the_console_started() {
 }
 
 #[test]
+fn run_start_leaves_auto_to_the_platform() {
+    // "auto" is the platform's default: the request carries only what was chosen, so an older
+    // platform that knows no device or algorithm accepts it.
+    let sandbox = Sandbox::logged_in();
+    a_task(&sandbox);
+    sandbox
+        .run(&[
+            "run",
+            "start",
+            "task-web",
+            "--max-gpu-hours",
+            "0.5",
+            "--device",
+            "auto",
+            "--algorithm",
+            "auto",
+        ])
+        .success();
+    let sent = sandbox.server.requests();
+    let started = sent
+        .iter()
+        .find(|r| r.method == "POST" && r.target == "/v1/runs")
+        .unwrap();
+    let body: Value = serde_json::from_str(&started.body).unwrap();
+    assert_eq!(body, json!({"task_id": "task-web", "max_gpu_hours": "0.5"}));
+}
+
+#[test]
 fn run_start_says_when_training_is_not_open_and_checks_the_budget_first() {
     let sandbox = Sandbox::logged_in();
     a_task(&sandbox);

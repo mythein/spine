@@ -217,10 +217,10 @@ spine run start TASK_ID --max-gpu-hours 1 --watch
 [##############----------]  57%  Training
 ```
 
-When supported by the API and worker, `--device cuda` requires a reviewed GPU simulator.
-Automatic placement can use the CPU. The learning rule defaults to V-trace when the plan
-does not select one. PPO and MCTS require a single-node worker. The run records the
-requested options, and the worker reports the effective device and algorithm in the result.
+Leave `--device` out and the platform places the run. A run that must train on a GPU
+(`--device cuda`) is not open yet, and the platform refuses it. The learning rule defaults
+to V-trace when neither you nor the plan selects one. A finished run reports the device it
+trained on, and the algorithm when you chose one.
 
 `watch` asks every few seconds (`--interval`) and redraws one line: a bar, a
 percentage and what the run is doing (planning, building and checking a

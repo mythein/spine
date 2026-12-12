@@ -34,10 +34,12 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
         } => {
             let hours = budget(&max_gpu_hours)?;
             let mut body = json!({"task_id": task_id, "max_gpu_hours": hours});
-            if let Some(device) = device {
+            // "auto" is what the platform does without the field: it is left out, as the SDK
+            // does, so that an older platform accepts the request.
+            if let Some(device) = device.filter(|d| d.as_str() != "auto") {
                 body["device"] = json!(device);
             }
-            if let Some(algorithm) = algorithm {
+            if let Some(algorithm) = algorithm.filter(|a| a.as_str() != "auto") {
                 body["algorithm"] = json!(algorithm);
             }
             let started = client.send_json("POST", &["v1", "runs"], Some(&body))?;
