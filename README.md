@@ -101,7 +101,7 @@ spine task download TASK_ID [-o DIR] [--force]
 spine task remove-file TASK_ID NAME [--kind data|knowledge]
 spine task delete TASK_ID [-y]
 spine run list [--task TASK_ID]  Training runs of your organization
-spine run start TASK_ID --max-gpu-hours N [--device auto|cpu|cuda] [--algorithm auto|vtrace|ppo|mcts] [--watch]
+spine run start TASK_ID --max-gpu-hours N [--device auto|cpu|cuda] [--algorithm auto|vtrace|ppo|mcts] [--optimizer auto|adam|adamw|muon] [--watch]
 spine run info RUN_ID            Where a run is and, once it has ended, its result
 spine run watch RUN_ID           Follow a run with a progress bar until it ends
 spine run cancel RUN_ID [-y]
@@ -112,8 +112,10 @@ spine model rename MODEL_ID NAME
 spine model serve MODEL_ID       Turn serving on (also: enable)
 spine model stop MODEL_ID        Turn serving off; the model is kept (also: disable)
 spine model use MODEL_ID         How to call the model from your own code
-spine model decide MODEL_ID --state JSON|@FILE|- [--taken JSON|@FILE]
+spine model decide MODEL_ID --state JSON|@FILE|- [--taken JSON|@FILE] [--search-budget-ms MS]
                                  Ask a served model what to do in a state
+spine model outcome DECISION_ID [--reward N] [--outcome JSON|@FILE|-]
+                                 Report what happened after a decision
 spine model ask MODEL_ID QUESTION
                                  Ask a served model a question in words
 spine model delete MODEL_ID [-y]
@@ -249,9 +251,14 @@ state and a decision have for this model, and whether it is served. A model
 is served only if it did better than your current method. A served model
 answers `decide`: you give a state (as JSON, as `@FILE`, or `-` for standard
 input) and get the action it would take, how sure it is, the other actions it
-weighed with their shares, and the outcome it expects. With `--taken`, what
-your own system did in that state, it also says whether the two agree. A
-state that is not in the model's form is refused with the reason. `stop` ends
+weighed with their shares, the outcome it expects, how it was found
+(simulations, depth, time, CPU or GPU) and a decision id. A decision never
+calls a language model. `--search-budget-ms 0` asks the network alone, the
+fastest answer. With `--taken`, what your own system did in that state, it
+also says whether the two agree. A state that is not in the model's form is
+refused with the reason. `outcome` reports what happened after a decision,
+the reward it earned, your own account of it or both, against its decision
+id; outcomes are kept with the decision for drift checks and retraining. `stop` ends
 serving and keeps the model, so it can be turned on again; `list --served`
 shows what is on; `delete` removes a model for good, once it is no longer
 served.
@@ -334,8 +341,9 @@ client.runs(); client.run(run_id); client.cancel_run(run_id)
 model = client.model(done["model_id"])                 # training, evaluation, serving
 if client.serving_open():
     client.serve_model(model["id"])                    # serving["status"]: "starting", then "on"
-    answer = client.decide(model["id"], {"stock": 4, "day": 2})
-    answer["action"], answer["confidence"], answer["alternatives"]
+    answer = client.decide(model["id"], {"stock": 4, "day": 2})  # search_budget_ms=0: fastest
+    answer["action"], answer["confidence"], answer["policy_top"], answer["search_stats"]
+    client.report_outcome(answer["decision_id"], reward=-2.0)  # what happened after it
     words = client.ask(model["id"], "Stock is at 4 on day 2. How much should I order?")
     words["choices"][0]["message"]["content"], words["decision"]
     client.models(served=True)                         # what is served now

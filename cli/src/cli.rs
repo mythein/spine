@@ -181,6 +181,10 @@ pub enum ModelCommand {
     },
 
     /// Ask a served model what to do in a state
+    ///
+    /// The answer is the model's own decision: no language model is asked.
+    /// It carries a decision id to report the outcome against with
+    /// 'spine model outcome'.
     Decide {
         model_id: String,
 
@@ -191,6 +195,29 @@ pub enum ModelCommand {
         /// What was done in this state, to compare with the model's decision
         #[arg(long, value_name = "JSON")]
         taken: Option<String>,
+
+        /// How long the decision may search, in milliseconds; 0 asks the
+        /// network alone, the fastest answer. Without it, the model's own
+        /// setting
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=10_000))]
+        search_budget_ms: Option<u32>,
+    },
+
+    /// Report what happened after a decision
+    ///
+    /// The reward it earned, what happened in your own words (JSON), or
+    /// both. Outcomes are kept with the decision for drift and retraining.
+    Outcome {
+        /// The decision_id a decision gave
+        decision_id: String,
+
+        /// What the decision earned, in the units the task is scored in
+        #[arg(long, allow_hyphen_values = true)]
+        reward: Option<f64>,
+
+        /// What happened, as JSON, as @FILE, or - to read it from standard input
+        #[arg(long, value_name = "JSON")]
+        outcome: Option<String>,
     },
 
     /// Delete a model permanently
@@ -227,6 +254,10 @@ pub enum RunCommand {
         /// Select the learning algorithm or let the platform choose
         #[arg(long, value_parser = ["auto", "vtrace", "ppo", "mcts"])]
         algorithm: Option<String>,
+
+        /// Select the optimizer or let the platform choose (Adam)
+        #[arg(long, value_parser = ["auto", "adam", "adamw", "muon"])]
+        optimizer: Option<String>,
 
         /// Follow the run with a progress bar until it ends
         #[arg(long)]

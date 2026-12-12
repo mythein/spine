@@ -19,6 +19,7 @@ Only the standard library is used.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import urllib.error
@@ -360,9 +361,13 @@ class Client:
 
     def start_run(
         self, task_id: str, max_gpu_hours: Union[int, float, str, Decimal], *,
-        device: str = "auto", algorithm: str = "auto",
+        device: str = "auto", algorithm: str = "auto", optimizer: str = "auto",
     ) -> Dict[str, Any]:
-        """Start training a task, within at most ``max_gpu_hours`` GPU-hours."""
+        """Start training a task, within at most ``max_gpu_hours`` GPU-hours.
+
+        ``optimizer`` is ``adam``, ``adamw`` or ``muon``; ``auto`` leaves it to the platform,
+        which uses Adam.
+        """
         try:
             hours = Decimal(str(max_gpu_hours))
         except ArithmeticError:
@@ -373,11 +378,15 @@ class Client:
             raise SpineError("device must be auto, cpu or cuda")
         if algorithm not in ("auto", "vtrace", "ppo", "mcts"):
             raise SpineError("algorithm must be auto, vtrace, ppo or mcts")
+        if optimizer not in ("auto", "adam", "adamw", "muon"):
+            raise SpineError("optimizer must be auto, adam, adamw or muon")
         payload = {"task_id": task_id, "max_gpu_hours": str(hours)}
         if device != "auto":
             payload["device"] = device
         if algorithm != "auto":
             payload["algorithm"] = algorithm
+        if optimizer != "auto":
+            payload["optimizer"] = optimizer
         return self._request("POST", "/v1/runs", body=payload)
 
     def run(self, run_id: str) -> Dict[str, Any]:
@@ -460,20 +469,61 @@ class Client:
         """Stop serving a model."""
         return self._request("POST", f"/v1/models/{_segment(model_id)}/stop")
 
-    def decide(self, model_id: str, state: Dict[str, Any], *, taken: Any = None) -> Dict[str, Any]:
-        """Ask a served model what to do in ``state``.
+    def decide(
+        self,
+        model_id: str,
+        state: Dict[str, Any],
+        *,
+        taken: Any = None,
+        search_budget_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Ask a served model what to do in ``state``. No language model is asked.
 
-        Returns ``action``, ``confidence`` (0 to 1), ``alternatives`` (the
-        actions it weighed, each with a ``probability``) and ``value`` (the
-        outcome it expects). With ``taken``, what your own system did in this
-        state, the answer also carries ``agrees_with_taken``.
+        Returns ``action``, ``confidence`` (0 to 1), ``alternatives`` and
+        ``policy_top`` (the actions it weighed, each with a ``probability``),
+        ``value`` (the outcome it expects), ``decision_id`` (to report the
+        outcome against with :meth:`report_outcome`) and ``search_stats``
+        (``simulations``, ``depth``, ``time_ms``, ``backend``). With ``taken``,
+        what your own system did in this state, the answer also carries
+        ``agrees_with_taken``. ``search_budget_ms`` is how long the decision
+        may search: 0 asks the network alone, the fastest answer.
         """
         if not isinstance(state, dict):
             raise SpineError("state is a dictionary in the form the model's input_schema gives")
         body: Dict[str, Any] = {"state": state}
         if taken is not None:
             body["taken"] = taken
+        if search_budget_ms is not None:
+            if (
+                isinstance(search_budget_ms, bool)
+                or not isinstance(search_budget_ms, int)
+                or not 0 <= search_budget_ms <= 10_000
+            ):
+                raise SpineError("search_budget_ms is a whole number of milliseconds, 0 to 10000")
+            body["search_budget_ms"] = search_budget_ms
         return self._request("POST", f"/v1/models/{_segment(model_id)}/decide", body=body)
+
+    def report_outcome(
+        self, decision_id: str, *, reward: Optional[float] = None, outcome: Any = None
+    ) -> Dict[str, Any]:
+        """Report what happened after a decision: the ``reward`` it earned, the
+        ``outcome`` in your own form (any JSON), or both. One outcome a
+        decision. They are kept with the decision for drift and retraining.
+        """
+        if reward is None and outcome is None:
+            raise SpineError("give the reward, the outcome or both")
+        body: Dict[str, Any] = {"decision_id": decision_id}
+        if reward is not None:
+            if (
+                isinstance(reward, bool)
+                or not isinstance(reward, (int, float))
+                or not math.isfinite(reward)
+            ):
+                raise SpineError("reward is a finite number")
+            body["reward"] = float(reward)
+        if outcome is not None:
+            body["outcome"] = outcome
+        return self._request("POST", "/v1/outcomes", body=body)
 
     def ask(self, model_id: str, question: Union[str, List[Dict[str, str]]]) -> Dict[str, Any]:
         """Ask a served model a question in words.

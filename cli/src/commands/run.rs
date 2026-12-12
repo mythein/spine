@@ -29,6 +29,7 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
             max_gpu_hours,
             device,
             algorithm,
+            optimizer,
             watch,
             interval,
         } => {
@@ -41,6 +42,9 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
             }
             if let Some(algorithm) = algorithm.filter(|a| a.as_str() != "auto") {
                 body["algorithm"] = json!(algorithm);
+            }
+            if let Some(optimizer) = optimizer.filter(|o| o.as_str() != "auto") {
+                body["optimizer"] = json!(optimizer);
             }
             let started = client.send_json("POST", &["v1", "runs"], Some(&body))?;
             let run_id = cell(started.get("id"), "");
@@ -159,6 +163,25 @@ fn finished(run: &Value) -> bool {
     )
 }
 
+/// The hours a run used: GPU-hours on a GPU, CPU-hours on the host. A run on the host used
+/// no GPU time, so it shows no GPU-hours line unless a platform from before says otherwise.
+pub(crate) fn hours_used(view: &mut TableView, figures: &Value) {
+    let cpu = figures.get("cpu_hours").and_then(Value::as_f64);
+    let gpu = figures.get("gpu_hours").and_then(Value::as_f64);
+    if let Some(hours) = gpu.filter(|h| *h > 0.0 || cpu.is_none()) {
+        view.property(
+            "GPU-hours used",
+            number(Some(&json!(hours))).unwrap_or_default(),
+        );
+    }
+    if let Some(hours) = cpu.filter(|h| *h > 0.0) {
+        view.property(
+            "CPU-hours used",
+            number(Some(&json!(hours))).unwrap_or_default(),
+        );
+    }
+}
+
 fn number(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_f64).map(|n| {
         let text = format!("{n:.4}");
@@ -242,6 +265,14 @@ fn show(run: &Value, format: Format) {
             number(run.get("max_gpu_hours")).unwrap_or_default()
         ),
     );
+    // The optimizer is shown only when its owner chose it.
+    if let Some(optimizer) = run
+        .get("optimizer")
+        .and_then(Value::as_str)
+        .filter(|o| *o != "auto")
+    {
+        view.property("Optimizer", optimizer);
+    }
     view.property(
         "Started",
         format!(
@@ -290,9 +321,7 @@ fn show(run: &Value, format: Format) {
         if let Some(scenarios) = result.get("scenarios").and_then(Value::as_u64) {
             view.property("Held-out scenarios", scenarios.to_string());
         }
-        if let Some(hours) = number(result.get("gpu_hours")) {
-            view.property("GPU-hours used", hours);
-        }
+        hours_used(&mut view, result);
     }
     view.print();
     let questions: Vec<&str> = result

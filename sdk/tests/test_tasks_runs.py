@@ -78,6 +78,11 @@ def platform() -> Iterator[tuple]:
                 return self.send(200, {"object": "chat.completion", "model": model["id"], "choices": [
                     {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Order 3 cases."}}],
                     "decision": {"action": {"order_cases": 3}, "confidence": 0.82}})
+            if parts[:2] == ["v1", "outcomes"]:
+                if body.get("decision_id") != "d-1":
+                    return self.send(404, {"detail": "Decision not found."})
+                return self.send(201, {"decision_id": "d-1", "model": "model-1", "reward": body.get("reward"),
+                                       "outcome": body.get("outcome"), "recorded_at": "2026-12-12T10:00:00Z"})
             if parts[:2] == ["v1", "models"]:
                 return self.models(method, parts[2:], body)
             if parts[:2] == ["v1", "runs"]:
@@ -144,8 +149,11 @@ def platform() -> Iterator[tuple]:
             elif action == "decide":
                 if model["serving"]["status"] != "on":
                     return self.send(409, {"detail": "The model is not being served. Start serving it first."})
-                answer = {"model": model["id"], "action": {"order_cases": 3}, "confidence": 0.82, "value": -1.4,
-                          "alternatives": [{"action": {"order_cases": 3}, "probability": 0.82}]}
+                top = [{"action": {"order_cases": 3}, "probability": 0.82}]
+                answer = {"model": model["id"], "decision_id": "d-1", "action": {"order_cases": 3},
+                          "confidence": 0.82, "value": -1.4, "alternatives": top, "policy_top": top,
+                          "search_stats": {"simulations": 0 if body.get("search_budget_ms") == 0 else 64,
+                                           "depth": 0, "time_ms": 0.1, "backend": "cpu"}}
                 if "taken" in body:
                     answer["agrees_with_taken"] = body["taken"] == answer["action"]
                 return self.send(200, answer)
@@ -303,6 +311,14 @@ def test_run_preferences(platform) -> None:
     assert state.requests[-1][2]["algorithm"] == "mcts"
     with pytest.raises(spine.SpineError):
         client.start_run(task["id"], 1, device="invalid")
+    client.start_run(task["id"], 1, optimizer="muon")
+    assert state.requests[-1][2]["optimizer"] == "muon"
+    client.start_run(task["id"], 1, optimizer="auto")
+    assert "optimizer" not in state.requests[-1][2]
+    before = len(state.requests)
+    with pytest.raises(spine.SpineError, match="optimizer"):
+        client.start_run(task["id"], 1, optimizer="sgd")
+    assert len(state.requests) == before
 
 
 def test_a_run_needs_a_usable_budget_and_open_training(platform) -> None:
@@ -349,6 +365,25 @@ def test_a_model_is_seen_served_asked_and_deleted(platform) -> None:
                                   {"state": {"stock": 4}, "taken": {"order_cases": 0}})
     assert decision["action"] == {"order_cases": 3} and decision["agrees_with_taken"] is False
     assert "agrees_with_taken" not in client.decide("model-1", {"stock": 4})
+    assert decision["decision_id"] == "d-1" and decision["policy_top"][0]["probability"] == 0.82
+    quick = client.decide("model-1", {"stock": 4}, search_budget_ms=0)
+    assert state.requests[-1] == ("POST", "/v1/models/model-1/decide",
+                                  {"state": {"stock": 4}, "search_budget_ms": 0})
+    assert quick["search_stats"]["simulations"] == 0
+    before = len(state.requests)
+    for bad in (-1, 10_001, 1.5, True, "5"):
+        with pytest.raises(spine.SpineError, match="search_budget_ms"):
+            client.decide("model-1", {"stock": 4}, search_budget_ms=bad)  # type: ignore[arg-type]
+    for kwargs in ({}, {"reward": float("nan")}, {"reward": True}):
+        with pytest.raises(spine.SpineError):
+            client.report_outcome("d-1", **kwargs)  # type: ignore[arg-type]
+    assert len(state.requests) == before
+    recorded = client.report_outcome("d-1", reward=-2, outcome={"late_deliveries": 2})
+    assert state.requests[-1] == ("POST", "/v1/outcomes",
+                                  {"decision_id": "d-1", "reward": -2.0, "outcome": {"late_deliveries": 2}})
+    assert recorded["decision_id"] == "d-1"
+    with pytest.raises(spine.APIError, match="Decision not found"):
+        client.report_outcome("missing", reward=1)
     assert [m["id"] for m in client.models(served=True)] == ["model-1"]
     answer = client.ask("model-1", "What should I order?")
     assert state.requests[-1] == ("POST", "/v1/chat/completions",

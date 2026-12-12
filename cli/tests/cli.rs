@@ -1893,6 +1893,8 @@ fn run_start_leaves_auto_to_the_platform() {
             "auto",
             "--algorithm",
             "auto",
+            "--optimizer",
+            "auto",
         ])
         .success();
     let sent = sandbox.server.requests();
@@ -1902,6 +1904,68 @@ fn run_start_leaves_auto_to_the_platform() {
         .unwrap();
     let body: Value = serde_json::from_str(&started.body).unwrap();
     assert_eq!(body, json!({"task_id": "task-web", "max_gpu_hours": "0.5"}));
+}
+
+#[test]
+fn run_start_sends_the_chosen_optimizer_and_the_run_shows_it() {
+    let sandbox = Sandbox::logged_in();
+    a_task(&sandbox);
+    sandbox
+        .run(&[
+            "run",
+            "start",
+            "task-web",
+            "--max-gpu-hours",
+            "0.5",
+            "--optimizer",
+            "muon",
+        ])
+        .success();
+    let sent = sandbox.server.requests();
+    let started = sent
+        .iter()
+        .find(|r| r.method == "POST" && r.target == "/v1/runs")
+        .unwrap();
+    let body: Value = serde_json::from_str(&started.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "optimizer": "muon"})
+    );
+    let shown = sandbox.run(&["run", "info", "run-1"]).success().stdout;
+    assert!(
+        shown.contains("Optimizer") && shown.contains("muon"),
+        "{shown}"
+    );
+    // An optimizer outside the three is refused before anything is sent.
+    sandbox
+        .run(&[
+            "run",
+            "start",
+            "task-web",
+            "--max-gpu-hours",
+            "0.5",
+            "--optimizer",
+            "sgd",
+        ])
+        .failure(2);
+}
+
+#[test]
+fn a_model_trained_on_the_host_shows_cpu_hours_and_no_gpu_hours() {
+    let sandbox = Sandbox::logged_in();
+    let mut model = a_model("model-cpu", "better", "off");
+    model["training"] = json!({"seconds": 39.0, "practice_episodes": 38400, "steps": 150,
+                               "gpu_hours": 0.0, "cpu_hours": 0.0109});
+    sandbox.server.state().models.push(model);
+    let shown = sandbox
+        .run(&["model", "info", "model-cpu"])
+        .success()
+        .stdout;
+    assert!(
+        shown.contains("CPU-hours used") && shown.contains("0.0109"),
+        "{shown}"
+    );
+    assert!(!shown.contains("GPU-hours used"), "{shown}");
 }
 
 #[test]
@@ -2116,6 +2180,88 @@ fn model_serve_decide_stop_and_delete() {
     assert_eq!(
         body,
         json!({"state": {"stock": 4, "day": 2}, "taken": {"order_cases": 0}})
+    );
+    // The search line and the id to report the outcome against.
+    for line in [
+        "64 simulations, depth 9, 12.4 ms on cpu",
+        support::mock::DECISION_ID,
+    ] {
+        assert!(decided.contains(line), "{line} in {decided}");
+    }
+    // The network alone: the fastest answer, asked for with a search budget of 0.
+    let quick = sandbox
+        .run(&[
+            "model",
+            "decide",
+            "model-web",
+            "--state",
+            "{\"stock\": 4}",
+            "--search-budget-ms",
+            "0",
+        ])
+        .success()
+        .stdout;
+    assert!(quick.contains("network only, 0.0 ms on cpu"), "{quick}");
+    let sent = sandbox.server.requests();
+    let request = sent
+        .iter()
+        .rev()
+        .find(|r| r.target == "/v1/models/model-web/decide")
+        .unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body, json!({"state": {"stock": 4}, "search_budget_ms": 0}));
+    let too_long = sandbox
+        .run(&[
+            "model",
+            "decide",
+            "model-web",
+            "--state",
+            "{}",
+            "--search-budget-ms",
+            "10001",
+        ])
+        .failure(2);
+    assert!(too_long.stderr.contains("10001"), "{}", too_long.stderr);
+
+    // The outcome of that decision: a reward, what happened, or both.
+    let reported = sandbox
+        .run(&[
+            "model",
+            "outcome",
+            support::mock::DECISION_ID,
+            "--reward",
+            "-2",
+            "--outcome",
+            "{\"late_deliveries\": 2}",
+        ])
+        .success()
+        .stdout;
+    assert!(reported.contains("Recorded the outcome"), "{reported}");
+    let sent = sandbox.server.requests();
+    let request = sent
+        .iter()
+        .rev()
+        .find(|r| r.target == "/v1/outcomes")
+        .unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"decision_id": support::mock::DECISION_ID, "reward": -2.0,
+               "outcome": {"late_deliveries": 2}})
+    );
+    let before = sandbox.server.requests().len();
+    let empty = sandbox
+        .run(&["model", "outcome", support::mock::DECISION_ID])
+        .failure(1);
+    assert!(empty.stderr.contains("--reward"), "{}", empty.stderr);
+    assert_eq!(sandbox.server.requests().len(), before);
+    let unknown = sandbox
+        .run(&["model", "outcome", "missing", "--reward", "1"])
+        .failure(1);
+    assert!(
+        unknown.stderr.contains("Decision not found"),
+        "{}",
+        unknown.stderr
     );
     let state_file = sandbox.path("state.json");
     std::fs::write(&state_file, "{\"stock\": 99}").unwrap();

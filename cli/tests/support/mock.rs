@@ -25,6 +25,7 @@ pub const USER_ID: &str = "0b000000-0000-4000-8000-00000000000b";
 pub const USER_EMAIL: &str = "ada@example.com";
 pub const ORG_ID: &str = "0a000000-0000-4000-8000-00000000000a";
 pub const ORG_NAME: &str = "Example Lab";
+pub const DECISION_ID: &str = "d1500000-0000-4000-8000-0000000000d1";
 
 const MIN_TTL_SECONDS: i64 = 3600;
 const MAX_TTL_SECONDS: i64 = 315_360_000;
@@ -422,6 +423,19 @@ fn route(
             state.revoked_keys.insert(VALID_KEY.to_string());
             no_content()
         }
+        (Method::Post, ["v1", "outcomes"]) => {
+            let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            if parsed["decision_id"] != json!(DECISION_ID) {
+                return error(404, "Decision not found.");
+            }
+            if parsed["reward"].is_null() && parsed["outcome"].is_null() {
+                return error(422, "Send the reward, the outcome or both.");
+            }
+            created(json!({
+                "decision_id": DECISION_ID, "model": "model-web", "reward": parsed["reward"],
+                "outcome": parsed["outcome"], "recorded_at": "2026-12-12T10:00:00Z",
+            }))
+        }
         (Method::Get, ["v1", "auth", "whoami"]) => ok(json!({
             "email": USER_EMAIL,
             "user_id": USER_ID,
@@ -605,13 +619,19 @@ fn models(state: &mut State, method: &Method, rest: &[&str], body: &str) -> Repl
                     "The state is not in the form this model takes: stock must be between 0 and 40",
                 );
             }
+            let top = json!([
+                {"action": {"order_cases": 3}, "probability": 0.82},
+                {"action": {"order_cases": 2}, "probability": 0.11},
+            ]);
+            let network_only = parsed["search_budget_ms"] == json!(0);
             let mut decision = json!({
-                "model": id, "action": {"order_cases": 3}, "confidence": 0.82,
-                "alternatives": [
-                    {"action": {"order_cases": 3}, "probability": 0.82},
-                    {"action": {"order_cases": 2}, "probability": 0.11},
-                ],
-                "value": -1.4,
+                "model": id, "decision_id": DECISION_ID, "action": {"order_cases": 3},
+                "confidence": 0.82, "alternatives": top, "policy_top": top, "value": -1.4,
+                "search_stats": if network_only {
+                    json!({"simulations": 0, "depth": 0, "time_ms": 0.04, "backend": "cpu"})
+                } else {
+                    json!({"simulations": 64, "depth": 9, "time_ms": 12.4, "backend": "cpu"})
+                },
             });
             if !parsed["taken"].is_null() {
                 decision["agrees_with_taken"] = json!(parsed["taken"] == decision["action"]);
@@ -656,6 +676,7 @@ fn runs(
                 "id": format!("run-{}", state.runs.len() + 1), "task_id": task_id,
                 "task_name": task["name"], "status": "queued", "stage": "queued", "progress": 0,
                 "message": "Waiting to start.", "max_gpu_hours": parsed["max_gpu_hours"].as_str().and_then(|h| h.parse::<f64>().ok()),
+                "optimizer": parsed["optimizer"].as_str().unwrap_or("auto"),
                 "cancel_requested": false, "result": null, "stages": [], "created_via": "api_key",
                 "created_by": USER_EMAIL, "created_at": "2026-12-11T10:00:00Z", "started_at": null,
                 "finished_at": null, "updated_at": "2026-12-11T10:00:00Z",

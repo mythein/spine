@@ -100,14 +100,46 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
             model_id,
             state,
             taken,
+            search_budget_ms,
         } => {
             let mut body = json!({"state": document(&state, "--state")?});
             if let Some(taken) = taken {
                 body["taken"] = document(&taken, "--taken")?;
             }
+            if let Some(ms) = search_budget_ms {
+                body["search_budget_ms"] = json!(ms);
+            }
             let decision =
                 client.send_json("POST", &["v1", "models", &model_id, "decide"], Some(&body))?;
             decided(&decision, format);
+            Ok(())
+        }
+        ModelCommand::Outcome {
+            decision_id,
+            reward,
+            outcome,
+        } => {
+            if reward.is_none() && outcome.is_none() {
+                return Err(CliError::new(
+                    "Give the reward (--reward), what happened (--outcome) or both.",
+                ));
+            }
+            let mut body = json!({"decision_id": decision_id});
+            if let Some(reward) = reward {
+                if !reward.is_finite() {
+                    return Err(CliError::new("--reward is a finite number."));
+                }
+                body["reward"] = json!(reward);
+            }
+            if let Some(outcome) = outcome {
+                body["outcome"] = document(&outcome, "--outcome")?;
+            }
+            let recorded = client.send_json("POST", &["v1", "outcomes"], Some(&body))?;
+            if format == Format::Json {
+                print_json(&recorded);
+            } else {
+                out(format!("Recorded the outcome of decision {decision_id}."));
+            }
             Ok(())
         }
         ModelCommand::Delete { model_id, yes } => {
@@ -324,8 +356,8 @@ fn show(model: &Value, format: Format) {
     {
         view.property("Trained in", duration(seconds));
     }
-    if let Some(hours) = number(training.and_then(|t| t.get("gpu_hours"))) {
-        view.property("GPU-hours used", hours);
+    if let Some(training) = training {
+        super::run::hours_used(&mut view, training);
     }
     for (name, key) in [
         ("Practice episodes", "practice_episodes"),
@@ -398,6 +430,38 @@ fn show(model: &Value, format: Format) {
     }
 }
 
+/// How a decision was found, in a few words: "network only, 0.1 ms on cpu" or
+/// "64 simulations, depth 9, 12.4 ms on cuda".
+fn searched(stats: &Value) -> String {
+    let simulations = stats.get("simulations").and_then(Value::as_u64);
+    let mut parts = Vec::new();
+    match simulations {
+        Some(0) => parts.push("network only".to_string()),
+        Some(n) => {
+            parts.push(format!("{n} simulations"));
+            if let Some(depth) = stats.get("depth").and_then(Value::as_u64) {
+                parts.push(format!("depth {depth}"));
+            }
+        }
+        None => {}
+    }
+    let mut timed = String::new();
+    if let Some(ms) = stats.get("time_ms").and_then(Value::as_f64) {
+        timed = format!("{ms:.1} ms");
+    }
+    if let Some(backend) = stats.get("backend").and_then(Value::as_str) {
+        timed = if timed.is_empty() {
+            format!("on {backend}")
+        } else {
+            format!("{timed} on {backend}")
+        };
+    }
+    if !timed.is_empty() {
+        parts.push(timed);
+    }
+    parts.join(", ")
+}
+
 fn decided(decision: &Value, format: Format) {
     if format == Format::Json {
         print_json(decision);
@@ -414,6 +478,12 @@ fn decided(decision: &Value, format: Format) {
     }
     if let Some(agrees) = decision.get("agrees_with_taken").and_then(Value::as_bool) {
         view.property("Same as what was done", if agrees { "Yes" } else { "No" });
+    }
+    if let Some(stats) = decision.get("search_stats") {
+        view.property("Search", searched(stats));
+    }
+    if let Some(id) = decision.get("decision_id").and_then(Value::as_str) {
+        view.property("Decision id", id);
     }
     view.print();
     let alternatives: Vec<&Value> = decision
