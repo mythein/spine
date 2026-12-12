@@ -74,7 +74,13 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
                 "model": model_id,
                 "messages": [{"role": "user", "content": question}],
             });
-            let answer = client.send_json("POST", &["v1", "chat", "completions"], Some(&body))?;
+            if matches!(format, Format::Table) {
+                crate::output::note(
+                    "Asking the model. An answer in words can take a minute or two.",
+                );
+            }
+            let answer =
+                client.send_json_slow("POST", &["v1", "chat", "completions"], Some(&body))?;
             match format {
                 Format::Json => print_json(&answer),
                 Format::Table => {

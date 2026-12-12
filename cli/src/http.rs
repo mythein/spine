@@ -11,6 +11,9 @@ use crate::error::CliError;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an answer in words may take: the platform waits up to three minutes for a
+/// served model's interpreter, so the CLI waits a little longer than that.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(200);
 const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const USER_AGENT: &str = concat!("spine-cli/", env!("CARGO_PKG_VERSION"));
 /// Error bodies are short; anything longer than this is not read.
@@ -178,7 +181,7 @@ impl ApiClient {
     /// URL; each is percent-encoded.
     pub fn get_json(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Value, ApiError> {
         let path = display_path(segments);
-        let response = self.request("GET", segments, query, None)?;
+        let response = self.request("GET", segments, query, None, None)?;
         let body = response.into_string().map_err(|e| ApiError::BadResponse {
             reason: e.to_string(),
             method: "GET",
@@ -198,8 +201,29 @@ impl ApiClient {
         segments: &[&str],
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
+        self.read_json(method, segments, body, None)
+    }
+
+    /// Like [`send_json`](Self::send_json), for a request whose answer is written by a model
+    /// and may take minutes (a served model's answer in words).
+    pub fn send_json_slow(
+        &self,
+        method: &'static str,
+        segments: &[&str],
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        self.read_json(method, segments, body, Some(ANSWER_TIMEOUT))
+    }
+
+    fn read_json(
+        &self,
+        method: &'static str,
+        segments: &[&str],
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+    ) -> Result<Value, ApiError> {
         let path = display_path(segments);
-        let response = self.request(method, segments, &[], body)?;
+        let response = self.request(method, segments, &[], body, timeout)?;
         let text = response.into_string().map_err(|e| ApiError::BadResponse {
             reason: e.to_string(),
             method,
@@ -219,7 +243,7 @@ impl ApiClient {
         segments: &[&str],
         body: Option<&Value>,
     ) -> Result<(), ApiError> {
-        self.request(method, segments, &[], body).map(|_| ())
+        self.request(method, segments, &[], body, None).map(|_| ())
     }
 
     fn request(
@@ -228,6 +252,7 @@ impl ApiClient {
         segments: &[&str],
         query: &[(&str, &str)],
         body: Option<&Value>,
+        timeout: Option<Duration>,
     ) -> Result<ureq::Response, ApiError> {
         let path = display_path(segments);
         let mut url = self.base.clone();
@@ -238,11 +263,14 @@ impl ApiClient {
         for (name, value) in query {
             url.query_pairs_mut().append_pair(name, value);
         }
-        let request = self
+        let mut request = self
             .agent
             .request_url(method, &url)
             .set("X-API-Key", &self.api_key)
             .set("Accept", "application/json");
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         let outcome = match body {
             Some(body) => request
                 .set("Content-Type", "application/json")
