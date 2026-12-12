@@ -156,7 +156,18 @@ pub enum ModelCommand {
 
     /// Turn serving on for a model, so that it answers
     #[command(visible_alias = "enable")]
-    Serve { model_id: String },
+    Serve {
+        model_id: String,
+
+        /// The numbers the model answers in: fp32 (the default), bf16, or nvfp4 (4-bit
+        /// weights from the model's own, on GPUs with FP4 tensor cores)
+        #[arg(long, value_parser = ["fp32", "bf16", "nvfp4"])]
+        precision: Option<String>,
+
+        /// With --precision nvfp4: the layers' inputs in 4 bits too
+        #[arg(long, requires = "precision")]
+        nvfp4_activations: bool,
+    },
 
     /// Turn serving off for a model. The model itself is kept
     #[command(visible_alias = "disable")]
@@ -258,6 +269,16 @@ pub enum RunCommand {
         /// Select the optimizer or let the platform choose (Adam)
         #[arg(long, value_parser = ["auto", "adam", "adamw", "muon"])]
         optimizer: Option<String>,
+
+        /// The numbers the model trains in: fp32 (the default), bf16 (mixed precision on
+        /// GPU tensor cores; fp32 on the CPU) or fp64 (the reference, slow on GPUs)
+        #[arg(long, value_parser = ["auto", "fp64", "fp32", "bf16"])]
+        precision: Option<String>,
+
+        /// The numbers practice episodes are played in: as the model trains (auto), or nvfp4,
+        /// 4-bit inference on GPUs with FP4 tensor cores (not with ppo or fp64)
+        #[arg(long, value_parser = ["auto", "nvfp4"])]
+        rollout_precision: Option<String>,
 
         /// Follow the run with a progress bar until it ends
         #[arg(long)]

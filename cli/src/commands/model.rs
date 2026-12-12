@@ -40,8 +40,29 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
             }
             Ok(())
         }
-        ModelCommand::Serve { model_id } => {
-            let model = client.send_json("POST", &["v1", "models", &model_id, "serve"], None)?;
+        ModelCommand::Serve {
+            model_id,
+            precision,
+            nvfp4_activations,
+        } => {
+            // Without a precision the request has no body, as before: an older platform
+            // accepts it, and the model is served in fp32.
+            let body = precision.map(|precision| {
+                let mut body = json!({"precision": precision});
+                if nvfp4_activations {
+                    body["nvfp4_activations"] = json!(true);
+                }
+                body
+            });
+            if nvfp4_activations
+                && body.as_ref().and_then(|b| b.get("precision")) != Some(&json!("nvfp4"))
+            {
+                return Err(CliError::new(
+                    "--nvfp4-activations goes with --precision nvfp4.",
+                ));
+            }
+            let model =
+                client.send_json("POST", &["v1", "models", &model_id, "serve"], body.as_ref())?;
             match format {
                 Format::Json => print_json(&model),
                 Format::Table => out(match serving(&model).as_str() {
@@ -398,6 +419,25 @@ fn show(model: &Value, format: Format) {
     let status = serving(model);
     view.property("Serving", serving_label(&status));
     let served = model.get("serving");
+    if status != "off" {
+        if let Some(precision) = served
+            .and_then(|s| s.get("precision"))
+            .and_then(Value::as_str)
+        {
+            let activations = served
+                .and_then(|s| s.get("nvfp4_activations"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            view.property(
+                "Served in",
+                if activations {
+                    format!("{precision}, inputs too")
+                } else {
+                    precision.to_string()
+                },
+            );
+        }
+    }
     if let Some(since) = served.and_then(|s| s.get("since")).and_then(Value::as_str) {
         view.property("Served since", format_time(since));
     }

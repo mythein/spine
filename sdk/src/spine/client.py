@@ -362,11 +362,17 @@ class Client:
     def start_run(
         self, task_id: str, max_gpu_hours: Union[int, float, str, Decimal], *,
         device: str = "auto", algorithm: str = "auto", optimizer: str = "auto",
+        precision: str = "auto", rollout_precision: str = "auto",
     ) -> Dict[str, Any]:
         """Start training a task, within at most ``max_gpu_hours`` GPU-hours.
 
         ``optimizer`` is ``adam``, ``adamw`` or ``muon``; ``auto`` leaves it to the platform,
         which uses Adam.
+
+        ``precision`` is the numbers the model trains in: ``fp32`` (what ``auto`` does),
+        ``bf16`` (mixed precision on GPU tensor cores; fp32 on the CPU) or ``fp64`` (the
+        reference). ``rollout_precision`` ``nvfp4`` plays the practice episodes in 4 bits on
+        GPUs with FP4 tensor cores; not with ``ppo`` nor ``fp64``.
         """
         try:
             hours = Decimal(str(max_gpu_hours))
@@ -380,6 +386,12 @@ class Client:
             raise SpineError("algorithm must be auto, vtrace, ppo or mcts")
         if optimizer not in ("auto", "adam", "adamw", "muon"):
             raise SpineError("optimizer must be auto, adam, adamw or muon")
+        if precision not in ("auto", "fp64", "fp32", "bf16"):
+            raise SpineError("precision must be auto, fp64, fp32 or bf16")
+        if rollout_precision not in ("auto", "nvfp4"):
+            raise SpineError("rollout_precision must be auto or nvfp4")
+        if rollout_precision == "nvfp4" and (device == "cpu" or algorithm == "ppo" or precision == "fp64"):
+            raise SpineError("nvfp4 rollouts need a GPU (device cuda or auto), not ppo nor fp64")
         payload = {"task_id": task_id, "max_gpu_hours": str(hours)}
         if device != "auto":
             payload["device"] = device
@@ -387,6 +399,10 @@ class Client:
             payload["algorithm"] = algorithm
         if optimizer != "auto":
             payload["optimizer"] = optimizer
+        if precision != "auto":
+            payload["precision"] = precision
+        if rollout_precision != "auto":
+            payload["rollout_precision"] = rollout_precision
         return self._request("POST", "/v1/runs", body=payload)
 
     def run(self, run_id: str) -> Dict[str, Any]:
@@ -461,9 +477,26 @@ class Client:
         """Delete a model permanently. A model that is served is stopped first."""
         self._request("DELETE", f"/v1/models/{_segment(model_id)}")
 
-    def serve_model(self, model_id: str) -> Dict[str, Any]:
-        """Have a model served. It answers once ``serving["status"]`` is ``on``."""
-        return self._request("POST", f"/v1/models/{_segment(model_id)}/serve")
+    def serve_model(
+        self, model_id: str, *, precision: Optional[str] = None, nvfp4_activations: bool = False,
+    ) -> Dict[str, Any]:
+        """Have a model served. It answers once ``serving["status"]`` is ``on``.
+
+        ``precision`` is the numbers it answers in: ``fp32`` (the default), ``bf16`` or
+        ``nvfp4`` (4-bit weights from the model's own, on GPUs with FP4 tensor cores; with
+        ``nvfp4_activations`` the layers' inputs too). A model already served in another
+        precision is stopped first.
+        """
+        if precision not in (None, "fp32", "bf16", "nvfp4"):
+            raise SpineError("precision must be fp32, bf16 or nvfp4")
+        if nvfp4_activations and precision != "nvfp4":
+            raise SpineError("nvfp4_activations goes with precision nvfp4")
+        body = None
+        if precision is not None:
+            body = {"precision": precision}
+            if nvfp4_activations:
+                body["nvfp4_activations"] = True
+        return self._request("POST", f"/v1/models/{_segment(model_id)}/serve", body=body)
 
     def stop_model(self, model_id: str) -> Dict[str, Any]:
         """Stop serving a model."""

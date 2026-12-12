@@ -319,6 +319,19 @@ def test_run_preferences(platform) -> None:
     with pytest.raises(spine.SpineError, match="optimizer"):
         client.start_run(task["id"], 1, optimizer="sgd")
     assert len(state.requests) == before
+    client.start_run(task["id"], 1, precision="bf16", rollout_precision="nvfp4")
+    assert (state.requests[-1][2]["precision"], state.requests[-1][2]["rollout_precision"]) == (
+        "bf16", "nvfp4")
+    client.start_run(task["id"], 1, precision="auto")
+    assert "precision" not in state.requests[-1][2]
+    before = len(state.requests)
+    for bad in ({"precision": "fp16"}, {"rollout_precision": "fp4"},
+                {"rollout_precision": "nvfp4", "device": "cpu"},
+                {"rollout_precision": "nvfp4", "algorithm": "ppo"},
+                {"rollout_precision": "nvfp4", "precision": "fp64"}):
+        with pytest.raises(spine.SpineError):
+            client.start_run(task["id"], 1, **bad)
+    assert len(state.requests) == before
 
 
 def test_a_run_needs_a_usable_budget_and_open_training(platform) -> None:
@@ -360,6 +373,15 @@ def test_a_model_is_seen_served_asked_and_deleted(platform) -> None:
         client.decide("model-1", [4])  # type: ignore[arg-type]
     assert len(state.requests) == before
     assert client.serve_model("model-1")["serving"]["status"] == "on"
+    assert state.requests[-1] == ("POST", "/v1/models/model-1/serve", None)
+    client.serve_model("model-1", precision="nvfp4", nvfp4_activations=True)
+    assert state.requests[-1][2] == {"precision": "nvfp4", "nvfp4_activations": True}
+    before = len(state.requests)
+    for bad in ({"precision": "fp4"}, {"nvfp4_activations": True},
+                {"precision": "bf16", "nvfp4_activations": True}):
+        with pytest.raises(spine.SpineError):
+            client.serve_model("model-1", **bad)
+    assert len(state.requests) == before
     decision = client.decide("model-1", {"stock": 4}, taken={"order_cases": 0})
     assert state.requests[-1] == ("POST", "/v1/models/model-1/decide",
                                   {"state": {"stock": 4}, "taken": {"order_cases": 0}})

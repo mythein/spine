@@ -30,6 +30,8 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
             device,
             algorithm,
             optimizer,
+            precision,
+            rollout_precision,
             watch,
             interval,
         } => {
@@ -45,6 +47,12 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
             }
             if let Some(optimizer) = optimizer.filter(|o| o.as_str() != "auto") {
                 body["optimizer"] = json!(optimizer);
+            }
+            if let Some(precision) = precision.filter(|p| p.as_str() != "auto") {
+                body["precision"] = json!(precision);
+            }
+            if let Some(rollout) = rollout_precision.filter(|p| p.as_str() != "auto") {
+                body["rollout_precision"] = json!(rollout);
             }
             let started = client.send_json("POST", &["v1", "runs"], Some(&body))?;
             let run_id = cell(started.get("id"), "");
@@ -273,6 +281,21 @@ fn show(run: &Value, format: Format) {
     {
         view.property("Optimizer", optimizer);
     }
+    // So are the numbers it trains in and its practice episodes' numbers.
+    if let Some(precision) = run
+        .get("precision")
+        .and_then(Value::as_str)
+        .filter(|p| *p != "auto")
+    {
+        view.property("Precision", precision);
+    }
+    if let Some(rollout) = run
+        .get("rollout_precision")
+        .and_then(Value::as_str)
+        .filter(|p| *p != "auto")
+    {
+        view.property("Practice in", rollout);
+    }
     view.property(
         "Started",
         format!(
@@ -320,6 +343,12 @@ fn show(run: &Value, format: Format) {
         }
         if let Some(scenarios) = result.get("scenarios").and_then(Value::as_u64) {
             view.property("Held-out scenarios", scenarios.to_string());
+        }
+        // What it trained in, when that is not what was asked (bf16 on the CPU is fp32).
+        if let Some(trained) = result.get("precision").and_then(Value::as_str) {
+            if run.get("precision").and_then(Value::as_str) != Some(trained) {
+                view.property("Trained in", trained);
+            }
         }
         hours_used(&mut view, result);
     }

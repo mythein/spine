@@ -1951,6 +1951,106 @@ fn run_start_sends_the_chosen_optimizer_and_the_run_shows_it() {
 }
 
 #[test]
+fn run_start_sends_the_chosen_precisions_and_the_run_shows_them() {
+    let sandbox = Sandbox::logged_in();
+    a_task(&sandbox);
+    sandbox
+        .run(&[
+            "run",
+            "start",
+            "task-web",
+            "--max-gpu-hours",
+            "0.5",
+            "--precision",
+            "bf16",
+            "--rollout-precision",
+            "nvfp4",
+        ])
+        .success();
+    let sent = sandbox.server.requests();
+    let started = sent
+        .iter()
+        .find(|r| r.method == "POST" && r.target == "/v1/runs")
+        .unwrap();
+    let body: Value = serde_json::from_str(&started.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "precision": "bf16",
+               "rollout_precision": "nvfp4"})
+    );
+    // Precisions outside the list are refused before anything is sent.
+    for (flag, value) in [("--precision", "fp16"), ("--rollout-precision", "fp4")] {
+        sandbox
+            .run(&[
+                "run",
+                "start",
+                "task-web",
+                "--max-gpu-hours",
+                "0.5",
+                flag,
+                value,
+            ])
+            .failure(2);
+    }
+}
+
+#[test]
+fn model_serve_sends_the_chosen_precision_and_no_body_without_one() {
+    let sandbox = Sandbox::logged_in();
+    sandbox.server.state().serving_open = true;
+    sandbox
+        .server
+        .state()
+        .models
+        .push(a_model("model-web", "better", "off"));
+    sandbox
+        .run(&[
+            "model",
+            "serve",
+            "model-web",
+            "--precision",
+            "nvfp4",
+            "--nvfp4-activations",
+        ])
+        .success();
+    let sent = sandbox.server.requests();
+    let served = sent
+        .iter()
+        .rev()
+        .find(|r| r.method == "POST" && r.target == "/v1/models/model-web/serve")
+        .unwrap();
+    let body: Value = serde_json::from_str(&served.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"precision": "nvfp4", "nvfp4_activations": true})
+    );
+    // Activations alone, or with another precision, are refused here.
+    sandbox
+        .run(&["model", "serve", "model-web", "--nvfp4-activations"])
+        .failure(2);
+    let before = sandbox.server.requests().len();
+    sandbox
+        .run(&[
+            "model",
+            "serve",
+            "model-web",
+            "--precision",
+            "bf16",
+            "--nvfp4-activations",
+        ])
+        .failure(1);
+    assert_eq!(sandbox.server.requests().len(), before);
+    sandbox.run(&["model", "serve", "model-web"]).success();
+    let plain = sandbox.server.requests();
+    let last = plain
+        .iter()
+        .rev()
+        .find(|r| r.method == "POST" && r.target == "/v1/models/model-web/serve")
+        .unwrap();
+    assert!(last.body.is_empty(), "{}", last.body);
+}
+
+#[test]
 fn a_model_trained_on_the_host_shows_cpu_hours_and_no_gpu_hours() {
     let sandbox = Sandbox::logged_in();
     let mut model = a_model("model-cpu", "better", "off");
