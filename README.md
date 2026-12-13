@@ -23,10 +23,11 @@ This is an early version. Read this before relying on anything here.
   `api.mythein.com`.
 - The **task** commands (`spine task`) are written and tested against the
   API's task routes; they work once the server offers those routes.
-- The **checkpoint, session and checkpoint-storage** commands are written
-  against a proposed contract, [`docs/api.md`](docs/api.md), which the
-  training engine has yet to implement. Until the server offers those routes
-  they fail with "Not found" and say why.
+- The **checkpoint, session and checkpoint-storage** commands, and the SDK's
+  calls for them, are written against a proposed contract,
+  [`docs/api.md`](docs/api.md), which the training engine has yet to
+  implement. Until the server offers those routes they fail with "Not found"
+  (in the SDK, `spine.APIError` with status 404).
 - The **run** commands (`spine run`) and the SDK's task and run calls are
   written and tested against the API's run routes. **Training is not open
   yet**: until it is, `spine run start` says so and starts nothing.
@@ -187,8 +188,9 @@ like `spine://<run-id>/weights/<name>` or
   card counts the tasks, the runs under way and the models served.
 - `/watch RUN_ID` follows a run with a live progress bar until it ends.
   Ctrl+C stops following; the run goes on.
-- Commands run with nothing to answer their questions: one that asks before
-  it deletes something stops, so pass `-y` to it.
+- A command that asks before it deletes or stops something (`task delete`,
+  `run cancel`, `model delete`, `checkpoint delete`) shows what it would do,
+  and the interface asks: y and Enter go ahead, Enter or Esc keep it.
 
 Keys: Enter runs, Tab completes, ↑/↓ move in the list or through what was
 typed, PgUp/PgDn scroll, Ctrl+L clears, Ctrl+C stops what runs (or quits),
@@ -400,6 +402,21 @@ if client.serving_open():
     client.stop_model(model["id"])                     # off; the model is kept
 client.models(); client.rename_model(model_id, "Dispatch v2"); client.delete_model(model_id)
 client.openai_base_url                                 # base_url for an OpenAI client
+```
+
+Checkpoints and session traces, once the training engine serves them
+([`docs/api.md`](docs/api.md), Part 2):
+
+```python
+path = "spine://run-1/sampler_weights/final"
+client.checkpoints(limit=20); client.checkpoints("run-1")   # newest first; all of one run
+client.checkpoint(path)                                     # size, type, public, expiry
+client.download_checkpoint(path)                            # into run-1_sampler_weights_final/
+client.publish_checkpoint(path); client.unpublish_checkpoint(path)
+client.set_checkpoint_ttl(path, 86400)                      # None keeps it for good
+client.delete_checkpoint(path)
+client.checkpoint_storage()["rows"]                         # storage by owner
+client.export_trace("sess-1")                               # writes sess-1.trace
 ```
 
 Files go from this machine straight to storage through a signed link; the API

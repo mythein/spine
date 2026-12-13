@@ -198,6 +198,24 @@ pub struct Running {
     /// A list the interface draws itself: what the command prints is kept, not shown.
     list: Option<Kind>,
     printed: Vec<String>,
+    /// The command as run, and the question it asked: commands here have no one to
+    /// answer them, so the interface asks it instead and runs the command again with -y.
+    words: Vec<String>,
+    asked: Option<String>,
+}
+
+/// A command waiting for a yes: run again with -y if it comes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub words: Vec<String>,
+    pub question: String,
+}
+
+/// `Delete the task?` from the line `Delete the task? [y/N]:` that a command prints
+/// when it asks before it deletes or stops something.
+fn question_in(line: &str) -> Option<String> {
+    let question = line.trim_end().strip_suffix("[y/N]:")?.trim_end();
+    (!question.is_empty()).then(|| question.to_string())
 }
 
 pub struct App {
@@ -217,6 +235,7 @@ pub struct App {
     pub profile_error: Option<String>,
     pub key: Option<String>,
     pub running: Option<Running>,
+    pub pending: Option<Pending>,
     /// The width the transcript is drawn at; the event loop keeps it current.
     pub width: u16,
     pub cwd: String,
@@ -258,6 +277,7 @@ impl App {
             profile_error: None,
             key,
             running: None,
+            pending: None,
             width: 80,
             cwd: current_dir(),
             version: env!("CARGO_PKG_VERSION"),
@@ -349,7 +369,12 @@ impl App {
                 else {
                     return;
                 };
-                if running.list.is_some() && !error {
+                if running.asked.is_some() {
+                    // What a command says after its question went unanswered
+                    // ("Nothing was deleted.") is not shown: the interface asks.
+                } else if let Some(question) = question_in(&text) {
+                    running.asked = Some(question);
+                } else if running.list.is_some() && !error {
                     running.printed.push(text);
                 } else {
                     self.items.push(Item::Line(
@@ -365,6 +390,15 @@ impl App {
                 self.refresh_profile();
                 if code == 130 {
                     self.items.push(Item::Line(Tone::Note, "Stopped.".into()));
+                } else if let Some(question) = running.asked.filter(|_| code == 0) {
+                    self.items.push(Item::Line(
+                        Tone::Note,
+                        format!("{question} Type y and Enter to go ahead; anything else keeps it."),
+                    ));
+                    self.pending = Some(Pending {
+                        words: running.words,
+                        question,
+                    });
                 } else if let Some(kind) = running.list {
                     let printed = running.printed.join("\n");
                     let drawn = serde_json::from_str::<Value>(&printed)
@@ -562,7 +596,10 @@ impl App {
             KeyCode::Char('u') if ctrl => self.input.clear(),
             KeyCode::Char('w') if ctrl => self.input.delete_word(),
             KeyCode::Esc => {
-                if open {
+                if self.pending.take().is_some() {
+                    self.input.clear();
+                    self.say(Tone::Note, "Nothing was changed.");
+                } else if open {
                     self.input.clear();
                 } else if let Some(running) = &self.running {
                     running.handle.stop();
@@ -633,6 +670,16 @@ impl App {
 
     fn submit(&mut self) {
         let mut line = self.input.text.trim().to_string();
+        if let Some(pending) = self.pending.take() {
+            if matches!(line.to_lowercase().as_str(), "y" | "yes") {
+                self.input.clear();
+                self.items.push(Item::Typed(line));
+                let mut words = pending.words;
+                words.push("-y".into());
+                return self.spine(words, false);
+            }
+            self.say(Tone::Note, "Nothing was changed.");
+        }
         if line.is_empty() {
             return;
         }
@@ -782,6 +829,7 @@ impl App {
         }
         let job = self.job();
         let label = format!("spine {}", words.join(" "));
+        let asked_as = words.clone();
         let list = lists::kind_of(&words);
         if list.is_some() {
             words.extend(["-f".to_string(), "json".to_string()]);
@@ -800,6 +848,8 @@ impl App {
             logout,
             list,
             printed: Vec::new(),
+            words: asked_as,
+            asked: None,
         });
     }
 
@@ -831,6 +881,8 @@ impl App {
             logout: false,
             list: None,
             printed: Vec::new(),
+            words: Vec::new(),
+            asked: None,
         });
     }
 
@@ -905,6 +957,115 @@ mod tests {
         for c in text.chars() {
             app.key(press(KeyCode::Char(c)));
         }
+    }
+
+    /// A signed-out app at home, running `words` as job 7, as if the command had started.
+    fn running(words: &[&str]) -> App {
+        let mut app = signed_out();
+        app.key(press(KeyCode::Esc));
+        let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        app.running = Some(Running {
+            job: 7,
+            label: format!("spine {}", words.join(" ")),
+            since: Instant::now(),
+            handle: Handle::default(),
+            logout: false,
+            list: None,
+            printed: Vec::new(),
+            words,
+            asked: None,
+        });
+        app
+    }
+
+    fn lines(app: &App) -> Vec<&str> {
+        app.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Line(_, text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What `spine task delete` prints when nothing can answer its question.
+    fn asks(app: &mut App) {
+        for text in [
+            "Will delete task 'Stock' and its 2 file(s), here and in the web console.",
+            "Delete the task? [y/N]: ",
+            "Nothing was deleted.",
+        ] {
+            app.receive(Msg::Line {
+                job: 7,
+                text: text.into(),
+                error: true,
+            });
+        }
+        app.receive(Msg::Exited { job: 7, code: 0 });
+    }
+
+    #[test]
+    fn a_question_a_command_cannot_ask_is_asked_here() {
+        let mut app = running(&["task", "delete", "t-1"]);
+        asks(&mut app);
+        assert_eq!(
+            app.pending,
+            Some(Pending {
+                words: vec!["task".into(), "delete".into(), "t-1".into()],
+                question: "Delete the task?".into(),
+            })
+        );
+        // After the note that it is signed out: the command's words, then the question.
+        let all = lines(&app);
+        let shown = &all[1..];
+        assert!(
+            shown[0].starts_with("Will delete task 'Stock'"),
+            "{shown:?}"
+        );
+        assert!(
+            !shown
+                .iter()
+                .any(|t| t.contains("[y/N]") || t.contains("Nothing was deleted")),
+            "{shown:?}"
+        );
+        assert!(shown[1].starts_with("Delete the task? Type y"), "{shown:?}");
+        // Enter alone keeps it.
+        app.key(press(KeyCode::Enter));
+        assert!(app.pending.is_none() && app.running.is_none());
+        assert_eq!(lines(&app).last(), Some(&"Nothing was changed."));
+        // So does Esc.
+        let mut app = running(&["run", "cancel", "run-1"]);
+        asks(&mut app);
+        app.key(press(KeyCode::Esc));
+        assert!(app.pending.is_none());
+        assert_eq!(lines(&app).last(), Some(&"Nothing was changed."));
+    }
+
+    #[test]
+    fn a_yes_runs_the_command_again_with_y() {
+        let mut app = running(&["task", "delete", "t-1"]);
+        asks(&mut app);
+        typed(&mut app, "y");
+        app.key(press(KeyCode::Enter));
+        assert!(app.pending.is_none());
+        let again = app.running.take().expect("the command runs again");
+        again.handle.stop();
+        assert_eq!(again.label, "spine task delete t-1 -y");
+        assert_eq!(app.items.last(), Some(&Item::Typed("y".into())));
+    }
+
+    #[test]
+    fn only_a_line_that_ends_in_the_question_mark_box_is_a_question() {
+        assert_eq!(
+            question_in("Cancel run run-1? [y/N]: "),
+            Some("Cancel run run-1?".into())
+        );
+        assert_eq!(
+            question_in("Delete 3 checkpoint(s)? [y/N]:"),
+            Some("Delete 3 checkpoint(s)?".into())
+        );
+        assert_eq!(question_in("[y/N]:"), None);
+        assert_eq!(question_in("Choose [y/N]: later"), None);
     }
 
     #[test]

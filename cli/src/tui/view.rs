@@ -863,6 +863,8 @@ fn input_box(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     let content = if app.input.is_empty() {
         let hint = if app.running.is_some() {
             "Ctrl+C stops what runs"
+        } else if app.pending.is_some() {
+            "y to go ahead, Enter or Esc to keep it"
         } else {
             "Type / for commands, or a spine command such as task list"
         };

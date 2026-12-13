@@ -1,11 +1,12 @@
 """Python SDK for the Spine training and serving API.
 
-This version covers the account, tasks and training runs: which API key and
-base URL to use (it reads the credentials file that ``spine auth login``
+This version covers what the ``spine`` command-line tool does: which API key
+and base URL to use (it reads the credentials file that ``spine auth login``
 writes), and :class:`Client`, which asks the API who the key belongs to, what
 the balance is, what GPU time costs and what was used, creates tasks and
-uploads their files, and starts and follows training runs. The lower-level
-training and sampling clients are not part of it yet.
+uploads their files, starts and follows training runs, serves models and asks
+them, and manages checkpoints and session traces. The lower-level training and
+sampling clients are not part of it yet.
 """
 
 from .auth import ENV_API_KEY, get_api_key, has_credentials, resolve_api_key

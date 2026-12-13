@@ -1,8 +1,10 @@
 """A small client for the account side of the Spine API.
 
 It answers the first questions a program has: does my key work, whose is it,
-what is the balance, what does GPU time cost, what did I use. Training and
-sampling clients are not part of the SDK yet.
+what is the balance, what does GPU time cost, what did I use; it creates
+tasks, starts and follows training runs, serves models and asks them, and
+manages checkpoints and session traces. Low-level training and sampling
+clients are not part of the SDK yet.
 
 The key and the base URL are resolved as everywhere else in Spine (see
 :mod:`spine.auth` and :mod:`spine.config`), so a machine that has run
@@ -21,6 +23,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -585,6 +588,172 @@ class Client:
         """The address an OpenAI-compatible client takes as its ``base_url``."""
         return self.base_url + "/v1"
 
+    # -- checkpoints and sessions ------------------------------------------
+    #
+    # These call the training engine's side of the API, the proposal in
+    # docs/api.md (part 2), as the ``spine checkpoint``, ``spine session`` and
+    # ``spine billing checkpoint-storage`` commands do. Until the server offers
+    # it they raise APIError with status 404.
+
+    def checkpoints(self, run_id: Optional[str] = None, *, limit: Optional[int] = 100) -> List[Dict[str, Any]]:
+        """Checkpoints, as ``spine checkpoint list`` shows them.
+
+        With ``run_id``, every checkpoint of that run, oldest first. Without,
+        the newest ``limit`` across all runs (``None`` for all of them).
+        """
+        if run_id is not None:
+            answer = self._get(f"/v1/training_runs/{_segment(run_id)}/checkpoints")
+            return list(answer.get("checkpoints") or [])
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+            raise SpineError("limit is a whole number of at least 1, or None for every checkpoint")
+        found: List[Dict[str, Any]] = []
+        while limit is None or len(found) < limit:
+            page = 1000 if limit is None else min(1000, limit - len(found))
+            answer = self._get("/v1/checkpoints", {"limit": str(page), "offset": str(len(found))})
+            batch = list(answer.get("checkpoints") or [])
+            found.extend(batch)
+            total = (answer.get("cursor") or {}).get("total_count")
+            # Without a cursor the answer is taken to be complete.
+            if not batch or not isinstance(total, int) or len(found) >= total:
+                break
+        return found if limit is None else found[:limit]
+
+    def checkpoint(self, path: str) -> Dict[str, Any]:
+        """One checkpoint, from its ``spine://<run-id>/<kind>/<name>`` path."""
+        return self._get(_checkpoint_route(path))
+
+    def delete_checkpoint(self, path: str) -> None:
+        """Delete a checkpoint. This cannot be undone."""
+        self._request("DELETE", _checkpoint_route(path))
+
+    def publish_checkpoint(self, path: str) -> None:
+        """Make a checkpoint usable by anyone who has its path."""
+        self._request("POST", _checkpoint_route(path) + "/publish")
+
+    def unpublish_checkpoint(self, path: str) -> None:
+        """Make a published checkpoint private again."""
+        self._request("DELETE", _checkpoint_route(path) + "/publish")
+
+    def set_checkpoint_ttl(self, path: str, ttl_seconds: Optional[int]) -> None:
+        """Delete a checkpoint ``ttl_seconds`` from now, or never with ``None``."""
+        if ttl_seconds is not None and (
+            isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds < 1
+        ):
+            raise SpineError("ttl_seconds is a whole number of at least 1, or None to keep the checkpoint")
+        self._request("PUT", _checkpoint_route(path) + "/ttl", body={"ttl_seconds": ttl_seconds})
+
+    def download_checkpoint(
+        self,
+        path: str,
+        directory: Optional[PathLike] = None,
+        *,
+        overwrite: bool = False,
+        interval: float = 2.0,
+        timeout: float = 900.0,
+    ) -> str:
+        """Download a checkpoint's files into ``directory`` and return it.
+
+        The directory defaults to ``<run-id>_<kind>_<name>`` here. The server
+        may take a while to prepare the files; this waits up to ``timeout``
+        seconds. File paths that would land outside the directory are refused
+        before anything is written, and a failed download leaves nothing behind.
+        """
+        run_id, kind, name = _checkpoint_parts(path)
+        route = _checkpoint_route(path)
+        directory = os.fspath(directory) if directory is not None else f"{run_id}_{kind}_{name}"
+        if os.path.isdir(directory) and os.listdir(directory) and not overwrite:
+            raise SpineError(f"{directory} is not empty; pass overwrite=True to write into it")
+        manifest = self._wait_job(route + "/files", "the checkpoint files", interval, timeout)
+        files = manifest.get("files")
+        if not isinstance(files, list):
+            raise APIError("The Spine API sent a checkpoint file list without files")
+        planned = []
+        for record in files:
+            parts = _safe_relative(record.get("path") if isinstance(record, dict) else None)
+            _safe_link(record.get("url", ""))
+            planned.append((record, parts))
+        made = not os.path.isdir(directory)
+        written: List[str] = []
+        try:
+            os.makedirs(directory, exist_ok=True)
+            for record, parts in planned:
+                if _expires_soon(manifest.get("expires_at")):
+                    manifest = self._wait_job(route + "/files", "the checkpoint files", interval, timeout)
+                    fresh = {f.get("path"): f for f in manifest.get("files") or [] if isinstance(f, dict)}
+                    record = fresh.get(record["path"], record)
+                    _safe_link(record.get("url", ""))
+                target = os.path.join(directory, *parts)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                _fetch(record["url"], target, record.get("size_bytes"), max(self.timeout, 600.0))
+                written.append(target)
+        except BaseException:
+            for target in written:
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
+            if made:
+                shutil.rmtree(directory, ignore_errors=True)
+            raise
+        return directory
+
+    def checkpoint_storage(self) -> Dict[str, Any]:
+        """How much storage the organization's checkpoints take, one row per owner.
+
+        Returns ``{"as_of": ..., "rows": [{"user_email", "checkpoint_count", "size_bytes", ...}]}``.
+        """
+        return self._get("/v1/checkpoints/storage")
+
+    def export_trace(
+        self,
+        session_id: str,
+        path: Optional[PathLike] = None,
+        *,
+        url_only: bool = False,
+        interval: float = 2.0,
+        timeout: float = 900.0,
+    ) -> str:
+        """Export the timeline of a session as a trace file and return where it went.
+
+        The file goes to ``path``, by default ``<session-id>.trace`` here. With
+        ``url_only`` nothing is downloaded and the link is returned instead.
+        """
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise SpineError("The session ID must not be empty")
+        if path is None and not url_only and not _plain_id(session_id):
+            raise SpineError("This session ID cannot be a file name; pass a path")
+        answer = self._wait_job(
+            f"/v1/sessions/{_segment(session_id)}/trace_export", "the trace export", interval, timeout
+        )
+        url = answer.get("url")
+        if not isinstance(url, str) or not url:
+            raise APIError("The trace export is ready but carries no link")
+        _safe_link(url)
+        if url_only:
+            return url
+        target = os.fspath(path) if path is not None else f"{session_id}.trace"
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        _fetch(url, target, None, max(self.timeout, 600.0))
+        return target
+
+    def _wait_job(self, path: str, what: str, interval: float, timeout: float) -> Dict[str, Any]:
+        """Ask for a job the server prepares until it is ready, and return its answer."""
+        deadline = time.monotonic() + timeout
+        while True:
+            answer = self._get(path)
+            status = answer.get("status") if isinstance(answer, dict) else None
+            if status == "ready":
+                return answer
+            if status == "failed":
+                raise APIError(f"The server could not prepare {what}: {answer.get('error') or 'it gave no reason'}")
+            if status != "pending":
+                raise APIError(f"The Spine API sent an unknown state for {what}: {status!r}")
+            if time.monotonic() >= deadline:
+                raise SpineError(f"{what[0].upper()}{what[1:]} was not ready within {timeout} seconds")
+            time.sleep(max(0.2, interval))
+
 
 
 PathLike = Union[str, "os.PathLike[str]"]
@@ -611,6 +780,82 @@ def progress_bar(run: Dict[str, Any], width: int = 24) -> str:
 
 def _segment(value: str) -> str:
     return urllib.parse.quote(str(value), safe="")
+
+
+_CHECKPOINT_KINDS = ("weights", "sampler_weights")
+_CHECKPOINT_PATH_HINT = (
+    "A checkpoint path looks like spine://<run-id>/weights/<name> (training state) "
+    "or spine://<run-id>/sampler_weights/<name> (weights for sampling)."
+)
+
+
+def _plain_id(value: Any) -> bool:
+    """A run ID, checkpoint name or session ID that can also be a file name."""
+    return (
+        isinstance(value, str)
+        and value not in ("", ".", "..")
+        and not any(c in "/\\" or c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+    )
+
+
+def _checkpoint_parts(path: Any) -> tuple:
+    """``(run_id, kind, name)`` from ``spine://<run-id>/<kind>/<name>``, as the tool reads it."""
+    if isinstance(path, str) and path.startswith("spine://"):
+        parts = path[len("spine://"):].split("/")
+        if len(parts) == 3 and parts[1] in _CHECKPOINT_KINDS and _plain_id(parts[0]) and _plain_id(parts[2]):
+            return parts[0], parts[1], parts[2]
+    raise SpineError(f"Invalid checkpoint path: {path}. {_CHECKPOINT_PATH_HINT}")
+
+
+def _checkpoint_route(path: Any) -> str:
+    run_id, kind, name = _checkpoint_parts(path)
+    return f"/v1/training_runs/{_segment(run_id)}/checkpoints/{kind}/{_segment(name)}"
+
+
+def _safe_relative(raw: Any) -> List[str]:
+    """A file path from the server, as parts that stay inside the download directory."""
+    parts = raw.split("/") if isinstance(raw, str) and raw else []
+    if (
+        not parts
+        or "\\" in raw
+        or "\0" in raw
+        or any(part in ("", ".", "..") or ":" in part for part in parts)
+    ):
+        raise SpineError(f"Unsafe file path in the checkpoint: {raw!r}. Nothing was downloaded.")
+    return parts
+
+
+def _expires_soon(raw: Any) -> bool:
+    """Whether download links run out in the next five minutes."""
+    if not isinstance(raw, str):
+        return False
+    try:
+        expires = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return (expires - datetime.now(timezone.utc)).total_seconds() < 300
+
+
+def _fetch(url: str, target: str, size: Any, timeout: float) -> None:
+    """Download a link that carries its own permission (no API key) into ``target``, whole or not at all."""
+    partial = target + ".part"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as source, open(partial, "wb") as out:
+            while True:
+                chunk = source.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+        if isinstance(size, int) and not isinstance(size, bool) and os.path.getsize(partial) != size:
+            raise APIError(f"{os.path.basename(target)} did not arrive whole")
+        os.replace(partial, target)
+    except (urllib.error.URLError, OSError) as error:
+        raise APIError(f"Could not download {os.path.basename(target)}: {error}") from None
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
 
 
 def _plain_name(name: Any) -> bool:
