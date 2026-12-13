@@ -152,8 +152,8 @@ def platform() -> Iterator[tuple]:
                 top = [{"action": {"order_cases": 3}, "probability": 0.82}]
                 answer = {"model": model["id"], "decision_id": "d-1", "action": {"order_cases": 3},
                           "confidence": 0.82, "value": -1.4, "alternatives": top, "policy_top": top,
-                          "search_stats": {"simulations": 0 if body.get("search_budget_ms") == 0 else 64,
-                                           "depth": 0, "time_ms": 0.1, "backend": "cpu"}}
+                          "latency_ms": 0.1 if body.get("effort") == "fast" else 12.4,
+                          "mode": "live", "internal_extra": True}
                 if "taken" in body:
                     answer["agrees_with_taken"] = body["taken"] == answer["action"]
                 return self.send(200, answer)
@@ -306,31 +306,15 @@ def test_a_run_is_started_and_followed_to_its_result(platform) -> None:
 def test_run_preferences(platform) -> None:
     client, state = platform
     task = client.create_task("goal")
-    client.start_run(task["id"], 1, algorithm="mcts", device="cuda")
-    assert state.requests[-1][2]["device"] == "cuda"
-    assert state.requests[-1][2]["algorithm"] == "mcts"
-    with pytest.raises(spine.SpineError):
-        client.start_run(task["id"], 1, device="invalid")
-    client.start_run(task["id"], 1, optimizer="muon")
-    assert state.requests[-1][2]["optimizer"] == "muon"
-    client.start_run(task["id"], 1, optimizer="auto")
-    assert "optimizer" not in state.requests[-1][2]
+    client.start_run(task["id"], 1, profile="thorough")
+    assert state.requests[-1][2]["profile"] == "thorough"
+    client.start_run(task["id"], 1, profile="fast")
+    assert state.requests[-1][2]["profile"] == "fast"
+    client.start_run(task["id"], 1, profile="balanced")
+    assert "profile" not in state.requests[-1][2]
     before = len(state.requests)
-    with pytest.raises(spine.SpineError, match="optimizer"):
-        client.start_run(task["id"], 1, optimizer="sgd")
-    assert len(state.requests) == before
-    client.start_run(task["id"], 1, precision="bf16", rollout_precision="nvfp4")
-    assert (state.requests[-1][2]["precision"], state.requests[-1][2]["rollout_precision"]) == (
-        "bf16", "nvfp4")
-    client.start_run(task["id"], 1, precision="auto")
-    assert "precision" not in state.requests[-1][2]
-    before = len(state.requests)
-    for bad in ({"precision": "fp16"}, {"rollout_precision": "fp4"},
-                {"rollout_precision": "nvfp4", "device": "cpu"},
-                {"rollout_precision": "nvfp4", "algorithm": "ppo"},
-                {"rollout_precision": "nvfp4", "precision": "fp64"}):
-        with pytest.raises(spine.SpineError):
-            client.start_run(task["id"], 1, **bad)
+    with pytest.raises(spine.SpineError, match="profile"):
+        client.start_run(task["id"], 1, profile="extreme")
     assert len(state.requests) == before
 
 
@@ -374,28 +358,31 @@ def test_a_model_is_seen_served_asked_and_deleted(platform) -> None:
     assert len(state.requests) == before
     assert client.serve_model("model-1")["serving"]["status"] == "on"
     assert state.requests[-1] == ("POST", "/v1/models/model-1/serve", None)
-    client.serve_model("model-1", precision="nvfp4", nvfp4_activations=True)
-    assert state.requests[-1][2] == {"precision": "nvfp4", "nvfp4_activations": True}
+    client.serve_model("model-1", latency_tier="standard")
+    assert state.requests[-1] == ("POST", "/v1/models/model-1/serve", None)
+    client.serve_model("model-1", latency_tier="low-latency")
+    assert state.requests[-1][2] == {"latency_tier": "low-latency"}
     before = len(state.requests)
-    for bad in ({"precision": "fp4"}, {"nvfp4_activations": True},
-                {"precision": "bf16", "nvfp4_activations": True}):
-        with pytest.raises(spine.SpineError):
-            client.serve_model("model-1", **bad)
+    with pytest.raises(spine.SpineError, match="latency_tier"):
+        client.serve_model("model-1", latency_tier="turbo")
     assert len(state.requests) == before
     decision = client.decide("model-1", {"stock": 4}, taken={"order_cases": 0})
     assert state.requests[-1] == ("POST", "/v1/models/model-1/decide",
                                   {"state": {"stock": 4}, "taken": {"order_cases": 0}})
     assert decision["action"] == {"order_cases": 3} and decision["agrees_with_taken"] is False
+    assert "mode" not in decision and "internal_extra" not in decision
     assert "agrees_with_taken" not in client.decide("model-1", {"stock": 4})
     assert decision["decision_id"] == "d-1" and decision["policy_top"][0]["probability"] == 0.82
-    quick = client.decide("model-1", {"stock": 4}, search_budget_ms=0)
+    quick = client.decide("model-1", {"stock": 4}, effort="fast")
     assert state.requests[-1] == ("POST", "/v1/models/model-1/decide",
-                                  {"state": {"stock": 4}, "search_budget_ms": 0})
-    assert quick["search_stats"]["simulations"] == 0
+                                  {"state": {"stock": 4}, "effort": "fast"})
+    assert quick["latency_ms"] == 0.1
+    client.decide("model-1", {"stock": 4}, effort="standard")
+    assert state.requests[-1] == ("POST", "/v1/models/model-1/decide", {"state": {"stock": 4}})
     before = len(state.requests)
-    for bad in (-1, 10_001, 1.5, True, "5"):
-        with pytest.raises(spine.SpineError, match="search_budget_ms"):
-            client.decide("model-1", {"stock": 4}, search_budget_ms=bad)  # type: ignore[arg-type]
+    for bad in ("max", 0, True):
+        with pytest.raises(spine.SpineError, match="effort"):
+            client.decide("model-1", {"stock": 4}, effort=bad)  # type: ignore[arg-type]
     for kwargs in ({}, {"reward": float("nan")}, {"reward": True}):
         with pytest.raises(spine.SpineError):
             client.report_outcome("d-1", **kwargs)  # type: ignore[arg-type]

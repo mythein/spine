@@ -89,10 +89,31 @@ struct Checkpoint {
     expires_at: Option<String>,
     #[serde(default)]
     base_model: Option<String>,
-    #[serde(default)]
-    is_lora: Option<bool>,
-    #[serde(default)]
-    lora_rank: Option<u64>,
+}
+
+const PUBLIC_CHECKPOINT_FIELDS: &[&str] = &[
+    "checkpoint_id",
+    "checkpoint_type",
+    "spine_path",
+    "training_run_id",
+    "created_at",
+    "size_bytes",
+    "public",
+    "expires_at",
+    "base_model",
+];
+
+fn sanitize_checkpoint(value: &Value) -> Value {
+    let Some(map) = value.as_object() else {
+        return value.clone();
+    };
+    let mut clean = serde_json::Map::new();
+    for key in PUBLIC_CHECKPOINT_FIELDS {
+        if let Some(v) = map.get(*key) {
+            clean.insert((*key).to_string(), v.clone());
+        }
+    }
+    Value::Object(clean)
 }
 
 impl Checkpoint {
@@ -154,7 +175,10 @@ fn list(run_id: Option<&str>, limit: u64, format: Format, settings: &Settings) -
         if let Some(run_id) = run_id {
             document.insert("run_id".into(), json!(run_id));
         }
-        document.insert("checkpoints".into(), Value::Array(raw));
+        document.insert(
+            "checkpoints".into(),
+            Value::Array(raw.iter().map(sanitize_checkpoint).collect()),
+        );
         if let Some(total) = total {
             document.insert("total_count".into(), json!(total));
         }
@@ -254,7 +278,7 @@ fn info(checkpoint_path: &str, format: Format, settings: &Settings) -> Result<()
         .map_err(engine_error)?;
     let checkpoint: Checkpoint = decode(&response, "the checkpoint")?;
     if format == Format::Json {
-        print_json(&response);
+        print_json(&sanitize_checkpoint(&response));
         return Ok(());
     }
     let mut view = TableView::properties(format!("Checkpoint: {}", checkpoint.checkpoint_id));
@@ -271,15 +295,6 @@ fn info(checkpoint_path: &str, format: Format, settings: &Settings) -> Result<()
     view.property(
         "Base model",
         checkpoint.base_model.clone().unwrap_or_else(|| "-".into()),
-    );
-    view.property(
-        "LoRA",
-        match (checkpoint.is_lora, checkpoint.lora_rank) {
-            (Some(true), Some(rank)) => format!("yes (rank {rank})"),
-            (Some(true), None) => "yes".to_string(),
-            (Some(false), _) => "no".to_string(),
-            (None, _) => "-".to_string(),
-        },
     );
     view.property("Size", checkpoint.size());
     view.property("Public", yes_no(checkpoint.public));

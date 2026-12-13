@@ -42,25 +42,13 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
         }
         ModelCommand::Serve {
             model_id,
-            precision,
-            nvfp4_activations,
+            latency_tier,
         } => {
-            // Without a precision the request has no body, as before: an older platform
-            // accepts it, and the model is served in fp32.
-            let body = precision.map(|precision| {
-                let mut body = json!({"precision": precision});
-                if nvfp4_activations {
-                    body["nvfp4_activations"] = json!(true);
-                }
-                body
-            });
-            if nvfp4_activations
-                && body.as_ref().and_then(|b| b.get("precision")) != Some(&json!("nvfp4"))
-            {
-                return Err(CliError::new(
-                    "--nvfp4-activations goes with --precision nvfp4.",
-                ));
-            }
+            // Without a latency tier (or standard) the request has no body, as before: an older
+            // platform accepts it.
+            let body = latency_tier
+                .filter(|t| t.as_str() != "standard")
+                .map(|tier| json!({"latency_tier": tier}));
             let model =
                 client.send_json("POST", &["v1", "models", &model_id, "serve"], body.as_ref())?;
             match format {
@@ -100,8 +88,11 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
                     "Asking the model. An answer in words can take a minute or two.",
                 );
             }
-            let answer =
+            let mut answer =
                 client.send_json_slow("POST", &["v1", "chat", "completions"], Some(&body))?;
+            if let Some(decision) = answer.get("decision").filter(|d| d.is_object()).cloned() {
+                answer["decision"] = sanitize_decision(&decision);
+            }
             match format {
                 Format::Json => print_json(&answer),
                 Format::Table => {
@@ -121,14 +112,14 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
             model_id,
             state,
             taken,
-            search_budget_ms,
+            effort,
         } => {
             let mut body = json!({"state": document(&state, "--state")?});
             if let Some(taken) = taken {
                 body["taken"] = document(&taken, "--taken")?;
             }
-            if let Some(ms) = search_budget_ms {
-                body["search_budget_ms"] = json!(ms);
+            if let Some(level) = effort.filter(|e| e.as_str() != "standard") {
+                body["effort"] = json!(level);
             }
             let decision =
                 client.send_json("POST", &["v1", "models", &model_id, "decide"], Some(&body))?;
@@ -355,9 +346,36 @@ fn list(client: &ApiClient, only_served: bool, format: Format) -> Result<()> {
     Ok(())
 }
 
+const PUBLIC_SERVING_FIELDS: &[&str] = &[
+    "status",
+    "since",
+    "decisions",
+    "last_decision_at",
+    "chat",
+    "latency_tier",
+];
+
+fn sanitize_model(model: &Value) -> Value {
+    let Some(map) = model.as_object() else {
+        return model.clone();
+    };
+    let mut clean = map.clone();
+    if let Some(serving) = clean.get("serving").and_then(Value::as_object) {
+        let mut safe_serving = serde_json::Map::new();
+        for key in PUBLIC_SERVING_FIELDS {
+            if let Some(v) = serving.get(*key) {
+                safe_serving.insert((*key).to_string(), v.clone());
+            }
+        }
+        clean.insert("serving".to_string(), Value::Object(safe_serving));
+    }
+    Value::Object(clean)
+}
+
 fn show(model: &Value, format: Format) {
+    let model = sanitize_model(model);
     if format == Format::Json {
-        print_json(model);
+        print_json(&model);
         return;
     }
     let mut view = TableView::properties(format!("Model {}", cell(model.get("id"), "")));
@@ -416,26 +434,16 @@ fn show(model: &Value, format: Format) {
     {
         view.property("Held-out scenarios", scenarios.to_string());
     }
-    let status = serving(model);
+    let status = serving(&model);
     view.property("Serving", serving_label(&status));
     let served = model.get("serving");
     if status != "off" {
-        if let Some(precision) = served
-            .and_then(|s| s.get("precision"))
+        if let Some(tier) = served
+            .and_then(|s| s.get("latency_tier"))
             .and_then(Value::as_str)
+            .filter(|t| *t != "standard")
         {
-            let activations = served
-                .and_then(|s| s.get("nvfp4_activations"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            view.property(
-                "Served in",
-                if activations {
-                    format!("{precision}, inputs too")
-                } else {
-                    precision.to_string()
-                },
-            );
+            view.property("Latency tier", tier);
         }
     }
     if let Some(since) = served.and_then(|s| s.get("since")).and_then(Value::as_str) {
@@ -470,41 +478,60 @@ fn show(model: &Value, format: Format) {
     }
 }
 
-/// How a decision was found, in a few words: "network only, 0.1 ms on cpu" or
-/// "64 simulations, depth 9, 12.4 ms on cuda".
-fn searched(stats: &Value) -> String {
-    let simulations = stats.get("simulations").and_then(Value::as_u64);
-    let mut parts = Vec::new();
-    match simulations {
-        Some(0) => parts.push("network only".to_string()),
-        Some(n) => {
-            parts.push(format!("{n} simulations"));
-            if let Some(depth) = stats.get("depth").and_then(Value::as_u64) {
-                parts.push(format!("depth {depth}"));
+const PUBLIC_DECISION_FIELDS: &[&str] = &[
+    "model",
+    "decision_id",
+    "action",
+    "confidence",
+    "alternatives",
+    "policy_top",
+    "value",
+    "agrees_with_taken",
+    "latency_ms",
+];
+
+fn sanitize_candidates(items: &Value) -> Value {
+    let Some(list) = items.as_array() else {
+        return items.clone();
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for entry in list {
+        if let Some(obj) = entry.as_object() {
+            let mut clean = serde_json::Map::new();
+            for key in ["action", "probability", "prob"] {
+                if let Some(v) = obj.get(key) {
+                    clean.insert(key.to_string(), v.clone());
+                }
+            }
+            out.push(Value::Object(clean));
+        } else {
+            out.push(entry.clone());
+        }
+    }
+    Value::Array(out)
+}
+
+fn sanitize_decision(decision: &Value) -> Value {
+    let Some(map) = decision.as_object() else {
+        return decision.clone();
+    };
+    let mut clean = serde_json::Map::new();
+    for key in PUBLIC_DECISION_FIELDS {
+        if let Some(val) = map.get(*key) {
+            if *key == "alternatives" || *key == "policy_top" {
+                clean.insert((*key).to_string(), sanitize_candidates(val));
+            } else {
+                clean.insert((*key).to_string(), val.clone());
             }
         }
-        None => {}
     }
-    let mut timed = String::new();
-    if let Some(ms) = stats.get("time_ms").and_then(Value::as_f64) {
-        timed = format!("{ms:.1} ms");
-    }
-    if let Some(backend) = stats.get("backend").and_then(Value::as_str) {
-        timed = if timed.is_empty() {
-            format!("on {backend}")
-        } else {
-            format!("{timed} on {backend}")
-        };
-    }
-    if !timed.is_empty() {
-        parts.push(timed);
-    }
-    parts.join(", ")
+    Value::Object(clean)
 }
 
 fn decided(decision: &Value, format: Format) {
+    let decision = sanitize_decision(decision);
     if format == Format::Json {
-        print_json(decision);
+        print_json(&decision);
         return;
     }
     let compact = |v: Option<&Value>| v.map(Value::to_string).unwrap_or_default();
@@ -519,8 +546,8 @@ fn decided(decision: &Value, format: Format) {
     if let Some(agrees) = decision.get("agrees_with_taken").and_then(Value::as_bool) {
         view.property("Same as what was done", if agrees { "Yes" } else { "No" });
     }
-    if let Some(stats) = decision.get("search_stats") {
-        view.property("Search", searched(stats));
+    if let Some(ms) = decision.get("latency_ms").and_then(Value::as_f64) {
+        view.property("Latency", format!("{ms:.1} ms"));
     }
     if let Some(id) = decision.get("decision_id").and_then(Value::as_str) {
         view.property("Decision id", id);

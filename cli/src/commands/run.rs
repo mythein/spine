@@ -27,32 +27,16 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
         RunCommand::Start {
             task_id,
             max_gpu_hours,
-            device,
-            algorithm,
-            optimizer,
-            precision,
-            rollout_precision,
+            profile,
             watch,
             interval,
         } => {
             let hours = budget(&max_gpu_hours)?;
             let mut body = json!({"task_id": task_id, "max_gpu_hours": hours});
-            // "auto" is what the platform does without the field: it is left out, as the SDK
+            // "balanced" is what the platform does without the field: it is left out, as the SDK
             // does, so that an older platform accepts the request.
-            if let Some(device) = device.filter(|d| d.as_str() != "auto") {
-                body["device"] = json!(device);
-            }
-            if let Some(algorithm) = algorithm.filter(|a| a.as_str() != "auto") {
-                body["algorithm"] = json!(algorithm);
-            }
-            if let Some(optimizer) = optimizer.filter(|o| o.as_str() != "auto") {
-                body["optimizer"] = json!(optimizer);
-            }
-            if let Some(precision) = precision.filter(|p| p.as_str() != "auto") {
-                body["precision"] = json!(precision);
-            }
-            if let Some(rollout) = rollout_precision.filter(|p| p.as_str() != "auto") {
-                body["rollout_precision"] = json!(rollout);
+            if let Some(profile) = profile.filter(|p| p.as_str() != "balanced") {
+                body["profile"] = json!(profile);
             }
             let started = client.send_json("POST", &["v1", "runs"], Some(&body))?;
             let run_id = cell(started.get("id"), "");
@@ -204,7 +188,12 @@ fn number(value: Option<&Value>) -> Option<String> {
 
 fn list(client: &ApiClient, task: Option<&str>, format: Format) -> Result<()> {
     let query: Vec<(&str, &str)> = task.map(|t| ("task_id", t)).into_iter().collect();
-    let response = client.get_json(&["v1", "runs"], &query)?;
+    let mut response = client.get_json(&["v1", "runs"], &query)?;
+    if let Some(runs) = response.get_mut("runs").and_then(Value::as_array_mut) {
+        for run in runs.iter_mut() {
+            *run = sanitize_run(run);
+        }
+    }
     let rows = object_rows(response.get("runs"), "the run list")?;
     if format == Format::Json {
         print_json(&response);
@@ -250,9 +239,72 @@ fn list(client: &ApiClient, task: Option<&str>, format: Format) -> Result<()> {
     Ok(())
 }
 
+const PUBLIC_RUN_FIELDS: &[&str] = &[
+    "id",
+    "task_id",
+    "task_name",
+    "status",
+    "stage",
+    "progress",
+    "message",
+    "max_gpu_hours",
+    "profile",
+    "cancel_requested",
+    "result",
+    "model_id",
+    "stages",
+    "created_via",
+    "created_by",
+    "created_at",
+    "started_at",
+    "finished_at",
+    "updated_at",
+];
+
+const PUBLIC_RUN_RESULT_FIELDS: &[&str] = &[
+    "verdict",
+    "policy_score",
+    "baseline_score",
+    "difference",
+    "margin",
+    "scenarios",
+    "gpu_hours",
+    "cpu_hours",
+    "reason",
+    "questions",
+];
+
+fn sanitize_run(run: &Value) -> Value {
+    let Some(map) = run.as_object() else {
+        return run.clone();
+    };
+    let mut clean = serde_json::Map::new();
+    for key in PUBLIC_RUN_FIELDS {
+        if let Some(val) = map.get(*key) {
+            if *key == "result" {
+                if let Some(res) = val.as_object() {
+                    let mut clean_res = serde_json::Map::new();
+                    for rk in PUBLIC_RUN_RESULT_FIELDS {
+                        if let Some(rv) = res.get(*rk) {
+                            clean_res.insert((*rk).to_string(), rv.clone());
+                        }
+                    }
+                    clean.insert("result".to_string(), Value::Object(clean_res));
+                } else {
+                    clean.insert("result".to_string(), val.clone());
+                }
+            } else {
+                clean.insert((*key).to_string(), val.clone());
+            }
+        }
+    }
+    Value::Object(clean)
+}
+
 fn show(run: &Value, format: Format) {
+    let run = sanitize_run(run);
     if format == Format::Json {
-        print_json(run);
+        print_json(&run);
         return;
     }
     let status = cell(run.get("status"), "");
@@ -262,7 +314,7 @@ fn show(run: &Value, format: Format) {
     if status == "running" {
         view.property("Stage", stage_label(&cell(run.get("stage"), "")));
     }
-    view.property("Progress", bar(percent(run)));
+    view.property("Progress", bar(percent(&run)));
     if let Some(message) = run.get("message").and_then(Value::as_str) {
         view.property("Message", message);
     }
@@ -273,28 +325,12 @@ fn show(run: &Value, format: Format) {
             number(run.get("max_gpu_hours")).unwrap_or_default()
         ),
     );
-    // The optimizer is shown only when its owner chose it.
-    if let Some(optimizer) = run
-        .get("optimizer")
+    if let Some(profile) = run
+        .get("profile")
         .and_then(Value::as_str)
-        .filter(|o| *o != "auto")
+        .filter(|p| *p != "balanced")
     {
-        view.property("Optimizer", optimizer);
-    }
-    // So are the numbers it trains in and its practice episodes' numbers.
-    if let Some(precision) = run
-        .get("precision")
-        .and_then(Value::as_str)
-        .filter(|p| *p != "auto")
-    {
-        view.property("Precision", precision);
-    }
-    if let Some(rollout) = run
-        .get("rollout_precision")
-        .and_then(Value::as_str)
-        .filter(|p| *p != "auto")
-    {
-        view.property("Practice in", rollout);
+        view.property("Profile", profile);
     }
     view.property(
         "Started",
@@ -343,12 +379,6 @@ fn show(run: &Value, format: Format) {
         }
         if let Some(scenarios) = result.get("scenarios").and_then(Value::as_u64) {
             view.property("Held-out scenarios", scenarios.to_string());
-        }
-        // What it trained in, when that is not what was asked (bf16 on the CPU is fp32).
-        if let Some(trained) = result.get("precision").and_then(Value::as_str) {
-            if run.get("precision").and_then(Value::as_str) != Some(trained) {
-                view.property("Trained in", trained);
-            }
         }
         hours_used(&mut view, result);
     }

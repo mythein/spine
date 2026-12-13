@@ -165,8 +165,6 @@ fn checkpoint(run: &str, kind: &str, name: &str, size: u64, created_at: &str) ->
         "public": false,
         "expires_at": null,
         "base_model": "example/base-model",
-        "is_lora": true,
-        "lora_rank": 32,
     })
 }
 
@@ -632,15 +630,11 @@ fn models(state: &mut State, method: &Method, rest: &[&str], body: &str) -> Repl
                 {"action": {"order_cases": 3}, "probability": 0.82},
                 {"action": {"order_cases": 2}, "probability": 0.11},
             ]);
-            let network_only = parsed["search_budget_ms"] == json!(0);
+            let fast = parsed["effort"] == json!("fast");
             let mut decision = json!({
                 "model": id, "decision_id": DECISION_ID, "action": {"order_cases": 3},
                 "confidence": 0.82, "alternatives": top, "policy_top": top, "value": -1.4,
-                "search_stats": if network_only {
-                    json!({"simulations": 0, "depth": 0, "time_ms": 0.04, "backend": "cpu"})
-                } else {
-                    json!({"simulations": 64, "depth": 9, "time_ms": 12.4, "backend": "cpu"})
-                },
+                "latency_ms": if fast { 0.4 } else { 12.4 },
             });
             if !parsed["taken"].is_null() {
                 decision["agrees_with_taken"] = json!(parsed["taken"] == decision["action"]);
@@ -685,7 +679,7 @@ fn runs(
                 "id": format!("run-{}", state.runs.len() + 1), "task_id": task_id,
                 "task_name": task["name"], "status": "queued", "stage": "queued", "progress": 0,
                 "message": "Waiting to start.", "max_gpu_hours": parsed["max_gpu_hours"].as_str().and_then(|h| h.parse::<f64>().ok()),
-                "optimizer": parsed["optimizer"].as_str().unwrap_or("auto"),
+                "profile": parsed["profile"].as_str().unwrap_or("balanced"),
                 "cancel_requested": false, "result": null, "stages": [], "created_via": "api_key",
                 "created_by": USER_EMAIL, "created_at": "2026-12-11T10:00:00Z", "started_at": null,
                 "finished_at": null, "updated_at": "2026-12-11T10:00:00Z",

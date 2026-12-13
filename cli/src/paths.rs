@@ -9,8 +9,8 @@ use crate::error::CliError;
 
 pub const SCHEME: &str = "spine://";
 pub const PATH_FORMAT_HINT: &str =
-    "A checkpoint path looks like spine://<run-id>/weights/<name> (training state) \
-     or spine://<run-id>/sampler_weights/<name> (weights for sampling).";
+    "A checkpoint path looks like spine://<run-id>/weights/<name> (training checkpoint) \
+     or spine://<run-id>/sampler_weights/<name> (serving checkpoint).";
 
 /// What a checkpoint holds. The path segment and the API's
 /// `checkpoint_type` differ: `weights` is `training`, `sampler_weights` is

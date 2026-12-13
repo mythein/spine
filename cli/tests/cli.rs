@@ -678,7 +678,6 @@ fn checkpoint_info_in_both_formats() {
         "sampler",
         "run-a",
         "example/base-model",
-        "yes (rank 32)",
         "25.0 MiB",
         "2026-12-03 10:00:00 UTC",
         "never",
@@ -696,7 +695,7 @@ fn checkpoint_info_in_both_formats() {
         .success()
         .json();
     assert_eq!(document["checkpoint_type"], "sampler");
-    assert_eq!(document["lora_rank"], 32);
+    assert_eq!(document["base_model"], "example/base-model");
 }
 
 #[test]
@@ -1683,7 +1682,11 @@ fn run_start_watch_follows_a_run_to_its_result() {
         &sandbox,
         &[
             ("planning", 8, "Planning the training."),
-            ("building", 18, "Building a simulator from the data."),
+            (
+                "building",
+                18,
+                "Preparing the task environment from the data.",
+            ),
             (
                 "training",
                 68,
@@ -1703,10 +1706,8 @@ fn run_start_watch_follows_a_run_to_its_result() {
             "task-web",
             "--max-gpu-hours",
             "0.5",
-            "--device",
-            "cuda",
-            "--algorithm",
-            "ppo",
+            "--profile",
+            "thorough",
             "--watch",
             "--interval",
             "1",
@@ -1720,7 +1721,7 @@ fn run_start_watch_follows_a_run_to_its_result() {
     let body: Value = serde_json::from_str(&started.body).unwrap();
     assert_eq!(
         body,
-        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "device": "cuda", "algorithm": "ppo"})
+        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "profile": "thorough"})
     );
     // Each change is one line when the output is not a terminal, with the bar in front.
     let lines: Vec<&str> = outcome
@@ -1877,9 +1878,9 @@ fn run_list_info_and_cancel_show_what_the_console_started() {
 }
 
 #[test]
-fn run_start_leaves_auto_to_the_platform() {
-    // "auto" is the platform's default: the request carries only what was chosen, so an older
-    // platform that knows no device or algorithm accepts it.
+fn run_start_leaves_balanced_to_the_platform() {
+    // "balanced" is the platform's default: the request omits it, so an older
+    // platform that knows no profile accepts it.
     let sandbox = Sandbox::logged_in();
     a_task(&sandbox);
     sandbox
@@ -1889,12 +1890,8 @@ fn run_start_leaves_auto_to_the_platform() {
             "task-web",
             "--max-gpu-hours",
             "0.5",
-            "--device",
-            "auto",
-            "--algorithm",
-            "auto",
-            "--optimizer",
-            "auto",
+            "--profile",
+            "balanced",
         ])
         .success();
     let sent = sandbox.server.requests();
@@ -1907,7 +1904,7 @@ fn run_start_leaves_auto_to_the_platform() {
 }
 
 #[test]
-fn run_start_sends_the_chosen_optimizer_and_the_run_shows_it() {
+fn run_start_sends_the_chosen_profile_and_the_run_shows_it() {
     let sandbox = Sandbox::logged_in();
     a_task(&sandbox);
     sandbox
@@ -1917,8 +1914,8 @@ fn run_start_sends_the_chosen_optimizer_and_the_run_shows_it() {
             "task-web",
             "--max-gpu-hours",
             "0.5",
-            "--optimizer",
-            "muon",
+            "--profile",
+            "fast",
         ])
         .success();
     let sent = sandbox.server.requests();
@@ -1929,14 +1926,14 @@ fn run_start_sends_the_chosen_optimizer_and_the_run_shows_it() {
     let body: Value = serde_json::from_str(&started.body).unwrap();
     assert_eq!(
         body,
-        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "optimizer": "muon"})
+        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "profile": "fast"})
     );
     let shown = sandbox.run(&["run", "info", "run-1"]).success().stdout;
     assert!(
-        shown.contains("Optimizer") && shown.contains("muon"),
+        shown.contains("Profile") && shown.contains("fast"),
         "{shown}"
     );
-    // An optimizer outside the three is refused before anything is sent.
+    // A profile outside the three is refused before anything is sent.
     sandbox
         .run(&[
             "run",
@@ -1944,58 +1941,14 @@ fn run_start_sends_the_chosen_optimizer_and_the_run_shows_it() {
             "task-web",
             "--max-gpu-hours",
             "0.5",
-            "--optimizer",
-            "sgd",
+            "--profile",
+            "extreme",
         ])
         .failure(2);
 }
 
 #[test]
-fn run_start_sends_the_chosen_precisions_and_the_run_shows_them() {
-    let sandbox = Sandbox::logged_in();
-    a_task(&sandbox);
-    sandbox
-        .run(&[
-            "run",
-            "start",
-            "task-web",
-            "--max-gpu-hours",
-            "0.5",
-            "--precision",
-            "bf16",
-            "--rollout-precision",
-            "nvfp4",
-        ])
-        .success();
-    let sent = sandbox.server.requests();
-    let started = sent
-        .iter()
-        .find(|r| r.method == "POST" && r.target == "/v1/runs")
-        .unwrap();
-    let body: Value = serde_json::from_str(&started.body).unwrap();
-    assert_eq!(
-        body,
-        json!({"task_id": "task-web", "max_gpu_hours": "0.5", "precision": "bf16",
-               "rollout_precision": "nvfp4"})
-    );
-    // Precisions outside the list are refused before anything is sent.
-    for (flag, value) in [("--precision", "fp16"), ("--rollout-precision", "fp4")] {
-        sandbox
-            .run(&[
-                "run",
-                "start",
-                "task-web",
-                "--max-gpu-hours",
-                "0.5",
-                flag,
-                value,
-            ])
-            .failure(2);
-    }
-}
-
-#[test]
-fn model_serve_sends_the_chosen_precision_and_no_body_without_one() {
+fn model_serve_sends_the_chosen_latency_tier_and_no_body_for_standard() {
     let sandbox = Sandbox::logged_in();
     sandbox.server.state().serving_open = true;
     sandbox
@@ -2008,9 +1961,8 @@ fn model_serve_sends_the_chosen_precision_and_no_body_without_one() {
             "model",
             "serve",
             "model-web",
-            "--precision",
-            "nvfp4",
-            "--nvfp4-activations",
+            "--latency-tier",
+            "low-latency",
         ])
         .success();
     let sent = sandbox.server.requests();
@@ -2020,34 +1972,24 @@ fn model_serve_sends_the_chosen_precision_and_no_body_without_one() {
         .find(|r| r.method == "POST" && r.target == "/v1/models/model-web/serve")
         .unwrap();
     let body: Value = serde_json::from_str(&served.body).unwrap();
-    assert_eq!(
-        body,
-        json!({"precision": "nvfp4", "nvfp4_activations": true})
-    );
-    // Activations alone, or with another precision, are refused here.
+    assert_eq!(body, json!({"latency_tier": "low-latency"}));
+    // An unknown latency tier is refused before anything is sent.
     sandbox
-        .run(&["model", "serve", "model-web", "--nvfp4-activations"])
+        .run(&["model", "serve", "model-web", "--latency-tier", "turbo"])
         .failure(2);
-    let before = sandbox.server.requests().len();
-    sandbox
-        .run(&[
-            "model",
-            "serve",
-            "model-web",
-            "--precision",
-            "bf16",
-            "--nvfp4-activations",
-        ])
-        .failure(1);
-    assert_eq!(sandbox.server.requests().len(), before);
-    sandbox.run(&["model", "serve", "model-web"]).success();
-    let plain = sandbox.server.requests();
-    let last = plain
-        .iter()
-        .rev()
-        .find(|r| r.method == "POST" && r.target == "/v1/models/model-web/serve")
-        .unwrap();
-    assert!(last.body.is_empty(), "{}", last.body);
+    for args in [
+        vec!["model", "serve", "model-web"],
+        vec!["model", "serve", "model-web", "--latency-tier", "standard"],
+    ] {
+        sandbox.run(&args).success();
+        let plain = sandbox.server.requests();
+        let last = plain
+            .iter()
+            .rev()
+            .find(|r| r.method == "POST" && r.target == "/v1/models/model-web/serve")
+            .unwrap();
+        assert!(last.body.is_empty(), "{}", last.body);
+    }
 }
 
 #[test]
@@ -2281,14 +2223,12 @@ fn model_serve_decide_stop_and_delete() {
         body,
         json!({"state": {"stock": 4, "day": 2}, "taken": {"order_cases": 0}})
     );
-    // The search line and the id to report the outcome against.
-    for line in [
-        "64 simulations, depth 9, 12.4 ms on cpu",
-        support::mock::DECISION_ID,
-    ] {
+    // The latency line and the id to report the outcome against.
+    for line in ["12.4 ms", support::mock::DECISION_ID] {
         assert!(decided.contains(line), "{line} in {decided}");
     }
-    // The network alone: the fastest answer, asked for with a search budget of 0.
+    assert!(!decided.contains("simulations"), "{decided}");
+    // Fast effort asks for the quickest answer; standard omits the field.
     let quick = sandbox
         .run(&[
             "model",
@@ -2296,12 +2236,12 @@ fn model_serve_decide_stop_and_delete() {
             "model-web",
             "--state",
             "{\"stock\": 4}",
-            "--search-budget-ms",
-            "0",
+            "--effort",
+            "fast",
         ])
         .success()
         .stdout;
-    assert!(quick.contains("network only, 0.0 ms on cpu"), "{quick}");
+    assert!(quick.contains("0.4 ms"), "{quick}");
     let sent = sandbox.server.requests();
     let request = sent
         .iter()
@@ -2309,19 +2249,38 @@ fn model_serve_decide_stop_and_delete() {
         .find(|r| r.target == "/v1/models/model-web/decide")
         .unwrap();
     let body: Value = serde_json::from_str(&request.body).unwrap();
-    assert_eq!(body, json!({"state": {"stock": 4}, "search_budget_ms": 0}));
-    let too_long = sandbox
+    assert_eq!(body, json!({"state": {"stock": 4}, "effort": "fast"}));
+    sandbox
+        .run(&[
+            "model",
+            "decide",
+            "model-web",
+            "--state",
+            "{\"stock\": 4}",
+            "--effort",
+            "standard",
+        ])
+        .success();
+    let sent = sandbox.server.requests();
+    let request = sent
+        .iter()
+        .rev()
+        .find(|r| r.target == "/v1/models/model-web/decide")
+        .unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body, json!({"state": {"stock": 4}}));
+    let invalid = sandbox
         .run(&[
             "model",
             "decide",
             "model-web",
             "--state",
             "{}",
-            "--search-budget-ms",
-            "10001",
+            "--effort",
+            "max",
         ])
         .failure(2);
-    assert!(too_long.stderr.contains("10001"), "{}", too_long.stderr);
+    assert!(invalid.stderr.contains("max"), "{}", invalid.stderr);
 
     // The outcome of that decision: a reward, what happened, or both.
     let reported = sandbox

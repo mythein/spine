@@ -160,14 +160,9 @@ pub enum ModelCommand {
     Serve {
         model_id: String,
 
-        /// The numbers the model answers in: fp32 (the default), bf16, or nvfp4 (4-bit
-        /// weights from the model's own, on GPUs with FP4 tensor cores)
-        #[arg(long, value_parser = ["fp32", "bf16", "nvfp4"])]
-        precision: Option<String>,
-
-        /// With --precision nvfp4: the layers' inputs in 4 bits too
-        #[arg(long, requires = "precision")]
-        nvfp4_activations: bool,
+        /// Serving latency tier: standard (the default) or low-latency
+        #[arg(long, value_parser = ["standard", "low-latency"])]
+        latency_tier: Option<String>,
     },
 
     /// Turn serving off for a model. The model itself is kept
@@ -208,11 +203,9 @@ pub enum ModelCommand {
         #[arg(long, value_name = "JSON")]
         taken: Option<String>,
 
-        /// How long the decision may search, in milliseconds; 0 asks the
-        /// network alone, the fastest answer. Without it, the model's own
-        /// setting
-        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=10_000))]
-        search_budget_ms: Option<u32>,
+        /// How much compute effort to spend on the decision: fast, standard (default), or deep
+        #[arg(long, value_parser = ["fast", "standard", "deep"])]
+        effort: Option<String>,
     },
 
     /// Report what happened after a decision
@@ -259,27 +252,9 @@ pub enum RunCommand {
         #[arg(long, value_name = "HOURS")]
         max_gpu_hours: String,
 
-        /// Require a training device or let the platform place the run (cuda is not open yet)
-        #[arg(long, value_parser = ["auto", "cpu", "cuda"])]
-        device: Option<String>,
-
-        /// Select the learning algorithm or let the platform choose
-        #[arg(long, value_parser = ["auto", "vtrace", "ppo", "mcts"])]
-        algorithm: Option<String>,
-
-        /// Select the optimizer or let the platform choose (Adam)
-        #[arg(long, value_parser = ["auto", "adam", "adamw", "muon"])]
-        optimizer: Option<String>,
-
-        /// The numbers the model trains in: fp32 (the default), bf16 (mixed precision on
-        /// GPU tensor cores; fp32 on the CPU) or fp64 (the reference, slow on GPUs)
-        #[arg(long, value_parser = ["auto", "fp64", "fp32", "bf16"])]
-        precision: Option<String>,
-
-        /// The numbers practice episodes are played in: as the model trains (auto), or nvfp4,
-        /// 4-bit inference on GPUs with FP4 tensor cores (not with ppo or fp64)
-        #[arg(long, value_parser = ["auto", "nvfp4"])]
-        rollout_precision: Option<String>,
+        /// Training profile: fast, balanced (the default), or thorough
+        #[arg(long, value_parser = ["fast", "balanced", "thorough"])]
+        profile: Option<String>,
 
         /// Follow the run with a progress bar until it ends
         #[arg(long)]

@@ -77,7 +77,7 @@ A task of another organization is a `404`, like one that does not exist.
 | Request | Used by | Fields the tool reads |
 | --- | --- | --- |
 | `GET /v1/runs[?task_id=]` | `run list` | `training_open`, `runs[].{id, task_name, status, stage, progress, created_via, created_at}` |
-| `POST /v1/runs` → `201` | `run start` | the run. Body `{task_id, max_gpu_hours}`, the hours as a decimal string |
+| `POST /v1/runs` → `201` | `run start` | the run. Body `{task_id, max_gpu_hours, profile?}`, the hours as a decimal string (`profile` omitted for `balanced`) |
 | `GET /v1/runs/{id}` | `run info`, `run watch` | `status`, `stage`, `progress`, `message`, `max_gpu_hours`, `cancel_requested`, `result`, `created_via`, `created_by`, the times |
 | `POST /v1/runs/{id}/cancel` | `run cancel` | `status`, `cancel_requested` |
 
@@ -98,9 +98,9 @@ queued or running. A run of another organization is a `404`.
 | `GET /v1/models` | `model list` | `serving_open`, `models[].{id, name, evaluation.verdict, training.seconds, serving.status, created_at}` |
 | `GET /v1/models/{id}` | `model info` | `name`, `task_name`, `run_id`, `size_bytes`, `training`, `evaluation`, `input_schema`, `output_schema`, `serving`, `created_at` |
 | `PATCH /v1/models/{id}` | `model rename` | the model. Body `{name}` |
-| `POST /v1/models/{id}/serve` | `model serve` | `serving.status` |
+| `POST /v1/models/{id}/serve` | `model serve` | `serving.status`. Optional body `{latency_tier}` (`standard` sends no body) |
 | `POST /v1/models/{id}/stop` | `model stop` | `serving.status` |
-| `POST /v1/models/{id}/decide` | `model decide` | `action`, `confidence`, `alternatives[].{action, probability}`, `value`, `agrees_with_taken`. Body `{state, taken?}` |
+| `POST /v1/models/{id}/decide` | `model decide` | `action`, `confidence`, `alternatives[].{action, probability}`, `value`, `agrees_with_taken`, `latency_ms?`. Body `{state, taken?, effort?}` |
 | `DELETE /v1/models/{id}` → `204` | `model delete` | nothing |
 | `POST /v1/chat/completions` | `model ask` | `choices[0].message.content`, `decision`. Body `{model, messages}` in the OpenAI shape, `model` a model id |
 
@@ -135,8 +135,8 @@ spine://<run_id>/<kind>/<name>
 
 | `<kind>` | `checkpoint_type` | Holds |
 | --- | --- | --- |
-| `weights` | `training` | Full training state, to resume training from |
-| `sampler_weights` | `sampler` | Weights for sampling |
+| `weights` | `training` | Training checkpoint |
+| `sampler_weights` | `sampler` | Serving checkpoint |
 
 `<run_id>` and `<name>` are not empty, are not `.` or `..`, and contain no
 `/`, `\`, whitespace or control characters. The tool rejects any other path
@@ -154,9 +154,7 @@ before making a request. A checkpoint's ID within its run is `<kind>/<name>`.
   "size_bytes": 52428800,
   "public": false,
   "expires_at": null,
-  "base_model": "example/base-model",
-  "is_lora": true,
-  "lora_rank": 32
+  "base_model": "example/base-model"
 }
 ```
 
@@ -171,9 +169,8 @@ before making a request. A checkpoint's ID within its run is `<kind>/<name>`.
 | `public` | boolean | Absent means `false`. |
 | `expires_at` | timestamp or `null` | `null` means the checkpoint is kept until deleted. |
 | `base_model` | string or `null` | |
-| `is_lora`, `lora_rank` | boolean, integer, or `null` | Shown by `checkpoint info`. |
 
-Fields the tool does not know are passed through in JSON output.
+Only documented public fields are shown by the CLI and SDK.
 
 ### Routes
 
@@ -268,7 +265,9 @@ the answer is a job state, always with status `200`:
 - `expires_at` is when the links stop working. The tool asks again when fewer
   than five minutes remain before starting the next file.
 - Which files a checkpoint consists of, and in which format, is the engine's
-  decision.
+  decision. Before external download is enabled, exported manifests must be
+  redacted to public metadata only and internal training state files must be
+  excluded.
 
 The tool polls every 2 seconds and gives up after 15 minutes.
 

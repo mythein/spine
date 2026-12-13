@@ -106,7 +106,7 @@ spine task download TASK_ID [-o DIR] [--force]
 spine task remove-file TASK_ID NAME [--kind data|knowledge]
 spine task delete TASK_ID [-y]
 spine run list [--task TASK_ID]  Training runs of your organization
-spine run start TASK_ID --max-gpu-hours N [--device auto|cpu|cuda] [--algorithm auto|vtrace|ppo|mcts] [--optimizer auto|adam|adamw|muon] [--watch]
+spine run start TASK_ID --max-gpu-hours N [--profile fast|balanced|thorough] [--watch]
 spine run info RUN_ID            Where a run is and, once it has ended, its result
 spine run watch RUN_ID           Follow a run with a progress bar until it ends
 spine run cancel RUN_ID [-y]
@@ -114,10 +114,11 @@ spine run cancel RUN_ID [-y]
 spine model list [--served]      Models your runs trained, or only those served now
 spine model info MODEL_ID        How it was trained, how it did, whether it is served
 spine model rename MODEL_ID NAME
-spine model serve MODEL_ID       Turn serving on (also: enable)
+spine model serve MODEL_ID [--latency-tier standard|low-latency]
+                                 Turn serving on (also: enable)
 spine model stop MODEL_ID        Turn serving off; the model is kept (also: disable)
 spine model use MODEL_ID         How to call the model from your own code
-spine model decide MODEL_ID --state JSON|@FILE|- [--taken JSON|@FILE] [--search-budget-ms MS]
+spine model decide MODEL_ID --state JSON|@FILE|- [--taken JSON|@FILE] [--effort fast|standard|deep]
                                  Ask a served model what to do in a state
 spine model outcome DECISION_ID [--reward N] [--outcome JSON|@FILE|-]
                                  Report what happened after a decision
@@ -271,14 +272,13 @@ spine run start TASK_ID --max-gpu-hours 1 --watch
 [##############----------]  57%  Training
 ```
 
-Leave `--device` out and the platform places the run. A run that must train on a GPU
-(`--device cuda`) is not open yet, and the platform refuses it. The learning rule defaults
-to V-trace when neither you nor the plan selects one. A finished run reports the device it
-trained on, and the algorithm when you chose one.
+Leave `--profile` out (or pass `balanced`) for the default trade-off between
+training speed and thoroughness; use `--profile fast` for quicker iterations or
+`--profile thorough` for deeper optimization.
 
 `watch` asks every few seconds (`--interval`) and redraws one line: a bar, a
-percentage and what the run is doing (planning, building and checking a
-simulator from your data, training, evaluating, packaging). When the run ends
+percentage and what the run is doing (planning, preparing and validating the
+task environment, training, evaluating, packaging). When the run ends
 it prints the result: whether the model does better than your current method
 on scenarios it never trained on, both scores, the difference with its
 margin, and the GPU-hours used. If more detail is needed before a model can
@@ -303,10 +303,10 @@ state and a decision have for this model, and whether it is served. A model
 is served only if it did better than your current method. A served model
 answers `decide`: you give a state (as JSON, as `@FILE`, or `-` for standard
 input) and get the action it would take, how sure it is, the other actions it
-weighed with their shares, the outcome it expects, how it was found
-(simulations, depth, time, CPU or GPU) and a decision id. A decision never
-calls a language model. `--search-budget-ms 0` asks the network alone, the
-fastest answer. With `--taken`, what your own system did in that state, it
+weighed with their shares, the outcome it expects, response latency and a
+decision id. A decision never calls a language model. Use `--effort fast` for
+the fastest answer, `standard` (the default), or `deep` for higher decision
+effort. With `--taken`, what your own system did in that state, it
 also says whether the two agree. A state that is not in the model's form is
 refused with the reason. `outcome` reports what happened after a decision,
 the reward it earned, your own account of it or both, against its decision
@@ -385,7 +385,7 @@ client.upload_file(task["id"], "returns.csv")          # kind="data" or "knowled
 client.download_task(task["id"], "dispatch")           # task.json, data/, knowledge/
 
 if client.training_open():
-    run = client.start_run(task["id"], max_gpu_hours=1, device="auto", algorithm="vtrace")
+    run = client.start_run(task["id"], max_gpu_hours=1, profile="balanced")
     done = client.wait_run(run["id"], on_progress=lambda r: print(spine.progress_bar(r)))
     done["status"], done["result"]                     # "succeeded", {"verdict": "better", ...}
 client.runs(); client.run(run_id); client.cancel_run(run_id)
@@ -393,8 +393,8 @@ client.runs(); client.run(run_id); client.cancel_run(run_id)
 model = client.model(done["model_id"])                 # training, evaluation, serving
 if client.serving_open():
     client.serve_model(model["id"])                    # serving["status"]: "starting", then "on"
-    answer = client.decide(model["id"], {"stock": 4, "day": 2})  # search_budget_ms=0: fastest
-    answer["action"], answer["confidence"], answer["policy_top"], answer["search_stats"]
+    answer = client.decide(model["id"], {"stock": 4, "day": 2}, effort="fast")
+    answer["action"], answer["confidence"], answer["policy_top"]
     client.report_outcome(answer["decision_id"], reward=-2.0)  # what happened after it
     words = client.ask(model["id"], "Stock is at 4 on day 2. How much should I order?")
     words["choices"][0]["message"]["content"], words["decision"]
