@@ -7,6 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 
 use super::jobs::{self, Handle, Msg, Profile};
+use super::lists::{self, Kind, Table};
 use super::palette::{self, Action, Command, Page};
 use crate::commands::auth::{api_key_name, machine_name};
 use crate::config::Settings;
@@ -55,6 +56,8 @@ pub enum Item {
     },
     /// The commands and the keys.
     Help,
+    /// Tasks, runs or models, drawn as a list.
+    Table(Table),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +195,9 @@ pub struct Running {
     handle: Handle,
     /// A `/logout` ends at the sign-in screen when it works.
     logout: bool,
+    /// A list the interface draws itself: what the command prints is kept, not shown.
+    list: Option<Kind>,
+    printed: Vec<String>,
 }
 
 pub struct App {
@@ -316,8 +322,8 @@ impl App {
                 self.items.push(Item::Line(
                     Tone::Done,
                     format!(
-                        "Signed in as {} ({}). The key '{}' is this machine's credential now.",
-                        signed.email, signed.organization, signed.key_name
+                        "Signed in as {}. This machine now uses the key '{}'.",
+                        signed.email, signed.key_name
                     ),
                 ));
                 self.profile = None;
@@ -339,11 +345,13 @@ impl App {
                 }
             }
             Msg::Line { job, text, error } => {
-                if self
-                    .running
-                    .as_ref()
-                    .is_some_and(|running| running.job == job)
-                {
+                let Some(running) = self.running.as_mut().filter(|running| running.job == job)
+                else {
+                    return;
+                };
+                if running.list.is_some() && !error {
+                    running.printed.push(text);
+                } else {
                     self.items.push(Item::Line(
                         if error { Tone::Error } else { Tone::Out },
                         text,
@@ -354,8 +362,22 @@ impl App {
                 let Some(running) = self.running.take_if(|running| running.job == job) else {
                     return;
                 };
+                self.refresh_profile();
                 if code == 130 {
                     self.items.push(Item::Line(Tone::Note, "Stopped.".into()));
+                } else if let Some(kind) = running.list {
+                    let printed = running.printed.join("\n");
+                    let drawn = serde_json::from_str::<Value>(&printed)
+                        .ok()
+                        .and_then(|json| lists::table(kind, &json));
+                    match drawn {
+                        Some(table) => self.items.push(Item::Table(table)),
+                        None => {
+                            for line in running.printed {
+                                self.items.push(Item::Line(Tone::Out, line));
+                            }
+                        }
+                    }
                 } else if running.logout && code == 0 {
                     self.key = self
                         .settings
@@ -754,12 +776,16 @@ impl App {
         false
     }
 
-    fn spine(&mut self, words: Vec<String>, logout: bool) {
+    fn spine(&mut self, mut words: Vec<String>, logout: bool) {
         if self.busy() {
             return;
         }
         let job = self.job();
         let label = format!("spine {}", words.join(" "));
+        let list = lists::kind_of(&words);
+        if list.is_some() {
+            words.extend(["-f".to_string(), "json".to_string()]);
+        }
         let handle = jobs::spine(
             words,
             self.width.saturating_sub(6).max(40),
@@ -772,6 +798,8 @@ impl App {
             since: Instant::now(),
             handle,
             logout,
+            list,
+            printed: Vec::new(),
         });
     }
 
@@ -801,6 +829,8 @@ impl App {
             since: Instant::now(),
             handle,
             logout: false,
+            list: None,
+            printed: Vec::new(),
         });
     }
 
@@ -822,7 +852,13 @@ fn current_dir() -> String {
     let Ok(dir) = std::env::current_dir() else {
         return String::new();
     };
-    if let Some(home) = std::env::home_dir() {
+    // The folder may be reached through a link (macOS's /var is /private/var), so the home
+    // folder is matched both as written and as resolved.
+    let homes = std::env::home_dir()
+        .into_iter()
+        .flat_map(|home| [home.canonicalize().ok(), Some(home)])
+        .flatten();
+    for home in homes {
         if let Ok(rest) = dir.strip_prefix(&home) {
             return if rest.as_os_str().is_empty() {
                 "~".into()

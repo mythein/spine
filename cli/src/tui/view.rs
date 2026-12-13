@@ -10,6 +10,7 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
+use super::lists::{self, Table};
 use super::logo;
 use super::palette::COMMANDS;
 use super::theme::Theme;
@@ -452,6 +453,7 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
             theme.accent().add_modifier(Modifier::BOLD),
         )],
         vec![Span::styled(clip(&under, text_w), theme.faint())],
+        summary(app, theme),
         vec![],
     ];
     for (name, key) in shortcuts {
@@ -597,6 +599,7 @@ pub fn transcript_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'stat
                 theme,
             ),
             Item::Help => help_lines(&mut lines, text_room, theme),
+            Item::Table(table) => table_lines(&mut lines, table, text_room, theme),
         }
     }
     lines
@@ -897,28 +900,173 @@ fn footer_bar(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         ("Ctrl+L", "clear"),
         ("Ctrl+Q", "quit"),
     ];
-    // As many keys as fit beside the account; the last ones go first in a narrow window.
+    // As many keys as fit beside the account, kept in order; in a narrow window the
+    // history and clear keys give way before quit does.
     let room = (area.width as usize).saturating_sub(width(&who) + 2);
-    let mut spans = Vec::new();
-    let mut used = 0;
-    for (index, (key, what)) in keys.iter().enumerate() {
-        let gap = if index > 0 { 5 } else { 0 };
-        let need = gap + width(key) + 1 + width(what);
-        if used + need > room {
+    let cost = |&(key, what): &(&str, &str)| width(key) + 1 + width(what);
+    let mut shown = vec![true; keys.len()];
+    for drop in [2, 3, 1] {
+        let used: usize = keys
+            .iter()
+            .zip(&shown)
+            .filter(|(_, on)| **on)
+            .map(|(k, _)| cost(k) + 5)
+            .sum::<usize>()
+            .saturating_sub(5);
+        if used <= room {
             break;
         }
-        if index > 0 {
+        shown[drop] = false;
+    }
+    let mut spans = Vec::new();
+    for ((key, what), _) in keys.iter().zip(&shown).filter(|(_, on)| **on) {
+        if !spans.is_empty() {
             spans.push(Span::styled("  |  ", theme.dim()));
         }
         spans.push(Span::styled(*key, theme.bold()));
         spans.push(Span::styled(format!(":{what}"), theme.faint()));
-        used += need;
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
     frame.render_widget(
         Paragraph::new(Line::styled(who, theme.dim()).right_aligned()),
         area,
     );
+}
+
+/// `3 tasks · 1 run under way · 1 model served`, when the account could be read.
+fn summary(app: &App, theme: &Theme) -> Vec<Span<'static>> {
+    let Some(profile) = &app.profile else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    let parts = [
+        (profile.tasks, "task", "tasks"),
+        (profile.runs_under_way, "run under way", "runs under way"),
+        (profile.models_served, "model served", "models served"),
+    ];
+    for (count, one, many) in parts {
+        let Some(count) = count else { continue };
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", theme.dim()));
+        }
+        spans.push(Span::styled(count.to_string(), theme.ink()));
+        spans.push(Span::styled(
+            format!(" {}", if count == 1 { one } else { many }),
+            theme.faint(),
+        ));
+    }
+    spans
+}
+
+const BAR: usize = 18;
+
+fn tone_style(tone: lists::Tone, theme: &Theme) -> Style {
+    match tone {
+        lists::Tone::Plain => theme.ink(),
+        lists::Tone::Quiet => theme.faint(),
+        lists::Tone::Good => theme.green(),
+        lists::Tone::Bad => theme.red(),
+        lists::Tone::Warn => theme.amber(),
+        lists::Tone::Busy => theme.accent(),
+    }
+}
+
+fn cell_width(cell: &lists::Cell) -> usize {
+    match cell {
+        lists::Cell::Text(text, _) => width(text),
+        lists::Cell::Status(text, _) => 2 + width(text),
+        lists::Cell::Bar(..) => BAR + 5,
+    }
+}
+
+/// A list as aligned columns: the count, a quiet header, then one row each.
+fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme: &Theme) {
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(table.title.clone(), theme.faint()),
+    ]));
+    if table.rows.is_empty() {
+        return;
+    }
+    lines.push(Line::raw(""));
+    const GAP: usize = 3;
+    let mut widths: Vec<usize> = table
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(at, name)| {
+            table
+                .rows
+                .iter()
+                .map(|row| cell_width(&row[at]))
+                .max()
+                .unwrap_or(0)
+                .max(width(name))
+        })
+        .collect();
+    // Too wide: the widest text column gives way first.
+    let total = |w: &[usize]| w.iter().sum::<usize>() + GAP * (w.len().saturating_sub(1));
+    while total(&widths) > room {
+        let shrinkable = (0..widths.len())
+            .filter(|&at| {
+                table
+                    .rows
+                    .iter()
+                    .all(|row| matches!(row[at], lists::Cell::Text(..)))
+                    && widths[at] > 6
+            })
+            .max_by_key(|&at| widths[at]);
+        match shrinkable {
+            Some(at) => widths[at] -= 1,
+            None => break,
+        }
+    }
+    let mut header = vec![Span::raw("  ")];
+    for (at, name) in table.columns.iter().enumerate() {
+        let pad = if at + 1 < widths.len() {
+            widths[at] - width(name).min(widths[at]) + GAP
+        } else {
+            0
+        };
+        header.push(Span::styled(
+            format!("{}{}", clip(name, widths[at]), " ".repeat(pad)),
+            theme.dim(),
+        ));
+    }
+    lines.push(Line::from(header));
+    for row in &table.rows {
+        let mut spans = vec![Span::raw("  ")];
+        for (at, cell) in row.iter().enumerate() {
+            let w = widths[at];
+            let used = match cell {
+                lists::Cell::Text(text, tone) => {
+                    let text = clip(text, w);
+                    let used = width(&text);
+                    spans.push(Span::styled(text, tone_style(*tone, theme)));
+                    used
+                }
+                lists::Cell::Status(text, tone) => {
+                    let text = clip(text, w.saturating_sub(2));
+                    let used = 2 + width(&text);
+                    spans.push(Span::styled("● ", tone_style(*tone, theme)));
+                    spans.push(Span::styled(text, theme.ink()));
+                    used
+                }
+                lists::Cell::Bar(percent, tone) => {
+                    let percent = (*percent).min(100) as usize;
+                    let filled = percent * BAR / 100;
+                    spans.push(Span::styled("━".repeat(filled), tone_style(*tone, theme)));
+                    spans.push(Span::styled("━".repeat(BAR - filled), theme.dim()));
+                    spans.push(Span::styled(format!(" {percent:>3}%"), theme.faint()));
+                    BAR + 5
+                }
+            };
+            if at + 1 < row.len() {
+                spans.push(Span::raw(" ".repeat(w.saturating_sub(used) + GAP)));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
 }
 
 #[cfg(test)]

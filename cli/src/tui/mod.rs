@@ -6,6 +6,7 @@
 
 mod app;
 mod jobs;
+mod lists;
 mod logo;
 mod palette;
 mod theme;

@@ -12,6 +12,12 @@ its command-line tool, `spine` (written in Rust, in `cli/`), and its Python SDK
 Guides and examples live in the
 [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
+<img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, listing a grocery chain's tasks and training runs, following a delivery-routing run from 41% to finished, and listing the trained models with the one that is served.">
+
+<sub>`spine` at a terminal. The account, Valecrest Foods, is made up: it is the
+example the test server in [`cli/tests/screens.rs`](cli/tests/screens.rs)
+serves, so you can open the same screens yourself.</sub>
+
 ## Status
 
 This is an early version. Read this before relying on anything here.
@@ -151,6 +157,25 @@ like `spine://<run-id>/weights/<name>` or
 
 `spine` with no command, at a terminal, opens a full-screen interface.
 
+<table>
+  <tr>
+    <td width="50%"><img src=".github/assets/interface/sign-in.png" alt="The sign-in screen: the Mythein mark, and two ways in, signing in with Mythein or pasting an API key."></td>
+    <td width="50%"><img src=".github/assets/interface/commands.png" alt="The home screen with the command list open after typing a slash: tasks, runs, watch, models, balance and more."></td>
+  </tr>
+  <tr>
+    <td>Sign in with Mythein, or paste a key you have.</td>
+    <td>Type <code>/</code> for the commands.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src=".github/assets/interface/runs.png" alt="The tasks and runs lists: three tasks with their files, and three runs, one training at 41%, one failed and one finished, each with a coloured status and a progress bar."></td>
+    <td width="50%"><img src=".github/assets/interface/watch-done.png" alt="A delivery-routing run followed to its end: a full green bar and the result in words."></td>
+  </tr>
+  <tr>
+    <td>Tasks, runs and models as lists.</td>
+    <td><code>/watch</code> follows a run to its end.</td>
+  </tr>
+</table>
+
 - Without a stored key it starts on a sign-in screen. **Sign in with Mythein**
   opens the console page that creates a key for this machine; **Paste an API
   key** is for a key you already have. Either way the key is pasted, shown as
@@ -161,6 +186,9 @@ like `spine://<run-id>/weights/<name>` or
   narrows as you type, ↑/↓ choose, Tab completes and Enter runs. A line
   without a slash runs as a `spine` command, such as `task list` or
   `run info RUN_ID`.
+- `/tasks`, `/runs` and `/models` show lists: each run's state in colour with
+  a progress bar, each model's result and whether it is served. The welcome
+  card counts the tasks, the runs under way and the models served.
 - `/watch RUN_ID` follows a run with a live progress bar until it ends.
   Ctrl+C stops following; the run goes on.
 - Commands run with nothing to answer their questions: one that asks before

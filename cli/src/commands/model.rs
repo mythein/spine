@@ -198,7 +198,7 @@ fn document(raw: &str, option: &str) -> Result<Value> {
     })
 }
 
-fn serving(model: &Value) -> String {
+pub(crate) fn serving(model: &Value) -> String {
     cell(model.get("serving").and_then(|s| s.get("status")), "off")
 }
 

@@ -1,5 +1,5 @@
-//! A test server holding an example account, for trying the full-screen interface by hand.
-//! It is not part of the suite: start it with
+//! A test server holding an example account, for trying the full-screen interface by hand
+//! and for the pictures in the README. It is not part of the suite: start it with
 //!
 //!     cargo test -p spine-cli --test screens -- --ignored --nocapture
 //!
@@ -9,51 +9,70 @@
 //!
 //! Leave out SPINE_API_KEY (and point SPINE_CREDENTIALS_FILE at an empty folder) to see the
 //! sign-in screen; the test server's key is mock-key-alpha-0000. Nothing reaches Spine.
+//!
+//! The account is a made-up grocery chain, Valecrest Foods, training a model to order fresh
+//! stock for its stores and another to plan its delivery vans. `/watch run-7c41` follows the
+//! routing run to its end.
 
 mod support;
 
 use serde_json::{json, Value};
 use support::mock::MockServer;
 
-fn task(id: &str, name: &str, goal: &str) -> Value {
+const ME: &str = "maya@valecrest.example";
+
+fn file(name: &str, kind: &str, size_bytes: u64) -> Value {
+    json!({"id": format!("file-{name}"), "name": name, "kind": kind, "status": "ready", "size_bytes": size_bytes})
+}
+
+fn task(id: &str, name: &str, goal: &str, updated_at: &str, files: Vec<Value>) -> Value {
     json!({
-        "id": id, "name": name, "goal": goal, "created_via": "console",
-        "created_by": "ada@example.com", "files": [],
+        "id": id, "name": name, "goal": goal, "created_via": "console", "created_by": ME,
+        "created_at": updated_at, "updated_at": updated_at, "files": files,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     id: &str,
     task_id: &str,
     task_name: &str,
     status: &str,
+    stage: &str,
     progress: u64,
     message: &str,
+    created_at: &str,
 ) -> Value {
-    let over = status != "queued" && status != "running";
+    let over = !matches!(status, "queued" | "running");
     json!({
-        "id": id, "task_id": task_id, "task_name": task_name, "status": status,
-        "stage": if over { "done" } else { "queued" }, "progress": progress, "message": message,
-        "max_gpu_hours": 2.0, "optimizer": "auto", "cancel_requested": false,
-        "result": null, "stages": [], "created_via": "api_key", "created_by": "ada@example.com",
-        "created_at": "2026-12-12T09:00:00Z", "started_at": "2026-12-12T09:00:05Z",
-        "finished_at": if over { json!("2026-12-12T09:40:00Z") } else { json!(null) },
-        "updated_at": "2026-12-12T09:40:00Z",
+        "id": id, "task_id": task_id, "task_name": task_name, "status": status, "stage": stage,
+        "progress": progress, "message": message, "max_gpu_hours": 4.0, "optimizer": "auto",
+        "cancel_requested": false, "result": null, "stages": [], "created_via": "api_key",
+        "created_by": ME, "created_at": created_at, "started_at": created_at,
+        "finished_at": if over { json!(created_at) } else { json!(null) }, "updated_at": created_at,
     })
 }
 
-fn model(id: &str, name: &str, run_id: &str, serving: &str) -> Value {
+fn model(
+    id: &str,
+    name: &str,
+    run_id: &str,
+    verdict: &str,
+    seconds: f64,
+    serving: &str,
+    decisions: u64,
+) -> Value {
     json!({
         "id": id, "name": name, "task_name": name, "run_id": run_id,
-        "size_bytes": 482_133, "created_by": "ada@example.com", "created_at": "2026-12-12T09:40:00Z",
-        "training": {"seconds": 2380.0, "practice_episodes": 64000, "steps": 1200, "gpu_hours": 0.66},
+        "size_bytes": 1_482_133, "created_by": ME, "created_at": "2026-12-12T11:02:00Z",
+        "training": {"seconds": seconds, "practice_episodes": 96_000, "steps": 1800, "gpu_hours": 1.7},
         "evaluation": {
-            "verdict": "better", "policy_score": -4.285, "baseline_score": -5.995, "difference": 1.71,
-            "margin": 0.27, "scenarios": 64,
+            "verdict": verdict, "policy_score": -812.0, "baseline_score": -990.0, "difference": 178.0,
+            "margin": 31.0, "scenarios": 64,
         },
-        "input_schema": {"type": "object", "fields": {"stock": "integer", "day": "integer"}},
+        "input_schema": {"type": "object", "fields": {"store": "string", "product": "string", "on_hand": "integer", "day": "integer"}},
         "output_schema": {"type": "object", "fields": {"order_cases": "integer"}},
-        "serving": {"status": serving, "since": null, "decisions": 12, "last_decision_at": null},
+        "serving": {"status": serving, "since": null, "decisions": decisions, "last_decision_at": null},
     })
 }
 
@@ -65,60 +84,67 @@ fn serve_an_example_account() {
     let server = MockServer::start_on(&address);
     {
         let mut state = server.state();
+        state.user_email = ME.into();
+        state.org_name = "Valecrest Foods".into();
+        state.balance_micros = 240_000_000;
+        state.key_name = "maya-macbook".into();
         state.tasks = vec![
             task(
-                "task-dispatch",
-                "Order dispatch",
-                "Assign each order to a vehicle.",
+                "task-3b2e", "Markdown pricing",
+                "Choose when, and by how much, to discount food near its sell-by date.",
+                "2026-12-11T15:20:00Z",
+                vec![file("markdowns_2025.csv", "data", 9_830_400)],
             ),
             task(
-                "task-stock",
-                "Stock orders",
-                "Decide how many cases to order each day.",
+                "task-9d70", "Delivery routing",
+                "Give each van its stops so every store gets its order inside its window.",
+                "2026-12-12T16:05:00Z",
+                vec![file("deliveries_2025.csv", "data", 22_020_096), file("store_windows.xlsx", "data", 61_440)],
             ),
             task(
-                "task-triage",
-                "Ticket triage",
-                "Route each support ticket to a team.",
+                "task-1a8f", "Daily stock orders",
+                "Order fresh stock for each store every morning: full shelves, less food thrown away.",
+                "2026-12-12T08:40:00Z",
+                vec![
+                    file("sales_2025.csv", "data", 48_234_496),
+                    file("deliveries.xlsx", "data", 1_153_433),
+                    file("ordering_rules.md", "knowledge", 7_168),
+                ],
             ),
         ];
         state.runs = vec![
-            run(
-                "run-1",
-                "task-stock",
-                "Stock orders",
-                "succeeded",
-                100,
-                "Done. On scenarios it never trained on, the model beats the current method.",
-            ),
-            run(
-                "run-2",
-                "task-triage",
-                "Ticket triage",
-                "failed",
-                34,
-                "The data has no column for the team a ticket went to.",
-            ),
-            run(
-                "run-3",
-                "task-dispatch",
-                "Order dispatch",
-                "queued",
+            run("run-52d0", "task-1a8f", "Daily stock orders", "succeeded", "done", 100,
+                "Done. On 64 days it never trained on, it throws away 18% less food than the current order rules, with no more empty shelves.",
+                "2026-12-12T09:14:00Z"),
+            run("run-6e19", "task-3b2e", "Markdown pricing", "failed", "done", 22,
+                "The data has no price before the discount; add it and start again.",
+                "2026-12-12T14:31:00Z"),
+            run("run-7c41", "task-9d70", "Delivery routing", "running", "training", 41,
+                "Training: 25% of the planned practice is done.",
+                "2026-12-13T08:02:00Z"),
+        ];
+        state.models = vec![
+            model(
+                "model-routing-oct",
+                "Delivery routing (October)",
+                "run-3f88",
+                "not_better",
+                2_890.0,
+                "off",
                 0,
-                "Waiting to start.",
+            ),
+            model(
+                "model-stock",
+                "Daily stock orders",
+                "run-52d0",
+                "better",
+                4_312.0,
+                "on",
+                1_284,
             ),
         ];
-        state.models = vec![model("model-1", "Stock orders", "run-1", "serving")];
         state.serving_open = true;
         state.run_steps = [
-            ("planning", 6, "Planning the training."),
-            ("building", 14, "Preparing scenarios from the data."),
-            ("checking", 22, "Validating the scenarios against the data."),
-            (
-                "training",
-                41,
-                "Training: 25% of the planned practice is done.",
-            ),
             (
                 "training",
                 58,
@@ -130,14 +156,26 @@ fn serve_an_example_account() {
                 "Training: 75% of the planned practice is done.",
             ),
             (
+                "training",
+                87,
+                "Training: all of the planned practice is done.",
+            ),
+            (
                 "evaluating",
-                91,
-                "Evaluating on scenarios the model never trained on.",
+                94,
+                "Evaluating on 64 delivery days it never trained on.",
             ),
         ]
         .iter()
         .map(|(stage, progress, message)| (stage.to_string(), *progress, message.to_string()))
         .collect();
+        state.run_ends = (
+            "succeeded".into(),
+            "Done. On days it never trained on, the vans drive 11% fewer kilometres and every store gets its order in its window."
+                .into(),
+            json!({"verdict": "better", "policy_score": -812.0, "baseline_score": -912.0, "difference": 100.0,
+                   "margin": 24.0, "scenarios": 64, "gpu_hours": 1.9}),
+        );
     }
     println!("Serving an example account at {}", server.url);
     server.wait();

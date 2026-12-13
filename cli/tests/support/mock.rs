@@ -79,6 +79,11 @@ pub struct State {
     pub run_steps: Vec<(String, u64, String)>,
     /// (status, message, result) of a run whose steps ran out.
     pub run_ends: (String, String, Value),
+    /// Who the key belongs to, and the balance; the constants unless a demo names others.
+    pub user_email: String,
+    pub org_name: String,
+    pub balance_micros: i64,
+    pub key_name: String,
 }
 
 impl State {
@@ -111,6 +116,10 @@ impl State {
                 json!({"verdict": "better", "policy_score": -4.25, "baseline_score": -6.0,
                        "difference": 1.75, "margin": 0.3, "scenarios": 64, "gpu_hours": 0.2}),
             ),
+            user_email: USER_EMAIL.to_string(),
+            org_name: ORG_NAME.to_string(),
+            balance_micros: 125_500_000,
+            key_name: KEY_NAME.to_string(),
         }
     }
 
@@ -412,11 +421,11 @@ fn route(
     match (method, segments.as_slice()) {
         (Method::Get, ["v1", "auth", "apikey", "me"]) => ok(json!({
             "key_id": KEY_ID,
-            "name": KEY_NAME,
+            "name": state.key_name,
             "note": "Created for the mock server",
             "details": {
-                "org_details": {"id": ORG_ID, "name": ORG_NAME},
-                "user_details": {"id": USER_ID, "email": USER_EMAIL},
+                "org_details": {"id": ORG_ID, "name": state.org_name},
+                "user_details": {"id": USER_ID, "email": state.user_email},
             },
         })),
         (Method::Delete, ["v1", "auth", "apikey", "me"]) => {
@@ -437,15 +446,15 @@ fn route(
             }))
         }
         (Method::Get, ["v1", "auth", "whoami"]) => ok(json!({
-            "email": USER_EMAIL,
+            "email": state.user_email,
             "user_id": USER_ID,
             "org_id": ORG_ID,
-            "org_name": ORG_NAME,
+            "org_name": state.org_name,
         })),
         (Method::Get, ["v1", "billing", "balance"]) => ok(json!({
             "currency": "USD",
-            "balance_micros": 125_500_000,
-            "balance_usd": "125.50",
+            "balance_micros": state.balance_micros,
+            "balance_usd": format!("{}.{:02}", state.balance_micros / 1_000_000, state.balance_micros % 1_000_000 / 10_000),
         })),
         (Method::Get, ["v1", "billing", "prices"]) => ok(json!({
             "prices": [

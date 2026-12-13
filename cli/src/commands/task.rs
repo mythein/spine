@@ -117,7 +117,7 @@ fn origin(value: Option<&Value>) -> &'static str {
     }
 }
 
-fn size_of(value: Option<&Value>) -> String {
+pub(crate) fn size_of(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_u64)
         .map(format_size)

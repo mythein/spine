@@ -25,6 +25,10 @@ pub struct Profile {
     pub balance: Option<String>,
     /// Whether runs may be started; `None` when it could not be asked.
     pub training_open: Option<bool>,
+    /// What the account holds, for the welcome card; each `None` when it could not be read.
+    pub tasks: Option<usize>,
+    pub runs_under_way: Option<usize>,
+    pub models_served: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -96,15 +100,36 @@ pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
             .get_json(&["v1", "billing", "balance"], &[])
             .ok()
             .and_then(|money| balance(&money));
-        let training_open = client
-            .get_json(&["v1", "runs"], &[("limit", "1")])
-            .ok()
-            .and_then(|runs| runs.get("training_open").and_then(Value::as_bool));
+        let count = |path: &[&str], key: &str, keep: &dyn Fn(&Value) -> bool| {
+            client.get_json(path, &[]).ok().map(|json| {
+                let listed = json
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map_or(0, |all| all.iter().filter(|v| keep(v)).count());
+                (json, listed)
+            })
+        };
+        let runs = count(&["v1", "runs"], "runs", &|run| {
+            matches!(
+                run.get("status").and_then(Value::as_str),
+                Some("queued" | "running")
+            )
+        });
+        let training_open = runs
+            .as_ref()
+            .and_then(|(json, _)| json.get("training_open").and_then(Value::as_bool));
+        let tasks = count(&["v1", "tasks"], "tasks", &|_| true).map(|(_, n)| n);
+        let models = count(&["v1", "models"], "models", &|model| {
+            model.pointer("/serving/status").and_then(Value::as_str) == Some("on")
+        });
         let _ = tx.send(Msg::Profile(Ok(Profile {
             email: cell(who.get("email"), ""),
             organization: cell(who.get("org_name"), ""),
             balance,
             training_open,
+            tasks,
+            runs_under_way: runs.map(|(_, n)| n),
+            models_served: models.map(|(_, n)| n),
         })));
     });
 }
