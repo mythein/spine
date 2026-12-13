@@ -11,10 +11,12 @@ mod output;
 mod paths;
 mod prompt;
 mod timeutil;
+mod tui;
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde_json::json;
 
 use crate::cli::{Cli, Command};
@@ -41,7 +43,20 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<()> {
     let settings = Settings::from_env();
     let format = cli.format;
-    match cli.command {
+    let Some(command) = cli.command else {
+        // Bare `spine` at a terminal is the full-screen interface. Piped or scripted, it is
+        // the usage error it always was.
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            return tui::run(settings);
+        }
+        Cli::command().subcommand_required(true).get_matches();
+        return Err(crate::error::CliError {
+            message: String::new(),
+            details: None,
+            exit_code: 2,
+        });
+    };
+    match command {
         Command::Auth(command) => commands::auth::run(command, format, &settings),
         Command::Billing(command) => commands::billing::run(command, format, &settings),
         Command::Checkpoint(command) => commands::checkpoint::run(command, format, &settings),

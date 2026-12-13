@@ -85,7 +85,16 @@ impl TableView {
         }
         let mut table = Table::new();
         table.load_style(UTF8_FULL_CONDENSED);
-        if io::stdout().is_terminal() {
+        // The full-screen interface runs commands with their output piped and says how
+        // wide its transcript is, so tables fit it as they would a terminal.
+        let width = std::env::var("SPINE_TABLE_WIDTH")
+            .ok()
+            .and_then(|w| w.trim().parse::<u16>().ok())
+            .filter(|w| *w >= 20);
+        if let Some(width) = width {
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_width(width);
+        } else if io::stdout().is_terminal() {
             table.set_content_arrangement(ContentArrangement::Dynamic);
         }
         table.set_header(self.columns.clone());

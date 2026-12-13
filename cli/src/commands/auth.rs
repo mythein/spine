@@ -57,7 +57,28 @@ fn login(settings: &Settings) -> Result<()> {
     out(format!("Create an API key: {}", hyperlink(&url)));
     out("");
 
-    let key = prompt::read_api_key()?.trim().to_string();
+    let key = prompt::read_api_key()?;
+    let signed = store_key(settings, &key)?;
+    out(format!(
+        "Logged in as {} ({}). Stored API key '{}' as the default credential.",
+        signed.email, signed.organization, signed.key_name
+    ));
+    Ok(())
+}
+
+/// Who a key that was just stored belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIn {
+    pub email: String,
+    pub organization: String,
+    pub key_name: String,
+}
+
+/// Check a pasted key with the server and store it as the default credential. Nothing is
+/// stored when the server refuses it. The full-screen interface signs in through this too.
+pub fn store_key(settings: &Settings, key: &str) -> Result<SignedIn> {
+    let store = settings.credential_store()?;
+    let key = key.trim().to_string();
     if key.is_empty() {
         return Err(CliError::new("The API key must not be empty"));
     }
@@ -72,21 +93,22 @@ fn login(settings: &Settings) -> Result<()> {
         .map_err(|e| validation_failed(e.summary()))?;
     let api_key: SelfApiKey = decode(&response, "the API key description")?;
 
+    let signed = SignedIn {
+        email: api_key.details.user_details.email.clone(),
+        organization: api_key.details.org_details.name.clone(),
+        key_name: api_key.name.clone(),
+    };
     let record = KeyRecord {
         key_type: KeyType::Manual,
         key,
-        name: api_key.name.clone(),
+        name: api_key.name,
         note: api_key.note,
-        details: Some(api_key.details.clone()),
+        details: Some(api_key.details),
         extra: Default::default(),
     };
     store.add_key(&api_key.key_id, record)?;
     store.set_default(&api_key.key_id)?;
-    out(format!(
-        "Logged in as {} ({}). Stored API key '{}' as the default credential.",
-        api_key.details.user_details.email, api_key.details.org_details.name, api_key.name
-    ));
-    Ok(())
+    Ok(signed)
 }
 
 fn logout(settings: &Settings, revoke: bool) -> Result<()> {
@@ -221,7 +243,7 @@ pub fn api_key_name(hostname: &str) -> String {
     format!("spine-cli-{short}")
 }
 
-fn machine_name() -> String {
+pub fn machine_name() -> String {
     gethostname::gethostname().to_string_lossy().into_owned()
 }
 

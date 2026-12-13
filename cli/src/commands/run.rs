@@ -112,13 +112,13 @@ fn budget(raw: &str) -> Result<String> {
     }
 }
 
-fn stage_label(stage: &str) -> &str {
+pub(crate) fn stage_label(stage: &str) -> &str {
     match stage {
         "queued" => "Queued",
         "preparing" => "Getting ready",
         "planning" => "Planning",
-        "building" => "Building the simulator",
-        "checking" => "Checking the simulator",
+        "building" => "Building",
+        "checking" => "Validating",
         "training" => "Training",
         "evaluating" => "Evaluating",
         "packaging" => "Packaging",
@@ -127,7 +127,7 @@ fn stage_label(stage: &str) -> &str {
     }
 }
 
-fn status_label(status: &str) -> &str {
+pub(crate) fn status_label(status: &str) -> &str {
     match status {
         "queued" => "Queued",
         "running" => "Running",
@@ -146,7 +146,7 @@ fn origin(value: Option<&Value>) -> &'static str {
     }
 }
 
-fn percent(run: &Value) -> u64 {
+pub(crate) fn percent(run: &Value) -> u64 {
     run.get("progress")
         .and_then(Value::as_u64)
         .unwrap_or(0)
@@ -164,7 +164,7 @@ pub fn bar(percent: u64) -> String {
     )
 }
 
-fn finished(run: &Value) -> bool {
+pub(crate) fn finished(run: &Value) -> bool {
     matches!(
         run.get("status").and_then(Value::as_str),
         Some("succeeded" | "failed" | "cancelled")

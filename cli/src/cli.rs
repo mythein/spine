@@ -39,8 +39,9 @@ pub struct Cli {
     )]
     pub format: Format,
 
+    /// Without a command, a terminal opens the full-screen interface.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]

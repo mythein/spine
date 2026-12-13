@@ -2573,3 +2573,12 @@ fn run_commands_need_a_credential() {
         );
     }
 }
+
+#[test]
+fn spine_alone_without_a_terminal_is_a_usage_error() {
+    // At a terminal it opens the full-screen interface; piped, it stays what scripts expect.
+    let sandbox = Sandbox::new();
+    let outcome = sandbox.run(&[]).failure(2);
+    assert!(outcome.stderr.contains("Usage"), "{}", outcome.stderr);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+}

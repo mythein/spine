@@ -85,6 +85,8 @@ pip install ./sdk
 ## Commands
 
 ```
+spine                            The full-screen interface (at a terminal)
+
 spine auth login                 Store an API key on this machine
 spine auth logout [--revoke]     Remove the stored key
 spine auth status                Check that a key is available and accepted
@@ -144,6 +146,30 @@ spine version
 `spine <command> --help` describes each command. A checkpoint `PATH` looks
 like `spine://<run-id>/weights/<name>` or
 `spine://<run-id>/sampler_weights/<name>`.
+
+### The full-screen interface
+
+`spine` with no command, at a terminal, opens a full-screen interface.
+
+- Without a stored key it starts on a sign-in screen. **Sign in with Mythein**
+  opens the console page that creates a key for this machine; **Paste an API
+  key** is for a key you already have. Either way the key is pasted, shown as
+  dots, checked with the server and stored, as `spine auth login` does. Esc
+  goes on signed out.
+- Signed in, it shows the balance and the organization, a welcome card with
+  the main shortcuts, and an input line. Type `/` for the commands: the list
+  narrows as you type, ↑/↓ choose, Tab completes and Enter runs. A line
+  without a slash runs as a `spine` command, such as `task list` or
+  `run info RUN_ID`.
+- `/watch RUN_ID` follows a run with a live progress bar until it ends.
+  Ctrl+C stops following; the run goes on.
+- Commands run with nothing to answer their questions: one that asks before
+  it deletes something stops, so pass `-y` to it.
+
+Keys: Enter runs, Tab completes, ↑/↓ move in the list or through what was
+typed, PgUp/PgDn scroll, Ctrl+L clears, Ctrl+C stops what runs (or quits),
+Ctrl+Q quits. Piped or scripted, `spine` with no command is a usage error,
+as it always was.
 
 ### Logging in
 
