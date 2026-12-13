@@ -289,8 +289,10 @@ impl ApiClient {
             Err(ureq::Error::Status(status, response)) => Err(ApiError::Status {
                 status,
                 detail: read_detail(response).filter(|message| {
-                    !matches!(segments, ["v1", "worlds" | "tasks" | "runs", ..])
-                        || public_text(message)
+                    !matches!(
+                        segments,
+                        ["v1", "worlds" | "tasks" | "runs" | "models" | "chat", ..]
+                    ) || public_text(message)
                 }),
                 method,
                 path,
@@ -388,32 +390,67 @@ fn display_path(segments: &[&str]) -> String {
 
 /// Operator diagnostics never belong in catalog text or training messages.
 pub(crate) fn public_text(text: &str) -> bool {
-    let text = text.to_lowercase();
+    let text = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
     !text.trim().is_empty()
         && !text.contains(['/', '\\'])
         && !text.chars().any(char::is_control)
-        && ![
-            "experience.cpp",
-            "lanes.so",
-            "lane.so",
-            "review.json",
-            "lane_dir",
-            "v-trace",
-            "v_trace",
-            "model_rollouts",
-            "replay_batches",
-            "multi_agent",
-            "world_model",
-            "world_revision",
-            "world_policy",
-            "reviewed_lanes",
-            "source_sha256",
-            "module_sha256",
-            "world_mode",
-            "policy network",
-        ]
-        .iter()
-        .any(|word| text.contains(word))
+        && safe_words(&text)
+}
+
+/// Model prose may include dates, rates and fractions. Keep paths and engine
+/// diagnostics out without suppressing a legitimate "2/3" in a recommendation.
+pub(crate) fn public_content(text: &str) -> bool {
+    let text = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
+    !text.contains('\\')
+        && !text.to_ascii_lowercase().contains("file://")
+        && !text
+            .split(|c: char| c.is_whitespace() || ":='\"(`[{<>,|*“‘".contains(c))
+            .any(|word| {
+                word.starts_with('/')
+                    || word.starts_with("~/")
+                    || word.starts_with("../")
+                    || word.starts_with("./")
+            })
+        && safe_words(&text)
+}
+
+fn safe_words(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let terms = text.replace(['-', ' '], "_");
+    ![
+        "experience.cpp",
+        "lanes.so",
+        "lane.so",
+        "review.json",
+        "lane_dir",
+        "v_trace",
+        "all_reduce",
+        "allreduce",
+        "lane_module",
+        "run.yaml",
+        "experience.so",
+        "spine_engine",
+        "gpu_vectorized",
+        "cpu_vectorized",
+        "max_policy_lag",
+        "snapshot_every",
+        "promote_score",
+        "demote_score",
+        "revisit_every",
+        "model_rollouts",
+        "replay_batches",
+        "multi_agent",
+        "world_model",
+        "world_revision",
+        "world_policy",
+        "reviewed_lanes",
+        "source_sha256",
+        "module_sha256",
+        "world_mode",
+        "policy_network",
+    ]
+    .iter()
+    .any(|word| terms.contains(word))
         && !text
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| {
@@ -507,6 +544,24 @@ fn validation_item(item: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_public_text_hides_policy_metadata() {
+        for value in [
+            "ｄｅｖｉｃｅ",
+            "world-model",
+            "all_reduce",
+            "run.yaml",
+            "reviewed-lanes",
+            "lane_module",
+            "lane dir",
+            "V trace",
+            "rollout_precision",
+        ] {
+            assert!(!public_text(value), "{value}");
+        }
+        assert!(public_text("How many orders?"));
+    }
 
     #[test]
     fn detail_string_is_returned_as_is() {

@@ -85,6 +85,21 @@ pub fn run(command: TaskCommand, format: Format, settings: &Settings) -> Result<
 
 /// The JSON body for the text options that were given.
 fn body_of(fields: &TaskFields) -> Result<Map<String, Value>> {
+    if let Some(prompt) = &fields.prompt {
+        if prompt.trim().is_empty()
+            || prompt.chars().count() > 4000
+            || prompt
+                .replace("\r\n", "\n")
+                .trim()
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(CliError::with_details(
+                "Invalid prompt",
+                "Use 1 to 4000 characters of text.",
+            ));
+        }
+    }
     let mut body = Map::new();
     let instructions = match &fields.instructions_file {
         Some(path) => Some(std::fs::read_to_string(path).map_err(|e| {
@@ -168,6 +183,7 @@ fn public_task(task: &Value) -> Value {
         "id",
         "name",
         "world_id",
+        "prompt",
         "goal",
         "success",
         "current_method",
@@ -671,6 +687,7 @@ fn download(
     let mut document = Map::new();
     for key in [
         "world_id",
+        "prompt",
         "goal",
         "success",
         "current_method",
@@ -680,6 +697,9 @@ fn download(
         if let Some(text) = task.get(key).and_then(Value::as_str) {
             document.insert(key.to_string(), json!(text));
         }
+    }
+    if document.contains_key("prompt") && document.get("prompt") == document.get("goal") {
+        document.remove("goal");
     }
     document.insert("data".into(), json!(listed["data"]));
     document.insert("knowledge".into(), json!(listed["knowledge"]));

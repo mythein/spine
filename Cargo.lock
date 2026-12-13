@@ -1692,6 +1692,7 @@ dependencies = [
  "comfy-table",
  "crossterm",
  "gethostname",
+ "icu_normalizer",
  "percent-encoding",
  "ratatui",
  "serde",

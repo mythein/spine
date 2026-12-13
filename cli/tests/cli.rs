@@ -2606,3 +2606,65 @@ fn catalog_prompt_and_run_override_are_public() {
         ]
     );
 }
+
+#[test]
+fn review_model_list_info_and_mutations_do_not_expose_internals() {
+    let sandbox = Sandbox::logged_in();
+    let mut model = a_model("stock", "better", "off");
+    model["algorithm"] = json!("hidden");
+    model["serving"]["precision"] = json!("hidden");
+    model["training"]["optimizer"] = json!("hidden");
+    model["training"]["steps"] = json!({"device":"hidden"});
+    model["evaluation"]["diagnostic"] = json!("hidden");
+    model["input_schema"]["fields"]["debug"] = json!("/tmp/hidden");
+    sandbox.server.state().models.push(model);
+    sandbox.server.state().serving_open = true;
+    for args in [
+        vec!["list"],
+        vec!["info", "stock"],
+        vec!["rename", "stock", "Orders"],
+        vec!["serve", "stock"],
+        vec!["stop", "stock"],
+    ] {
+        let mut cmd = vec!["-f", "json", "model"];
+        cmd.extend(args);
+        let result = sandbox.run(&cmd).success();
+        assert!(!result.stdout.contains("hidden"));
+        let value = result.json();
+        let m = value.pointer("/models/0").unwrap_or(&value);
+        assert_eq!(m["evaluation"]["verdict"], "better");
+        assert_eq!(m["output_schema"]["fields"]["order_cases"], "integer");
+        assert!(m["input_schema"].is_null());
+    }
+}
+
+#[test]
+fn review_prompt_download_preserves_narrative_and_world() {
+    let sandbox = Sandbox::logged_in();
+    let raw = "Goal: Send orders\nSuccess: Fewer delays";
+    sandbox
+        .run(&["task", "create", "--prompt", raw, "--world", "city"])
+        .success();
+    sandbox.server.state().tasks[0]["prompt"] = json!(raw);
+    let target = sandbox.path("prompt");
+    sandbox
+        .run(&["task", "download", "task-1", "-o", target.to_str().unwrap()])
+        .success();
+    let doc: Value = serde_json::from_str(&read(&target.join("task.json"))).unwrap();
+    assert_eq!(doc["prompt"], raw);
+    assert_eq!(doc["world_id"], "city");
+    assert!(doc.get("goal").is_none());
+}
+
+#[test]
+fn review_bad_prompt_never_sent_to_platform() {
+    let sandbox = Sandbox::logged_in();
+    let too_long = "ü".repeat(4001);
+    sandbox
+        .run(&["task", "create", "--prompt", &too_long])
+        .failure(1);
+    sandbox
+        .run(&["task", "update", "task-1", "--prompt", "  "])
+        .failure(1);
+    assert!(sandbox.server.calls("/v1/tasks").is_empty());
+}

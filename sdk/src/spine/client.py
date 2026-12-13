@@ -161,7 +161,8 @@ class Client:
                     return None
         except urllib.error.HTTPError as error:
             detail = _detail(error.read())
-            if path.startswith(("/v1/worlds", "/v1/tasks", "/v1/runs")) and not _public_text(detail):
+            if path.startswith(("/v1/worlds", "/v1/tasks", "/v1/runs", "/v1/models", "/v1/chat")) \
+                    and not _public_text(detail):
                 detail = None
             if error.code == 401:
                 raise AuthenticationError(
@@ -260,7 +261,7 @@ class Client:
         ``data`` are records to learn from, ``knowledge`` documents that explain
         the work. Every file is checked before anything is created.
         """
-        if (goal is None) == (prompt is None) or not (goal or prompt or "").strip():
+        if (goal is None) == (prompt is None) or not _valid_brief(goal if prompt is None else prompt):
             raise SpineError("Give a prompt or a goal")
         if world_id is not None and not _valid_world(world_id):
             raise SpineError("Choose a listed world")
@@ -283,10 +284,11 @@ class Client:
         if unknown:
             names = ", ".join(sorted(unknown))
             raise SpineError(f"A task has no {names}" if _public_text(names) else "Unknown task field")
-        if "prompt" in fields and ("goal" in fields or not (fields["prompt"] or "").strip()):
+        if "prompt" in fields and ("goal" in fields or not _valid_brief(fields["prompt"])):
             raise SpineError("Give a prompt or a goal")
         if "world_id" in fields:
-            fields["world_id"] = fields["world_id"] or None
+            if fields["world_id"] == "":
+                fields["world_id"] = None
             if fields["world_id"] is not None and not _valid_world(fields["world_id"]):
                 raise SpineError("Choose a listed world")
         return _public_task(self._request("PATCH", f"/v1/tasks/{_segment(task_id)}", body=fields))
@@ -371,6 +373,8 @@ class Client:
                 raise APIError(f"{record['name']} did not arrive whole")
             listed[record["kind"]].append(f"{record['kind']}/{record['name']}")
         described = {k: task[k] for k in _TASK_FIELDS if k != "name" and task.get(k)}
+        if "prompt" in described and described.get("goal") == described["prompt"]:
+            described.pop("goal")
         described.update({k: v for k, v in listed.items() if v})
         described["source"] = {"task_id": task["id"], "name": task["name"], "api": self.base_url}
         with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as out:
@@ -461,7 +465,7 @@ class Client:
 
         With ``served=True``, only those that are served now or are starting or stopping.
         """
-        models = list(self._get("/v1/models").get("models", []))
+        models = [_public_model(row) for row in self._get("/v1/models").get("models", [])]
         if served:
             models = [m for m in models if (m.get("serving") or {}).get("status") in ("on", "starting", "stopping")]
         return models
@@ -478,11 +482,11 @@ class Client:
         never trained on, ``input_schema`` and ``output_schema`` the form of a
         state and of a decision, and ``serving`` whether it answers now.
         """
-        return self._get(f"/v1/models/{_segment(model_id)}")
+        return _public_model(self._get(f"/v1/models/{_segment(model_id)}"))
 
     def rename_model(self, model_id: str, name: str) -> Dict[str, Any]:
         """Give a model another name."""
-        return self._request("PATCH", f"/v1/models/{_segment(model_id)}", body={"name": name})
+        return _public_model(self._request("PATCH", f"/v1/models/{_segment(model_id)}", body={"name": name}))
 
     def delete_model(self, model_id: str) -> None:
         """Delete a model permanently. A model that is served is stopped first."""
@@ -499,11 +503,11 @@ class Client:
         if latency_tier not in (None, "standard", "low-latency"):
             raise SpineError("latency_tier must be standard or low-latency")
         body = {"latency_tier": latency_tier} if latency_tier == "low-latency" else None
-        return self._request("POST", f"/v1/models/{_segment(model_id)}/serve", body=body)
+        return _public_model(self._request("POST", f"/v1/models/{_segment(model_id)}/serve", body=body))
 
     def stop_model(self, model_id: str) -> Dict[str, Any]:
         """Stop serving a model."""
-        return self._request("POST", f"/v1/models/{_segment(model_id)}/stop")
+        return _public_model(self._request("POST", f"/v1/models/{_segment(model_id)}/stop"))
 
     def decide(
         self,
@@ -578,9 +582,7 @@ class Client:
             body={"model": model_id, "messages": messages},
             timeout=max(self.timeout, 180.0),
         )
-        if isinstance(answer, dict) and isinstance(answer.get("decision"), dict):
-            answer["decision"] = _public_decision(answer["decision"])
-        return answer
+        return _public_answer(answer)
 
     @property
     def openai_base_url(self) -> str:
@@ -770,16 +772,32 @@ _RESULT_KEYS = (
 _INTERNAL = re.compile(
     r"(?<![a-z0-9])(?:devices?|algorithms?|optimizers?|optimisers?|(?:rollout[_ -]?)?precision|"
     r"lanes?\.so|experience\.cpp|review\.json|lane[_ -]?dir|cuda|nvcc|nccl|nvfp4|bf16|fp32|fp64|"
-    r"ppo|v[-_ ]?trace|mcts|adamw?|muon|rl_multi_agent|model_rollouts|replay_batches|"
-    r"world_model|world_revision|world_policy|reviewed_lanes|source_sha256|module_sha256|"
-    r"lane_dir|world_mode|multi_agent|policy network|grader|simulator|harness|rollouts?)"
-    r"(?![a-z0-9])|[/\\]", re.I,
+    r"ppo|v[-_ ]?trace|mcts|adamw?|muon|rl_multi_agent|model[-_ ]rollouts|replay[-_ ]batches|"
+    r"world[-_ ]model|world_revision|world_policy|reviewed[-_ ]lanes|source_sha256|module_sha256|"
+    r"all[-_ ]?reduce|lane[-_ ]module|run\.yaml|experience\.so|spine-engine|gpu_vectorized|"
+    r"cpu_vectorized|max_policy_lag|snapshot_every|promote_score|demote_score|revisit_every|"
+    r"world_mode|multi[-_ ]agent|policy network|grader|simulator|harness|rollouts?)"
+    r"(?![a-z0-9])|(?:^|\s)~(?:\s|$)",
+    re.I,
 )
+_LOCAL_PATH = re.compile(r"\\|(?:^|[\s:='\"(\x60\[{<>,|*“‘])(?:~|\.\.?)?/[^\s/]|file://", re.I)
+
+
+def _contains_internal(value: str) -> bool:
+    text = unicodedata.normalize("NFKC", value)
+    return bool(_INTERNAL.search(text) or _LOCAL_PATH.search(text))
 
 
 def _public_text(value: Any) -> bool:
-    return (isinstance(value, str) and bool(value.strip()) and not _INTERNAL.search(unicodedata.normalize("NFKC", value))
+    return (isinstance(value, str) and bool(value.strip()) and not _contains_internal(value)
+            and not any(ch in "/\\" for ch in unicodedata.normalize("NFKC", value))
             and not any(unicodedata.category(ch).startswith("C") for ch in value))
+
+
+def _valid_brief(value: Any) -> bool:
+    return (isinstance(value, str) and 0 < len(value) <= 4000 and bool(value.strip())
+            and all(unicodedata.category(ch) != "Cc" or ch in "\n\t"
+                    for ch in value.replace("\r\n", "\n").strip()))
 
 
 def _valid_world(value: Any) -> bool:
@@ -854,21 +872,75 @@ _PUBLIC_CHECKPOINT_FIELDS = (
 )
 
 
+def _metadata(value: Any, keys: Iterable[str]) -> Dict[str, Any]:
+    return {k: v for k, v in _fields(value, keys).items()
+            if not isinstance(v, str) or _public_text(v)}
+
+
+def _safe_schema(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(not _contains_internal(k) and _safe_schema(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_safe_schema(v) for v in value)
+    return not isinstance(value, str) or not _contains_internal(value)
+
+
+def _public_model(value: Dict[str, Any]) -> Dict[str, Any]:
+    out = _metadata(value, ("id", "run_id", "size_bytes", "created_by", "created_at"))
+    out.update(_fields(value, ("name", "task_name")))
+    for key, allowed in (
+        ("training", ("seconds", "practice_episodes", "steps", "gpu_hours", "cpu_hours")),
+        ("evaluation", ("verdict", "policy_score", "baseline_score", "difference", "margin", "scenarios")),
+        ("serving", ("status", "since", "decisions", "last_decision_at", "chat", "latency_tier")),
+    ):
+        if key in value:
+            out[key] = _metadata(value[key], allowed)
+    for key in ("input_schema", "output_schema"):
+        if key in value:
+            schema = value[key]
+            out[key] = schema if isinstance(schema, dict) and _safe_schema(schema) else None
+    return out
+
+
+def _public_answer(value: Dict[str, Any]) -> Dict[str, Any]:
+    out = _metadata(value, ("id", "object", "created", "model"))
+    if "decision" in value:
+        out["decision"] = _public_decision(value["decision"]) if isinstance(value["decision"], dict) else None
+    out["choices"] = []
+    for row in value.get("choices") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("message"), dict):
+            continue
+        choice = _metadata(row, ("index", "finish_reason"))
+        content = row["message"].get("content")
+        if not isinstance(content, str) or _contains_internal(content):
+            content = "The model gave no answer."
+        choice["message"] = {"role": "assistant", "content": content}
+        out["choices"].append(choice)
+    return out
+
+
 def _public_decision(value: Any) -> Any:
     if not isinstance(value, dict):
-        return value
+        return None
     clean: Dict[str, Any] = {}
     for key in _PUBLIC_DECISION_FIELDS:
         if key not in value:
             continue
         item = value[key]
-        if key in ("alternatives", "policy_top") and isinstance(item, list):
+        # The action follows the caller's schema. All metadata has a known type.
+        if item is None or key == "action":
+            clean[key] = item
+        elif key in ("alternatives", "policy_top"):
             clean[key] = [
-                {k: entry[k] for k in _PUBLIC_CANDIDATE_FIELDS if k in entry}
-                if isinstance(entry, dict) else entry
-                for entry in item
-            ]
-        else:
+                {k: entry[k] for k in _PUBLIC_CANDIDATE_FIELDS if k in entry
+                 and (k == "action" or entry[k] is None or type(entry[k]) in (int, float))}
+                for entry in item if isinstance(entry, dict) and "action" in entry
+            ] if isinstance(item, list) else None
+        elif key in ("decision_id", "model") and _public_text(item):
+            clean[key] = item
+        elif key == "agrees_with_taken" and isinstance(item, bool):
+            clean[key] = item
+        elif key in ("confidence", "value", "latency_ms") and type(item) in (int, float):
             clean[key] = item
     return clean
 

@@ -430,7 +430,7 @@ impl App {
             }
             Msg::Run { job, run } => {
                 if let Some(Item::Follow { run: seen, .. }) = self.follow_item(job) {
-                    *seen = Some(run);
+                    *seen = Some(crate::commands::run::sanitize_run(&run));
                 }
             }
             Msg::Followed { job, error } => {
@@ -1132,6 +1132,34 @@ mod tests {
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
         assert_eq!(app.input.text, "");
+    }
+
+    #[test]
+    fn review_watch_filters_progress_just_like_run_info() {
+        let mut app = signed_out();
+        app.items.push(Item::Follow {
+            job: 5,
+            run_id: "r".into(),
+            run: None,
+            ended: false,
+            error: None,
+        });
+        app.receive(Msg::Run {
+            job: 5,
+            run: serde_json::json!({
+                "message": "Open /tmp/private", "algorithm": "private", "progress": 40,
+                "result": {"questions":["What should improve?", "Which optimizer?"]}
+            }),
+        });
+        let Some(Item::Follow { run: Some(row), .. }) = app.follow_item(5) else {
+            panic!()
+        };
+        assert_eq!(row["progress"], 40);
+        assert_eq!(
+            row["result"]["questions"],
+            serde_json::json!(["What should improve?"])
+        );
+        assert!(!row.to_string().contains("private"));
     }
 
     #[test]

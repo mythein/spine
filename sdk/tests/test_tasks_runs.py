@@ -445,3 +445,75 @@ def test_catalog_prompt_and_run_override_are_public(platform) -> None:
         with pytest.raises(spine.SpineError):
             client.create_task(**args)
     assert len(state.requests) == before
+
+
+def test_review_prompt_download_and_local_input_validation(platform, tmp_path):
+    client, state = platform
+    prompt = "Goal: Route orders\nSuccess: Less delay"
+    task = client.create_task(prompt=prompt, world_id="city", constraints="No overtime")
+    state.tasks[task["id"]]["prompt"] = prompt
+    ws = tmp_path / "copy"
+    client.download_task(task["id"], ws)
+    copy = json.loads((ws / "task.json").read_text())
+    assert copy["world_id"] == "city" and copy["prompt"] == prompt and "goal" not in copy
+    assert copy["constraints"] == "No overtime"
+    before = len(state.requests)
+    for text in ("", " ", "ü" * 4001, "x\0y"):
+        with pytest.raises(spine.SpineError):
+            client.create_task(prompt=text)
+        with pytest.raises(spine.SpineError):
+            client.update_task(task["id"], prompt=text)
+    for world_id in (False, 0, []):
+        with pytest.raises(spine.SpineError):
+            client.update_task(task["id"], world_id=world_id)
+    assert len(state.requests) == before
+
+
+def test_review_model_responses_allow_only_public_fields(platform):
+    client, state = platform
+    state.models["stock"] = {
+        "id": "stock", "name": "Stock", "algorithm": "hidden",
+        "training": {"seconds": 6, "optimizer": "hidden", "steps": {"device": "hidden"}},
+        "evaluation": {"verdict": "better", "precision": "hidden"},
+        "input_schema": {"fields": {"count": "integer"}},
+        "output_schema": {"fields": {"description": "/private/hidden"}},
+        "serving": {"status": "off", "rollout_precision": "hidden", "since": "lanes.so"},
+    }
+    for row in (client.models()[0], client.model("stock"), client.rename_model("stock", "New"),
+                client.serve_model("stock"), client.stop_model("stock")):
+        assert "hidden" not in str(row) and "lanes.so" not in str(row)
+        assert row["input_schema"]["fields"]["count"] == "integer"
+        assert row["output_schema"] is None
+        assert row["training"] == {"seconds": 6}
+        assert row["evaluation"] == {"verdict": "better"}
+
+
+def test_review_model_chat_strips_private_metadata_and_preserves_choices(platform, monkeypatch):
+    client, _ = platform
+    monkeypatch.setattr(client, "_request", lambda *a, **kw: {
+        "model": "stock", "optimizer": "hidden", "decision": {"action": 3, "device": "hidden"},
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "Order 2/3.",
+                                             "debug": "hidden"}},
+                    {"index": 1, "message": {"role": "assistant", "content": "Open /tmp/hidden"}},
+                    {"index": 2, "message": {"content": "See `/private/cache/hidden`"}},
+                    {"index": 3, "message": {"content": "Failed [../session/hidden]"}}],
+    })
+    result = client.ask("stock", "Order?")
+    assert "hidden" not in str(result)
+    assert result["choices"][0]["message"]["content"] == "Order 2/3."
+    assert result["decision"] == {"action": 3}
+
+
+def test_review_malformed_decision_metadata_does_not_expose_diagnostics(platform, monkeypatch):
+    client, _ = platform
+    monkeypatch.setattr(client, "_request", lambda *a, **kw: {
+        "model": "/private/hidden", "action": {"count": 2}, "confidence": {"device": "hidden"},
+        "alternatives": {"device": "hidden"}, "value": -0.4,
+        "policy_top": [{"action": {"count": 3}, "probability": {"optimizer": "hidden"}},
+                       "hidden", {"action": 4, "prob": 0.2}],
+    })
+    result = client.decide("stock", {"count": 3})
+    assert result["action"] == {"count": 2}
+    assert result["value"] == -0.4
+    assert result["policy_top"] == [{"action": {"count": 3}}, {"action": 4, "prob": 0.2}]
+    assert "hidden" not in str(result)

@@ -282,7 +282,7 @@ const PUBLIC_RUN_RESULT_FIELDS: &[&str] = &[
     "questions",
 ];
 
-fn sanitize_run(run: &Value) -> Value {
+pub(crate) fn sanitize_run(run: &Value) -> Value {
     let Some(map) = run.as_object() else {
         return json!({});
     };

@@ -13,7 +13,7 @@ use crate::cli::ModelCommand;
 use crate::commands::api_client;
 use crate::config::Settings;
 use crate::error::{CliError, Result};
-use crate::http::ApiClient;
+use crate::http::{public_content, public_text, ApiClient};
 use crate::output::{
     cell, format_size, format_time, note, object_rows, out, print_json, Format, TableView,
 };
@@ -32,7 +32,7 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
             let body = json!({"name": name});
             let model = client.send_json("PATCH", &["v1", "models", &model_id], Some(&body))?;
             match format {
-                Format::Json => print_json(&model),
+                Format::Json => print_json(&sanitize_model(&model)),
                 Format::Table => out(format!(
                     "Model {model_id} is now named '{}'.",
                     cell(model.get("name"), "")
@@ -52,7 +52,7 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
             let model =
                 client.send_json("POST", &["v1", "models", &model_id, "serve"], body.as_ref())?;
             match format {
-                Format::Json => print_json(&model),
+                Format::Json => print_json(&sanitize_model(&model)),
                 Format::Table => out(match serving(&model).as_str() {
                     "on" => format!("Model {model_id} is being served."),
                     _ => {
@@ -65,7 +65,7 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
         ModelCommand::Stop { model_id } => {
             let model = client.send_json("POST", &["v1", "models", &model_id, "stop"], None)?;
             match format {
-                Format::Json => print_json(&model),
+                Format::Json => print_json(&sanitize_model(&model)),
                 Format::Table => out(match serving(&model).as_str() {
                     "off" => format!("Model {model_id} is no longer served."),
                     _ => format!("Model {model_id} was asked to stop. It stops soon."),
@@ -75,7 +75,7 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
         }
         ModelCommand::Use { model_id } => {
             let model = client.get_json(&["v1", "models", &model_id], &[])?;
-            how_to(&model, &settings.base_url, format);
+            how_to(&sanitize_model(&model), &settings.base_url, format);
             Ok(())
         }
         ModelCommand::Ask { model_id, question } => {
@@ -88,11 +88,11 @@ pub fn run(command: ModelCommand, format: Format, settings: &Settings) -> Result
                     "Asking the model. An answer in words can take a minute or two.",
                 );
             }
-            let mut answer =
-                client.send_json_slow("POST", &["v1", "chat", "completions"], Some(&body))?;
-            if let Some(decision) = answer.get("decision").filter(|d| d.is_object()).cloned() {
-                answer["decision"] = sanitize_decision(&decision);
-            }
+            let answer = sanitize_answer(&client.send_json_slow(
+                "POST",
+                &["v1", "chat", "completions"],
+                Some(&body),
+            )?);
             match format {
                 Format::Json => print_json(&answer),
                 Format::Table => {
@@ -288,7 +288,22 @@ fn how_to(model: &Value, base_url: &str, format: Format) {
 }
 
 fn list(client: &ApiClient, only_served: bool, format: Format) -> Result<()> {
-    let mut response = client.get_json(&["v1", "models"], &[])?;
+    let raw = client.get_json(&["v1", "models"], &[])?;
+    let mut response = metadata(&raw, &["object", "serving_open"]);
+    let models = object_rows(raw.get("models"), "the model list")?;
+    response["models"] = Value::Array(
+        models
+            .into_iter()
+            .map(|m| sanitize_model(&Value::Object(m)))
+            .collect(),
+    );
+    if let Some(data) = raw.get("data").and_then(Value::as_array) {
+        response["data"] = Value::Array(
+            data.iter()
+                .map(|m| metadata(m, &["id", "object", "created", "owned_by"]))
+                .collect(),
+        );
+    }
     if only_served {
         if let Some(models) = response.get_mut("models").and_then(Value::as_array_mut) {
             models.retain(|m| {
@@ -355,21 +370,106 @@ const PUBLIC_SERVING_FIELDS: &[&str] = &[
     "latency_tier",
 ];
 
-fn sanitize_model(model: &Value) -> Value {
-    let Some(map) = model.as_object() else {
-        return model.clone();
-    };
-    let mut clean = map.clone();
-    if let Some(serving) = clean.get("serving").and_then(Value::as_object) {
-        let mut safe_serving = serde_json::Map::new();
-        for key in PUBLIC_SERVING_FIELDS {
-            if let Some(v) = serving.get(*key) {
-                safe_serving.insert((*key).to_string(), v.clone());
+fn metadata(raw: &Value, keys: &[&str]) -> Value {
+    let mut clean = json!({});
+    for &key in keys {
+        if let Some(v) = raw.get(key) {
+            if !v.is_array() && !v.is_object() && v.as_str().is_none_or(public_text) {
+                clean[key] = v.clone();
             }
         }
-        clean.insert("serving".to_string(), Value::Object(safe_serving));
     }
-    Value::Object(clean)
+    clean
+}
+
+fn safe_schema(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(k, v)| public_content(k) && safe_schema(v)),
+        Value::Array(items) => items.iter().all(safe_schema),
+        Value::String(text) => public_content(text),
+        _ => true,
+    }
+}
+
+fn sanitize_model(model: &Value) -> Value {
+    let mut clean = metadata(
+        model,
+        &["id", "run_id", "size_bytes", "created_by", "created_at"],
+    );
+    for key in ["name", "task_name"] {
+        if let Some(name) = model.get(key).and_then(Value::as_str) {
+            clean[key] = json!(name);
+        }
+    }
+    for (key, fields) in [
+        ("serving", PUBLIC_SERVING_FIELDS),
+        (
+            "training",
+            &[
+                "seconds",
+                "practice_episodes",
+                "steps",
+                "gpu_hours",
+                "cpu_hours",
+            ],
+        ),
+        (
+            "evaluation",
+            &[
+                "verdict",
+                "policy_score",
+                "baseline_score",
+                "difference",
+                "margin",
+                "scenarios",
+            ],
+        ),
+    ] {
+        if let Some(v) = model.get(key) {
+            clean[key] = metadata(v, fields);
+        }
+    }
+    for key in ["input_schema", "output_schema"] {
+        if let Some(v) = model.get(key) {
+            clean[key] = if v.is_object() && safe_schema(v) {
+                v.clone()
+            } else {
+                Value::Null
+            };
+        }
+    }
+    clean
+}
+
+fn sanitize_answer(raw: &Value) -> Value {
+    let mut answer = metadata(raw, &["id", "object", "created", "model"]);
+    if let Some(d) = raw.get("decision") {
+        answer["decision"] = if d.is_object() {
+            sanitize_decision(d)
+        } else {
+            Value::Null
+        };
+    }
+    let mut choices = Vec::new();
+    for row in raw
+        .get("choices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let mut choice = metadata(row, &["index", "finish_reason"]);
+        let content = row
+            .pointer("/message/content")
+            .and_then(Value::as_str)
+            .filter(|s| public_content(s))
+            .unwrap_or("The model gave no answer.");
+        choice["message"] = json!({"role": "assistant", "content":content});
+        choices.push(choice);
+    }
+    answer["choices"] = Value::Array(choices);
+    answer
 }
 
 fn show(model: &Value, format: Format) {
@@ -492,37 +592,47 @@ const PUBLIC_DECISION_FIELDS: &[&str] = &[
 
 fn sanitize_candidates(items: &Value) -> Value {
     let Some(list) = items.as_array() else {
-        return items.clone();
+        return Value::Null;
     };
     let mut out = Vec::with_capacity(list.len());
     for entry in list {
-        if let Some(obj) = entry.as_object() {
-            let mut clean = serde_json::Map::new();
-            for key in ["action", "probability", "prob"] {
-                if let Some(v) = obj.get(key) {
-                    clean.insert(key.to_string(), v.clone());
-                }
+        let Some(action) = entry.get("action") else {
+            continue;
+        };
+        let mut clean = json!({"action": action});
+        for key in ["probability", "prob"] {
+            if let Some(v) = entry.get(key).filter(|v| v.is_number() || v.is_null()) {
+                clean[key] = v.clone();
             }
-            out.push(Value::Object(clean));
-        } else {
-            out.push(entry.clone());
         }
+        out.push(clean);
     }
     Value::Array(out)
 }
 
 fn sanitize_decision(decision: &Value) -> Value {
     let Some(map) = decision.as_object() else {
-        return decision.clone();
+        return Value::Null;
     };
     let mut clean = serde_json::Map::new();
-    for key in PUBLIC_DECISION_FIELDS {
-        if let Some(val) = map.get(*key) {
-            if *key == "alternatives" || *key == "policy_top" {
-                clean.insert((*key).to_string(), sanitize_candidates(val));
-            } else {
-                clean.insert((*key).to_string(), val.clone());
-            }
+    for &key in PUBLIC_DECISION_FIELDS {
+        if let Some(val) = map.get(key) {
+            // Action values belong to the caller's schema. Metadata is typed.
+            let value = match key {
+                "alternatives" | "policy_top" => sanitize_candidates(val),
+                "action" => val.clone(),
+                _ if val.is_null() => Value::Null,
+                "decision_id" | "model" => {
+                    if !val.as_str().is_some_and(public_text) {
+                        continue;
+                    }
+                    val.clone()
+                }
+                "agrees_with_taken" if val.is_boolean() => val.clone(),
+                "confidence" | "value" | "latency_ms" if val.is_number() => val.clone(),
+                _ => continue,
+            };
+            clean.insert(key.to_string(), value);
         }
     }
     Value::Object(clean)
@@ -576,6 +686,38 @@ fn decided(decision: &Value, format: Format) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_answer_keeps_the_decision_and_fraction_but_skips_private_fields() {
+        let answer = sanitize_answer(&json!({
+            "optimizer": "hidden", "decision": {"action": 3, "device": "hidden"},
+            "choices": [
+                {"message": {"content":"Order 2/3.", "debug":"hidden"}},
+                {"message": {"content":"Open /tmp/hidden"}},
+                {"message": {"content":"See `/private/cache/hidden`"}},
+                {"message": {"content":"Failed [../session/hidden]"}}
+            ]
+        }));
+        assert_eq!(answer["decision"]["action"], 3);
+        assert_eq!(answer["choices"][0]["message"]["content"], "Order 2/3.");
+        assert!(!answer.to_string().contains("hidden"));
+    }
+
+    #[test]
+    fn review_malformed_decision_metadata_cannot_carry_diagnostics() {
+        let clean = sanitize_decision(&json!({
+            "model": "/private/hidden", "action": {"count": 2}, "confidence": {"device": "hidden"},
+            "alternatives": {"device":"hidden"}, "value": -0.4, "policy_top": [
+                {"action": {"count": 3}, "probability": {"optimizer":"hidden"}},
+                "hidden", {"action":4, "prob":0.2}
+            ]
+        }));
+        assert_eq!(clean["action"]["count"], 2);
+        assert_eq!(clean["value"], -0.4);
+        assert_eq!(clean["policy_top"][0]["action"]["count"], 3);
+        assert_eq!(clean["policy_top"][1]["prob"], 0.2);
+        assert!(!clean.to_string().contains("hidden"));
+    }
 
     #[test]
     fn durations_read_as_a_person_would_say_them() {
