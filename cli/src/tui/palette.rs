@@ -66,6 +66,13 @@ pub const COMMANDS: &[Command] = &[
         true,
     ),
     command(
+        "worlds",
+        "",
+        "List available catalog worlds",
+        Action::Spine(&["task", "worlds"]),
+        true,
+    ),
+    command(
         "runs",
         "",
         "List training runs and how far each is",

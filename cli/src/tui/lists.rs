@@ -14,6 +14,7 @@ use crate::output::cell;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Tasks,
+    Worlds,
     Runs,
     Models,
 }
@@ -63,6 +64,7 @@ pub fn kind_of(words: &[String]) -> Option<Kind> {
         .as_slice()
     {
         ["task", "list"] => Some(Kind::Tasks),
+        ["task", "worlds"] => Some(Kind::Worlds),
         ["run", "list"] | ["run", "list", "--task", _] => Some(Kind::Runs),
         ["model", "list"] | ["model", "list", "--served"] => Some(Kind::Models),
         _ => None,
@@ -101,7 +103,7 @@ pub fn table(kind: Kind, json: &Value) -> Option<Table> {
             let tasks = rows(json, "tasks")?;
             Some(Table {
                 title: match tasks.len() {
-                    0 => "No tasks yet. Create one in the console, or with spine task create --goal …".into(),
+                    0 => "No tasks yet. Create one in the console, or with spine task create --prompt \"...\"".into(),
                     n => plural(n, "task", "tasks"),
                 },
                 columns: vec!["Task", "Name", "Files", "Updated"],
@@ -119,6 +121,26 @@ pub fn table(kind: Kind, json: &Value) -> Option<Table> {
                             Cell::Text(cell(task.get("name"), ""), Tone::Plain),
                             Cell::Text(files, if count == 0 { Tone::Quiet } else { Tone::Plain }),
                             Cell::Text(short_time(&updated), Tone::Quiet),
+                        ]
+                    })
+                    .collect(),
+            })
+        }
+        Kind::Worlds => {
+            let worlds = rows(json, "worlds")?;
+            Some(Table {
+                title: match worlds.len() {
+                    0 => "No catalog worlds listed for this account.".into(),
+                    n => plural(n, "world", "worlds"),
+                },
+                columns: vec!["World", "Name", "Description"],
+                rows: worlds
+                    .iter()
+                    .map(|world| {
+                        vec![
+                            Cell::Text(cell(world.get("id"), ""), Tone::Quiet),
+                            Cell::Text(cell(world.get("name"), ""), Tone::Plain),
+                            Cell::Text(cell(world.get("description"), ""), Tone::Plain),
                         ]
                     })
                     .collect(),
@@ -220,6 +242,7 @@ mod tests {
     #[test]
     fn only_plain_list_commands_are_drawn_natively() {
         assert_eq!(kind_of(&words("task list")), Some(Kind::Tasks));
+        assert_eq!(kind_of(&words("task worlds")), Some(Kind::Worlds));
         assert_eq!(kind_of(&words("run list --task t-1")), Some(Kind::Runs));
         assert_eq!(kind_of(&words("model list --served")), Some(Kind::Models));
         assert_eq!(kind_of(&words("task list -f json")), None);
@@ -273,5 +296,17 @@ mod tests {
             Cell::Status("Serving".into(), Tone::Good)
         );
         assert!(table(Kind::Models, &json!({"nothing": 1})).is_none());
+        let worlds = table(
+            Kind::Worlds,
+            &json!({"worlds": [{"id": "peak-store-r1", "name": "Peak Store", "description": "Dispatch grid storage."}]}),
+        )
+        .unwrap();
+        assert_eq!(worlds.title, "1 world");
+        assert_eq!(
+            worlds.rows[0][0],
+            Cell::Text("peak-store-r1".into(), Tone::Quiet)
+        );
+        let no_worlds = table(Kind::Worlds, &json!({"worlds": []})).unwrap();
+        assert_eq!(no_worlds.title, "No catalog worlds listed for this account.");
     }
 }
