@@ -14,10 +14,6 @@ Guides and examples live in the
 
 <img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, listing a grocery chain's tasks and training runs, following a delivery-routing run from 41% to finished, and listing the trained models with the one that is served.">
 
-<sub>`spine` at a terminal. The account, Valecrest Foods, is made up: it is the
-example the test server in [`cli/tests/screens.rs`](cli/tests/screens.rs)
-serves, so you can open the same screens yourself.</sub>
-
 ## Status
 
 This is an early version. Read this before relying on anything here.
