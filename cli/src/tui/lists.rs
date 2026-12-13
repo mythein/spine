@@ -307,6 +307,9 @@ mod tests {
             Cell::Text("peak-store-r1".into(), Tone::Quiet)
         );
         let no_worlds = table(Kind::Worlds, &json!({"worlds": []})).unwrap();
-        assert_eq!(no_worlds.title, "No catalog worlds listed for this account.");
+        assert_eq!(
+            no_worlds.title,
+            "No catalog worlds listed for this account."
+        );
     }
 }
