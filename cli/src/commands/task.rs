@@ -17,7 +17,7 @@ use crate::commands::api_client;
 use crate::config::Settings;
 use crate::download::fetch_to_file;
 use crate::error::{CliError, Result};
-use crate::http::{decode, download_agent, parse_upload_url, ApiClient};
+use crate::http::{decode, download_agent, parse_upload_url, public_text, ApiClient};
 use crate::output::{
     cell, format_size, format_time, note, object_rows, out, print_json, Format, TableView,
 };
@@ -27,6 +27,7 @@ pub fn run(command: TaskCommand, format: Format, settings: &Settings) -> Result<
     let client = api_client(settings)?;
     match command {
         TaskCommand::List => list(&client, format),
+        TaskCommand::Worlds => worlds(&client, format),
         TaskCommand::Create {
             fields,
             data,
@@ -41,7 +42,7 @@ pub fn run(command: TaskCommand, format: Format, settings: &Settings) -> Result<
             if body.is_empty() {
                 return Err(CliError::with_details(
                     "Nothing to change",
-                    "Give at least one of --name, --goal, --success, --current-method, \
+                    "Give at least one of --name, --prompt, --world-id, --goal, --success, --current-method, \
                      --constraints, --instructions or --instructions-file.",
                 ));
             }
@@ -97,6 +98,7 @@ fn body_of(fields: &TaskFields) -> Result<Map<String, Value>> {
     for (key, value) in [
         ("name", &fields.name),
         ("goal", &fields.goal),
+        ("prompt", &fields.prompt),
         ("success", &fields.success),
         ("current_method", &fields.current_method),
         ("constraints", &fields.constraints),
@@ -106,7 +108,114 @@ fn body_of(fields: &TaskFields) -> Result<Map<String, Value>> {
             body.insert(key.to_string(), json!(value));
         }
     }
+    if let Some(id) = &fields.world_id {
+        body.insert(
+            "world_id".into(),
+            if id.is_empty() {
+                Value::Null
+            } else {
+                world_id(id)?
+            },
+        );
+    }
     Ok(body)
+}
+
+pub(super) fn world_id(id: &str) -> Result<Value> {
+    if id.len() <= 63
+        && public_text(id)
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    {
+        return Ok(json!(id));
+    }
+    Err(CliError::with_details(
+        "Invalid world ID",
+        "Choose a world from 'spine task worlds'.",
+    ))
+}
+
+fn worlds(client: &ApiClient, format: Format) -> Result<()> {
+    let response = client.get_json(&["v1", "worlds"], &[])?;
+    let mut rows = Vec::new();
+    let mut table = TableView::new(&["World ID", "Name", "Description"]).titled("Available worlds");
+    for row in object_rows(response.get("worlds"), "the world list")? {
+        let (Some(id), Some(name), Some(description)) = (
+            row.get("id").and_then(Value::as_str),
+            row.get("name").and_then(Value::as_str),
+            row.get("description").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if world_id(id).is_ok() && public_text(name) && public_text(description) {
+            rows.push(json!({"id":id,"name":name,"description":description}));
+            table.row([id, name, description]);
+        }
+    }
+    match format {
+        Format::Json => print_json(&json!({"worlds":rows})),
+        Format::Table => table.print(),
+    }
+    Ok(())
+}
+
+fn public_task(task: &Value) -> Value {
+    let mut safe = json!({});
+    for key in [
+        "id",
+        "name",
+        "world_id",
+        "goal",
+        "success",
+        "current_method",
+        "constraints",
+        "instructions",
+        "created_via",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "file_count",
+        "total_bytes",
+    ] {
+        if let Some(v) = task.get(key) {
+            if !v.is_object()
+                && !v.is_array()
+                && (key != "world_id" || v.as_str().is_some_and(|s| world_id(s).is_ok()))
+            {
+                safe[key] = v.clone();
+            }
+        }
+    }
+    if let Some(files) = task.get("files").and_then(Value::as_array) {
+        safe["files"] = Value::Array(
+            files
+                .iter()
+                .map(|file| {
+                    let mut row = json!({});
+                    for key in [
+                        "id",
+                        "kind",
+                        "name",
+                        "size_bytes",
+                        "content_type",
+                        "status",
+                        "created_via",
+                        "created_at",
+                        "uploaded_at",
+                    ] {
+                        if let Some(v) = file.get(key).filter(|v| !v.is_object() && !v.is_array()) {
+                            row[key] = v.clone();
+                        }
+                    }
+                    row
+                })
+                .collect(),
+        );
+    }
+    safe
 }
 
 fn origin(value: Option<&Value>) -> &'static str {
@@ -128,7 +237,11 @@ fn list(client: &ApiClient, format: Format) -> Result<()> {
     let response = client.get_json(&["v1", "tasks"], &[])?;
     let rows = object_rows(response.get("tasks"), "the task list")?;
     if format == Format::Json {
-        print_json(&response);
+        let tasks: Vec<_> = rows
+            .into_iter()
+            .map(|row| public_task(&Value::Object(row)))
+            .collect();
+        print_json(&json!({"tasks":tasks}));
         return Ok(());
     }
     let mut view = TableView::new(&[
@@ -158,13 +271,15 @@ fn list(client: &ApiClient, format: Format) -> Result<()> {
 }
 
 fn show(task: &Value, format: Format) -> Result<()> {
+    let task = public_task(task);
     if format == Format::Json {
-        print_json(task);
+        print_json(&task);
         return Ok(());
     }
     let mut view = TableView::properties(format!("Task {}", cell(task.get("id"), "")));
     view.property("Name", cell(task.get("name"), ""));
     for (label, key) in [
+        ("World", "world_id"),
         ("Goal", "goal"),
         ("Success", "success"),
         ("Current method", "current_method"),
@@ -218,14 +333,21 @@ fn create(
     format: Format,
 ) -> Result<()> {
     let body = body_of(fields)?;
+    if fields.world_id.as_deref() == Some("") {
+        return Err(CliError::with_details(
+            "Invalid world ID",
+            "Choose a world from 'spine task worlds'.",
+        ));
+    }
     if !body
         .get("goal")
+        .or_else(|| body.get("prompt"))
         .and_then(Value::as_str)
         .is_some_and(|goal| !goal.trim().is_empty())
     {
         return Err(CliError::with_details(
             "A task needs a goal",
-            "Say what the model should learn to decide with --goal \"...\".",
+            "Describe the task with --prompt or give --goal \"...\".",
         ));
     }
     // Every file is checked before anything is created.
@@ -255,7 +377,7 @@ fn create(
     }
     let task = client.get_json(&["v1", "tasks", &task_id], &[])?;
     match format {
-        Format::Json => print_json(&task),
+        Format::Json => print_json(&public_task(&task)),
         Format::Table => out(format!(
             "The task has {} file(s). It is in the web console too.",
             cell(task.get("file_count"), "0")
@@ -475,7 +597,7 @@ fn download(
     force: bool,
     format: Format,
 ) -> Result<()> {
-    let task = client.get_json(&["v1", "tasks", task_id], &[])?;
+    let task = public_task(&client.get_json(&["v1", "tasks", task_id], &[])?);
     let files = object_rows(task.get("files"), "the task's files")?;
     let directory = output.unwrap_or_else(|| PathBuf::from(folder_name(&task)));
     let io_error = |path: &Path, e: std::io::Error| {
@@ -548,6 +670,7 @@ fn download(
     std::fs::create_dir_all(&directory).map_err(|e| io_error(&directory, e))?;
     let mut document = Map::new();
     for key in [
+        "world_id",
         "goal",
         "success",
         "current_method",

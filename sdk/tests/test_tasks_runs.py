@@ -67,6 +67,11 @@ def platform() -> Iterator[tuple]:
                 return self.send(401, {"detail": "Sign in to Mythein or present a valid API key."})
             body = json.loads(raw) if raw else None
             state.requests.append((method, url.path, body))
+            if parts == ["v1", "worlds"]:
+                return self.send(200, {"worlds": [
+                    {"id": "city", "name": "City", "description": "Deliver parcels.", "device": "hidden"},
+                    {"id": "bad", "name": "Skip", "description": "/tmp/experience.cpp"},
+                ], "algorithm": "hidden"})
             if parts[:2] == ["v1", "tasks"]:
                 return self.tasks(method, parts[2:], body, base)
             if parts[:3] == ["v1", "chat", "completions"]:
@@ -93,9 +98,12 @@ def platform() -> Iterator[tuple]:
             if not rest:
                 if method == "GET":
                     return self.send(200, {"tasks": list(state.tasks.values())})
-                task = {"id": f"task-{len(state.tasks) + 1}", "name": body.get("name") or body["goal"],
+                task = {"id": f"task-{len(state.tasks) + 1}", "name": body.get("name") or body.get("goal") or body["prompt"],
                         "success": None, "current_method": None, "constraints": None,
                         "instructions": None, "created_via": "api_key", "files": [], **body}
+                if "prompt" in task:
+                    task["goal"] = task.pop("prompt")
+                    task["precision"] = "hidden"
                 state.tasks[task["id"]] = task
                 return self.send(201, task)
             task = state.tasks.get(rest[0])
@@ -170,6 +178,8 @@ def platform() -> Iterator[tuple]:
                 run = {"id": f"run-{len(state.runs) + 1}", "task_id": body["task_id"], "status": "queued",
                        "stage": "queued", "progress": 0, "message": "Waiting to start.", "result": None,
                        "max_gpu_hours": float(body["max_gpu_hours"]), "reads": 0}
+                if "world_id" in body:
+                    run.update(world_id=body["world_id"], optimizer="hidden", message="Loading lanes.so")
                 state.runs[run["id"]] = run
                 return self.send(201, run)
             run = state.runs.get(rest[0])
@@ -417,3 +427,21 @@ def test_a_model_is_seen_served_asked_and_deleted(platform) -> None:
         client.model("model-of-another-organization")
     client.delete_model("model-1")
     assert client.models() == []
+
+
+def test_catalog_prompt_and_run_override_are_public(platform) -> None:
+    client, state = platform
+    assert client.worlds() == [{"id": "city", "name": "City", "description": "Deliver parcels."}]
+    task = client.create_task(prompt="Deliver quickly", world_id="city")
+    assert state.requests[-1][2] == {"prompt": "Deliver quickly", "world_id": "city"}
+    assert task["world_id"] == "city" and "precision" not in task
+    assert client.task(task["id"]) == client.tasks()[0] == task
+    run = client.start_run(task["id"], 0.1, world_id="town")
+    assert run["world_id"] == "town" and state.requests[-1][2]["world_id"] == "town"
+    assert "hidden" not in str(run) and "lanes.so" not in str(client.runs())
+    assert client.update_task(task["id"], world_id=None)["world_id"] is None
+    before = len(state.requests)
+    for args in (dict(prompt="text", goal="goal"), dict(prompt=" "), dict(prompt="ok", world_id="../bad")):
+        with pytest.raises(spine.SpineError):
+            client.create_task(**args)
+    assert len(state.requests) == before

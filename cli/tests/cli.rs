@@ -2541,3 +2541,68 @@ fn spine_alone_without_a_terminal_is_a_usage_error() {
     assert!(outcome.stderr.contains("Usage"), "{}", outcome.stderr);
     assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
 }
+
+#[test]
+fn catalog_prompt_and_run_override_are_public() {
+    let sandbox = Sandbox::logged_in();
+    let worlds = sandbox
+        .run(&["-f", "json", "task", "worlds"])
+        .success()
+        .json();
+    assert_eq!(
+        worlds,
+        json!({"worlds":[{"id":"city","name":"City","description":"Deliver parcels."}]})
+    );
+    let task = sandbox
+        .run(&[
+            "-f",
+            "json",
+            "task",
+            "create",
+            "--prompt",
+            "Deliver quickly",
+            "--world",
+            "city",
+        ])
+        .success()
+        .json();
+    assert_eq!(task["goal"], "Deliver quickly");
+    assert_eq!(task["world_id"], "city");
+    assert!(task.get("precision").is_none());
+    let run = sandbox
+        .run(&[
+            "-f",
+            "json",
+            "run",
+            "start",
+            task["id"].as_str().unwrap(),
+            "--max-gpu-hours",
+            "0.1",
+            "--world",
+            "town",
+        ])
+        .success()
+        .json();
+    assert_eq!(run["world_id"], "town");
+    assert!(!run.to_string().contains("hidden"));
+    assert!(!run.to_string().contains("lanes.so"));
+    sandbox
+        .run(&["task", "create", "--prompt", "one", "--goal", "two"])
+        .failure(2);
+    sandbox
+        .run(&["task", "create", "--prompt", "one", "--world-id", "../bad"])
+        .failure(1);
+    let sent = sandbox.server.requests();
+    let posts: Vec<Value> = sent
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| serde_json::from_str(&r.body).unwrap())
+        .collect();
+    assert_eq!(
+        posts,
+        vec![
+            json!({"prompt":"Deliver quickly","world_id":"city"}),
+            json!({"task_id":task["id"],"max_gpu_hours":"0.1","world_id":"town"})
+        ]
+    );
+}

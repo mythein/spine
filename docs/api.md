@@ -51,6 +51,7 @@ The tool does not call `GET /v1/billing/ledger` or
 
 | Request | Used by | Fields the tool reads |
 | --- | --- | --- |
+| `GET /v1/worlds` | `task worlds` | `worlds[].{id, name, description}` |
 | `GET /v1/tasks` | `task list` | `tasks[].{id, name, file_count, total_bytes, created_via, updated_at}` |
 | `POST /v1/tasks` → `201` | `task create` | `id`, `name` |
 | `GET /v1/tasks/{id}` | `task info`, `download`, `remove-file`, `delete`, and `create` at its end | the text fields, `created_via`, `created_by`, `created_at`, `updated_at`, `file_count`, `files[].{id, kind, name, size_bytes, status, created_via}` |
@@ -60,6 +61,13 @@ The tool does not call `GET /v1/billing/ledger` or
 | `POST /v1/tasks/{id}/files/{file}/complete` | after each upload | the file |
 | `GET /v1/tasks/{id}/files/{file}/download` | `task download` | `url` |
 | `DELETE /v1/tasks/{id}/files/{file}` → `204` | `task remove-file`, and after a failed upload | none |
+
+Give either `--prompt` or `--goal` when creating a task. The API keeps the
+original prompt in `goal`. Use `--world-id` (also `--world`) to select a listed world for a task,
+or pass it to `run start` for one run. Selection may be required by the service.
+Without a selected world, custom tasks are available only when the service
+allows them. The SDK exposes `Client.worlds()`, `create_task(prompt=..., world_id=...)`,
+`update_task(..., world_id=...)` and `start_run(..., world_id=...)`.
 
 An upload is three steps: reserve the file (`name`, `kind`, `size_bytes`,
 `content_type`), `PUT` its bytes to `upload.url` with exactly `upload.headers`,

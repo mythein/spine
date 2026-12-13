@@ -497,6 +497,10 @@ fn route(
                 }
             }
         },
+        (Method::Get, ["v1", "worlds"]) => ok(json!({"worlds": [
+            {"id":"city","name":"City","description":"Deliver parcels.","device":"hidden"},
+            {"id":"bad","name":"Skip","description":"Use /tmp/experience.cpp"},
+        ], "algorithm": "hidden"})),
         (_, ["v1", "tasks", rest @ ..]) => tasks(state, method, rest, body, base_url),
         (_, ["v1", "runs", rest @ ..]) => runs(state, method, rest, body, &query),
         (_, ["v1", "models", rest @ ..]) => models(state, method, rest, body),
@@ -684,6 +688,12 @@ fn runs(
                 "created_by": USER_EMAIL, "created_at": "2026-12-11T10:00:00Z", "started_at": null,
                 "finished_at": null, "updated_at": "2026-12-11T10:00:00Z",
             });
+            let mut run = run;
+            if let Some(world) = parsed.get("world_id") {
+                run["world_id"] = world.clone();
+                run["optimizer"] = json!("hidden");
+                run["message"] = json!("Loading lanes.so");
+            }
             state.runs.push(run.clone());
             created(run)
         }
@@ -751,7 +761,11 @@ fn tasks(state: &mut State, method: &Method, rest: &[&str], body: &str, base_url
                 json!({"tasks": state.tasks.iter().rev().map(|t| summary(t, false)).collect::<Vec<_>>()}),
             ),
             Method::Post => {
-                let Some(goal) = parsed["goal"].as_str().filter(|g| !g.trim().is_empty()) else {
+                let Some(goal) = parsed["goal"]
+                    .as_str()
+                    .or_else(|| parsed["prompt"].as_str())
+                    .filter(|g| !g.trim().is_empty())
+                else {
                     return error(422, "goal: Field required");
                 };
                 state.next_task += 1;
@@ -767,6 +781,10 @@ fn tasks(state: &mut State, method: &Method, rest: &[&str], body: &str, base_url
                 });
                 for key in ["success", "current_method", "constraints", "instructions"] {
                     task[key] = parsed.get(key).cloned().unwrap_or(Value::Null);
+                }
+                if let Some(world) = parsed.get("world_id") {
+                    task["world_id"] = world.clone();
+                    task["precision"] = json!("hidden");
                 }
                 state.tasks.push(task.clone());
                 created(summary(&task, true))

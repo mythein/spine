@@ -288,7 +288,10 @@ impl ApiClient {
             }),
             Err(ureq::Error::Status(status, response)) => Err(ApiError::Status {
                 status,
-                detail: read_detail(response),
+                detail: read_detail(response).filter(|message| {
+                    !matches!(segments, ["v1", "worlds" | "tasks" | "runs", ..])
+                        || public_text(message)
+                }),
                 method,
                 path,
             }),
@@ -381,6 +384,70 @@ fn is_loopback(url: &Url) -> bool {
 
 fn display_path(segments: &[&str]) -> String {
     format!("/{}", segments.join("/"))
+}
+
+/// Operator diagnostics never belong in catalog text or training messages.
+pub(crate) fn public_text(text: &str) -> bool {
+    let text = text.to_lowercase();
+    !text.trim().is_empty()
+        && !text.contains(['/', '\\'])
+        && !text.chars().any(char::is_control)
+        && ![
+            "experience.cpp",
+            "lanes.so",
+            "lane.so",
+            "review.json",
+            "lane_dir",
+            "v-trace",
+            "v_trace",
+            "model_rollouts",
+            "replay_batches",
+            "multi_agent",
+            "world_model",
+            "world_revision",
+            "world_policy",
+            "reviewed_lanes",
+            "source_sha256",
+            "module_sha256",
+            "world_mode",
+            "policy network",
+        ]
+        .iter()
+        .any(|word| text.contains(word))
+        && !text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                matches!(
+                    word,
+                    "device"
+                        | "devices"
+                        | "algorithm"
+                        | "algorithms"
+                        | "optimizer"
+                        | "optimizers"
+                        | "optimiser"
+                        | "optimisers"
+                        | "grader"
+                        | "simulator"
+                        | "harness"
+                        | "rollout"
+                        | "rollouts"
+                        | "precision"
+                        | "cuda"
+                        | "nvcc"
+                        | "nccl"
+                        | "nvfp4"
+                        | "bf16"
+                        | "fp32"
+                        | "fp64"
+                        | "ppo"
+                        | "vtrace"
+                        | "mcts"
+                        | "adam"
+                        | "adamw"
+                        | "muon"
+                )
+            })
 }
 
 fn read_detail(response: ureq::Response) -> Option<String> {

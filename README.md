@@ -96,7 +96,9 @@ spine auth status                Check that a key is available and accepted
 spine auth whoami                Show the user and organization of the active key
 
 spine task list                  Tasks of your organization
-spine task create --goal TEXT [--name --success --current-method --constraints
+spine task worlds                List available worlds
+spine task create (--prompt TEXT | --goal TEXT) [--world-id ID]
+                  [--name --success --current-method --constraints
                   --instructions | --instructions-file FILE]
                   [--data FILE]... [--knowledge FILE]...
 spine task info TASK_ID          A task and its files
@@ -106,7 +108,7 @@ spine task download TASK_ID [-o DIR] [--force]
 spine task remove-file TASK_ID NAME [--kind data|knowledge]
 spine task delete TASK_ID [-y]
 spine run list [--task TASK_ID]  Training runs of your organization
-spine run start TASK_ID --max-gpu-hours N [--profile fast|balanced|thorough] [--watch]
+spine run start TASK_ID --max-gpu-hours N [--world-id ID] [--profile fast|balanced|thorough] [--watch]
 spine run info RUN_ID            Where a run is and, once it has ended, its result
 spine run watch RUN_ID           Follow a run with a progress bar until it ends
 spine run cancel RUN_ID [-y]
@@ -237,6 +239,26 @@ user. The table shows the main columns and a total; CSV and JSON carry every
 field the server returns.
 
 ### Tasks
+
+Describe the decision and how you will judge it in a single prompt. Files are
+optional with a prompt. If your organization requires a world, choose one from
+`spine task worlds`. Replace `city` with a listed ID. You can omit `--world-id`
+where custom tasks are enabled. A world chosen at run start applies only to that run.
+
+```sh
+spine task worlds
+spine task create --prompt "Assign deliveries to reduce delays without overtime" --world-id city
+spine run start TASK_ID --max-gpu-hours 0.25
+```
+
+```python
+available = client.worlds()
+if any(world["id"] == "city" for world in available):
+    task = client.create_task(prompt="Reduce delays without overtime", world_id="city")
+```
+
+If a run asks questions, use `spine task update TASK_ID --instructions "..."`
+or `client.update_task(task_id, instructions="...")` and start a new run.
 
 A task is what you want a model to learn to decide: a goal, how the result is
 judged, what is done today, limits, instructions, and files. Files are either

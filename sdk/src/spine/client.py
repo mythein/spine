@@ -23,8 +23,10 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -159,6 +161,8 @@ class Client:
                     return None
         except urllib.error.HTTPError as error:
             detail = _detail(error.read())
+            if path.startswith(("/v1/worlds", "/v1/tasks", "/v1/runs")) and not _public_text(detail):
+                detail = None
             if error.code == 401:
                 raise AuthenticationError(
                     detail or "The API key was rejected", status=401, detail=detail
@@ -220,18 +224,29 @@ class Client:
 
     # -- tasks -------------------------------------------------------------
 
+    def worlds(self) -> List[Dict[str, str]]:
+        """List available worlds. Pass the selected id as world_id on a task or a run."""
+        return [
+            {key: row[key] for key in ("id", "name", "description")}
+            for row in self._get("/v1/worlds").get("worlds", [])
+            if isinstance(row, dict) and _valid_world(row.get("id"))
+            and _public_text(row.get("name")) and _public_text(row.get("description"))
+        ]
+
     def tasks(self) -> List[Dict[str, Any]]:
         """Return the organization's tasks, newest first: the same tasks the console shows."""
-        return list(self._get("/v1/tasks").get("tasks", []))
+        return [_public_task(row) for row in self._get("/v1/tasks").get("tasks", [])]
 
     def task(self, task_id: str) -> Dict[str, Any]:
         """Return one task with its ``files``."""
-        return self._get(f"/v1/tasks/{_segment(task_id)}")
+        return _public_task(self._get(f"/v1/tasks/{_segment(task_id)}"))
 
     def create_task(
         self,
-        goal: str,
+        goal: Optional[str] = None,
         *,
+        prompt: Optional[str] = None,
+        world_id: Optional[str] = None,
         name: Optional[str] = None,
         success: Optional[str] = None,
         current_method: Optional[str] = None,
@@ -245,24 +260,36 @@ class Client:
         ``data`` are records to learn from, ``knowledge`` documents that explain
         the work. Every file is checked before anything is created.
         """
+        if (goal is None) == (prompt is None) or not (goal or prompt or "").strip():
+            raise SpineError("Give a prompt or a goal")
+        if world_id is not None and not _valid_world(world_id):
+            raise SpineError("Choose a listed world")
         files = [(os.fspath(p), "data") for p in data] + [(os.fspath(p), "knowledge") for p in knowledge]
         for path, _ in files:
             _local_file(path)
         fields = {
+            "prompt": prompt, "world_id": world_id,
             "name": name, "goal": goal, "success": success, "current_method": current_method,
             "constraints": constraints, "instructions": instructions,
         }  # fmt: skip
         task = self._request("POST", "/v1/tasks", body={k: v for k, v in fields.items() if v is not None})
         for path, kind in files:
             self.upload_file(task["id"], path, kind=kind)
-        return self.task(task["id"]) if files else task
+        return self.task(task["id"]) if files else _public_task(task)
 
     def update_task(self, task_id: str, **fields: Optional[str]) -> Dict[str, Any]:
         """Change a task's text. A field given as ``None`` or ``""`` is cleared."""
         unknown = set(fields) - set(_TASK_FIELDS)
         if unknown:
-            raise SpineError(f"A task has no {', '.join(sorted(unknown))}; its text is {', '.join(_TASK_FIELDS)}")
-        return self._request("PATCH", f"/v1/tasks/{_segment(task_id)}", body=fields)
+            names = ", ".join(sorted(unknown))
+            raise SpineError(f"A task has no {names}" if _public_text(names) else "Unknown task field")
+        if "prompt" in fields and ("goal" in fields or not (fields["prompt"] or "").strip()):
+            raise SpineError("Give a prompt or a goal")
+        if "world_id" in fields:
+            fields["world_id"] = fields["world_id"] or None
+            if fields["world_id"] is not None and not _valid_world(fields["world_id"]):
+                raise SpineError("Choose a listed world")
+        return _public_task(self._request("PATCH", f"/v1/tasks/{_segment(task_id)}", body=fields))
 
     def delete_task(self, task_id: str) -> None:
         """Delete a task and its files. This cannot be undone."""
@@ -356,7 +383,7 @@ class Client:
     def runs(self, task_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Return the organization's training runs, newest first, or those of one task."""
         query = {"task_id": task_id} if task_id else None
-        return list(self._get("/v1/runs", query).get("runs", []))
+        return [_public_run(row) for row in self._get("/v1/runs", query).get("runs", [])]
 
     def training_open(self) -> bool:
         """Whether a run can be started now."""
@@ -365,6 +392,7 @@ class Client:
     def start_run(
         self, task_id: str, max_gpu_hours: Union[int, float, str, Decimal], *,
         profile: str = "balanced",
+        world_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Start training a task, within at most ``max_gpu_hours`` GPU-hours.
 
@@ -382,15 +410,19 @@ class Client:
         payload = {"task_id": task_id, "max_gpu_hours": str(hours)}
         if profile != "balanced":
             payload["profile"] = profile
-        return self._request("POST", "/v1/runs", body=payload)
+        if world_id is not None:
+            if not _valid_world(world_id):
+                raise SpineError("Choose a listed world")
+            payload["world_id"] = world_id
+        return _public_run(self._request("POST", "/v1/runs", body=payload))
 
     def run(self, run_id: str) -> Dict[str, Any]:
         """Return one run: its ``status``, ``stage``, ``progress`` (0 to 100), ``message`` and ``result``."""
-        return self._get(f"/v1/runs/{_segment(run_id)}")
+        return _public_run(self._get(f"/v1/runs/{_segment(run_id)}"))
 
     def cancel_run(self, run_id: str) -> Dict[str, Any]:
         """Stop a run. A queued run is cancelled at once; a running one stops at its next step."""
-        return self._request("POST", f"/v1/runs/{_segment(run_id)}/cancel")
+        return _public_run(self._request("POST", f"/v1/runs/{_segment(run_id)}/cancel"))
 
     def wait_run(
         self,
@@ -724,7 +756,69 @@ class Client:
 
 
 PathLike = Union[str, "os.PathLike[str]"]
-_TASK_FIELDS = ("name", "goal", "success", "current_method", "constraints", "instructions")
+_TASK_FIELDS = ("name", "goal", "prompt", "world_id", "success", "current_method", "constraints", "instructions")
+_TASK_KEYS = ("id", "created_via", "created_by", "created_at", "updated_at", "file_count", "total_bytes") + _TASK_FIELDS
+_FILE_KEYS = ("id", "kind", "name", "size_bytes", "content_type", "status", "created_via", "created_at", "uploaded_at")
+_RUN_KEYS = (
+    "id", "task_id", "task_name", "world_id", "status", "stage", "progress", "message", "profile",
+    "max_gpu_hours", "cancel_requested", "model_id", "created_via", "created_by", "created_at",
+    "started_at", "finished_at", "updated_at",
+)
+_RESULT_KEYS = (
+    "verdict", "policy_score", "baseline_score", "difference", "margin", "scenarios", "gpu_hours", "cpu_hours", "reason",
+)
+_INTERNAL = re.compile(
+    r"(?<![a-z0-9])(?:devices?|algorithms?|optimizers?|optimisers?|(?:rollout[_ -]?)?precision|"
+    r"lanes?\.so|experience\.cpp|review\.json|lane[_ -]?dir|cuda|nvcc|nccl|nvfp4|bf16|fp32|fp64|"
+    r"ppo|v[-_ ]?trace|mcts|adamw?|muon|rl_multi_agent|model_rollouts|replay_batches|"
+    r"world_model|world_revision|world_policy|reviewed_lanes|source_sha256|module_sha256|"
+    r"lane_dir|world_mode|multi_agent|policy network|grader|simulator|harness|rollouts?)"
+    r"(?![a-z0-9])|[/\\]", re.I,
+)
+
+
+def _public_text(value: Any) -> bool:
+    return (isinstance(value, str) and bool(value.strip()) and not _INTERNAL.search(unicodedata.normalize("NFKC", value))
+            and not any(unicodedata.category(ch).startswith("C") for ch in value))
+
+
+def _valid_world(value: Any) -> bool:
+    return _public_text(value) and bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", value))
+
+
+def _fields(value: Any, keys: Iterable[str]) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {k: value[k] for k in keys if k in value and not isinstance(value[k], (list, dict))
+            and (k != "world_id" or value[k] is None or _valid_world(value[k]))}
+
+
+def _public_task(value: Dict[str, Any]) -> Dict[str, Any]:
+    task = _fields(value, _TASK_KEYS)
+    if "files" in value:
+        task["files"] = [_fields(row, _FILE_KEYS) for row in value["files"]]
+    return task
+
+
+def _public_run(value: Dict[str, Any]) -> Dict[str, Any]:
+    run = _fields(value, _RUN_KEYS)
+    for key in ("message", "stage", "status", "profile"):
+        if key in run and not _public_text(run[key]):
+            run[key] = None
+    if "stages" in value:
+        run["stages"] = [_fields(step, ("stage", "at")) for step in value["stages"]
+                         if isinstance(step, dict) and _public_text(step.get("stage")) and _public_text(step.get("at"))]
+    result = value.get("result")
+    if isinstance(result, dict):
+        clean = _fields(result, _RESULT_KEYS)
+        if isinstance(result.get("questions"), list):
+            clean["questions"] = [q for q in result["questions"] if _public_text(q)]
+        run["result"] = {k: v for k, v in clean.items() if not isinstance(v, str) or _public_text(v)}
+    elif "result" in value:
+        run["result"] = None
+    return run
+
+
 _CONTENT_TYPES = {
     ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json",
     ".jsonl": "application/x-ndjson", ".ndjson": "application/x-ndjson", ".txt": "text/plain",

@@ -101,6 +101,14 @@ pub struct TaskFields {
     #[arg(long, value_name = "TEXT")]
     pub goal: Option<String>,
 
+    /// Describe the task in your own words
+    #[arg(long, value_name = "TEXT", conflicts_with = "goal")]
+    pub prompt: Option<String>,
+
+    /// Select a world from 'spine task worlds'
+    #[arg(long, visible_alias = "world", value_name = "ID")]
+    pub world_id: Option<String>,
+
     /// How the result will be judged
     #[arg(long, value_name = "TEXT")]
     pub success: Option<String>,
@@ -248,6 +256,10 @@ pub enum RunCommand {
     Start {
         task_id: String,
 
+        /// Choose a world for this run only
+        #[arg(long, visible_alias = "world", value_name = "ID")]
+        world_id: Option<String>,
+
         /// The most GPU-hours the run may use
         #[arg(long, value_name = "HOURS")]
         max_gpu_hours: String,
@@ -295,9 +307,12 @@ pub enum TaskCommand {
     /// List the tasks of your organization
     List,
 
+    /// List available worlds
+    Worlds,
+
     /// Create a task, and upload its files
     ///
-    /// --goal is required. --data and --knowledge may be repeated; each file
+    /// Give --prompt or --goal. --data and --knowledge may be repeated. Each file
     /// is uploaded straight to storage under its own name.
     Create {
         #[command(flatten)]

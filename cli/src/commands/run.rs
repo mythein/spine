@@ -26,6 +26,7 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
         RunCommand::List { task } => list(&client, task.as_deref(), format),
         RunCommand::Start {
             task_id,
+            world_id,
             max_gpu_hours,
             profile,
             watch,
@@ -38,6 +39,9 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
             if let Some(profile) = profile.filter(|p| p.as_str() != "balanced") {
                 body["profile"] = json!(profile);
             }
+            if let Some(id) = &world_id {
+                body["world_id"] = super::task::world_id(id)?;
+            }
             let started = client.send_json("POST", &["v1", "runs"], Some(&body))?;
             let run_id = cell(started.get("id"), "");
             if watch {
@@ -45,7 +49,7 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
                 return follow(&client, &run_id, interval, format);
             }
             match format {
-                Format::Json => print_json(&started),
+                Format::Json => print_json(&sanitize_run(&started)),
                 Format::Table => {
                     out(format!("Started run {run_id}."));
                     out(format!("Follow it with 'spine run watch {run_id}'."));
@@ -66,7 +70,7 @@ pub fn run(command: RunCommand, format: Format, settings: &Settings) -> Result<(
             }
             let run = client.send_json("POST", &["v1", "runs", &run_id, "cancel"], None)?;
             match format {
-                Format::Json => print_json(&run),
+                Format::Json => print_json(&sanitize_run(&run)),
                 Format::Table => out(match run.get("status").and_then(Value::as_str) {
                     Some("cancelled") => format!("Run {run_id} is cancelled."),
                     _ => format!("Run {run_id} was asked to stop. It stops at its next step."),
@@ -196,6 +200,9 @@ fn list(client: &ApiClient, task: Option<&str>, format: Format) -> Result<()> {
     }
     let rows = object_rows(response.get("runs"), "the run list")?;
     if format == Format::Json {
+        if let Some(obj) = response.as_object_mut() {
+            obj.retain(|key, _| matches!(key.as_str(), "runs" | "training_open"));
+        }
         print_json(&response);
         return Ok(());
     }
@@ -243,6 +250,7 @@ const PUBLIC_RUN_FIELDS: &[&str] = &[
     "id",
     "task_id",
     "task_name",
+    "world_id",
     "status",
     "stage",
     "progress",
@@ -276,24 +284,68 @@ const PUBLIC_RUN_RESULT_FIELDS: &[&str] = &[
 
 fn sanitize_run(run: &Value) -> Value {
     let Some(map) = run.as_object() else {
-        return run.clone();
+        return json!({});
     };
     let mut clean = serde_json::Map::new();
     for key in PUBLIC_RUN_FIELDS {
         if let Some(val) = map.get(*key) {
-            if *key == "result" {
+            if *key == "world_id"
+                && !val
+                    .as_str()
+                    .is_some_and(|s| super::task::world_id(s).is_ok())
+            {
+                continue;
+            }
+            if *key == "message"
+                && !val.is_null()
+                && !val.as_str().is_some_and(crate::http::public_text)
+            {
+                continue;
+            }
+            if *key == "stages" {
+                let steps = val
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|step| {
+                        let stage = step.get("stage")?.as_str()?;
+                        let at = step.get("at")?.as_str()?;
+                        (crate::http::public_text(stage) && crate::http::public_text(at))
+                            .then(|| json!({"stage":stage,"at":at}))
+                    })
+                    .collect();
+                clean.insert("stages".into(), Value::Array(steps));
+            } else if *key == "result" {
                 if let Some(res) = val.as_object() {
                     let mut clean_res = serde_json::Map::new();
                     for rk in PUBLIC_RUN_RESULT_FIELDS {
                         if let Some(rv) = res.get(*rk) {
-                            clean_res.insert((*rk).to_string(), rv.clone());
+                            if *rk == "questions" {
+                                let safe = rv
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .filter(|q| crate::http::public_text(q))
+                                    .collect::<Vec<_>>();
+                                clean_res.insert("questions".into(), json!(safe));
+                            } else if !rv.is_object()
+                                && !rv.is_array()
+                                && rv.as_str().is_none_or(crate::http::public_text)
+                            {
+                                clean_res.insert((*rk).to_string(), rv.clone());
+                            }
                         }
                     }
                     clean.insert("result".to_string(), Value::Object(clean_res));
                 } else {
-                    clean.insert("result".to_string(), val.clone());
+                    clean.insert("result".to_string(), Value::Null);
                 }
-            } else {
+            } else if !val.is_object()
+                && !val.is_array()
+                && (!matches!(*key, "stage" | "status" | "profile")
+                    || val.as_str().is_some_and(crate::http::public_text))
+            {
                 clean.insert((*key).to_string(), val.clone());
             }
         }
@@ -310,6 +362,9 @@ fn show(run: &Value, format: Format) {
     let status = cell(run.get("status"), "");
     let mut view = TableView::properties(format!("Run {}", cell(run.get("id"), "")));
     view.property("Task", cell(run.get("task_name"), ""));
+    if let Some(id) = run.get("world_id").and_then(Value::as_str) {
+        view.property("World", id);
+    }
     view.property("Status", status_label(&status));
     if status == "running" {
         view.property("Stage", stage_label(&cell(run.get("stage"), "")));
@@ -422,7 +477,7 @@ fn follow(client: &ApiClient, run_id: &str, interval: u64, format: Format) -> Re
     }
     let run = loop {
         let run = client.get_json(&["v1", "runs", run_id], &[])?;
-        let now = line(&run);
+        let now = line(&sanitize_run(&run));
         if now != last {
             if live {
                 let pad = width.max(now.chars().count());
