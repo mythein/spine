@@ -19,8 +19,17 @@ from .credentials import (
     default_credentials_path,
 )
 from .errors import APIError, AuthenticationError, SpineError
+from .imports import (
+    DEFAULT_HF_HOST,
+    DEFAULT_LANGFUSE_HOST,
+    DEFAULT_LANGSMITH_HOST,
+    ImportResult,
+    import_huggingface,
+    import_langfuse,
+    import_langsmith,
+)
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
 
 __all__ = [
     "APIError",
@@ -33,6 +42,10 @@ __all__ = [
     "ENV_BASE_URL",
     "ENV_CREDENTIALS_FILE",
     "CredentialStore",
+    "DEFAULT_HF_HOST",
+    "DEFAULT_LANGFUSE_HOST",
+    "DEFAULT_LANGSMITH_HOST",
+    "ImportResult",
     "Price",
     "SpineError",
     "StoredKey",
@@ -41,6 +54,9 @@ __all__ = [
     "default_credentials_path",
     "get_api_key",
     "has_credentials",
+    "import_huggingface",
+    "import_langfuse",
+    "import_langsmith",
     "resolve_api_key",
     "resolve_base_url",
 ]

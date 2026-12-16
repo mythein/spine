@@ -1878,6 +1878,82 @@ fn run_list_info_and_cancel_show_what_the_console_started() {
 }
 
 #[test]
+fn run_info_shows_live_metrics_summary_and_strips_internal_metric_fields() {
+    let sandbox = Sandbox::logged_in();
+    let metrics = json!({
+        "iteration": 48,
+        "total_iterations": 64,
+        "round": 6,
+        "total_rounds": 8,
+        "episodes": 76800,
+        "episodes_per_sec": 245.8,
+        "eta_seconds": 104.0,
+        "gpu_hours_used": 1.38,
+        "algorithm": "hidden",
+        "best": {"round": 6, "step": 48, "score": -818.4, "difference": 93.6, "optimizer": "hidden"},
+        "checkpoints": [
+            {"name": "round-6", "round": 6, "step": 48, "score": -818.4, "difference": 93.6, "best": true},
+            {"name": "../lanes.so", "round": 1, "step": 8, "score": -900.0}
+        ],
+        "events": [
+            {"elapsed_seconds": 312.4, "kind": "eval", "message": "Eval round 6: score -818.4 (+93.6 vs baseline)"},
+            {"elapsed_seconds": 313.0, "kind": "eval", "message": "Loaded /tmp/lanes.so on cuda"}
+        ]
+    });
+    sandbox.server.state().runs.push(json!({
+        "id": "run-metrics",
+        "task_id": "task-web",
+        "task_name": "Delivery routing",
+        "status": "running",
+        "stage": "training",
+        "progress": 75,
+        "message": "Training: 75% of the planned practice is done.",
+        "max_gpu_hours": 4.0,
+        "profile": "balanced",
+        "cancel_requested": false,
+        "result": null,
+        "stages": [],
+        "metrics": metrics,
+        "created_via": "api_key",
+        "created_by": "ada@example.com",
+        "created_at": "2026-12-16T08:02:00Z",
+        "started_at": "2026-12-16T08:02:00Z",
+        "finished_at": null,
+        "updated_at": "2026-12-16T08:07:12Z"
+    }));
+
+    let table = sandbox
+        .run(&["run", "info", "run-metrics"])
+        .success()
+        .stdout;
+    for want in [
+        "48 / 64 (round 6/8)",
+        "76800",
+        "-818.4 (+93.6 vs baseline)",
+        "245.8 episodes/s",
+        "1.38",
+    ] {
+        assert!(table.contains(want), "missing {want:?} in:\n{table}");
+    }
+    assert!(!table.contains("hidden") && !table.contains("lanes.so"));
+
+    let json_out = sandbox
+        .run(&["run", "info", "run-metrics", "-f", "json"])
+        .success()
+        .json();
+    let serialized = json_out.to_string();
+    assert!(
+        !serialized.contains("hidden")
+            && !serialized.contains("lanes.so")
+            && !serialized.contains("cuda")
+    );
+    assert_eq!(json_out["metrics"]["iteration"], 48);
+    assert_eq!(json_out["metrics"]["best"]["score"], -818.4);
+    assert_eq!(json_out["metrics"]["events"].as_array().unwrap().len(), 1);
+    assert!(json_out["metrics"]["checkpoints"][1].get("name").is_none());
+}
+
+#[test]
 fn run_start_leaves_balanced_to_the_platform() {
     // "balanced" is the platform's default: the request omits it, so an older
     // platform that knows no profile accepts it.
@@ -2667,4 +2743,399 @@ fn review_bad_prompt_never_sent_to_platform() {
         .run(&["task", "update", "task-1", "--prompt", "  "])
         .failure(1);
     assert!(sandbox.server.calls("/v1/tasks").is_empty());
+}
+
+// ------------------------------------------------------------ task import
+
+struct StubProvider {
+    url: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StubProvider {
+    fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&str, &str, &str, Option<&str>) -> (u16, Value) + Send + Sync + 'static,
+    {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind stub provider");
+        let url = format!("http://{}", server.server_addr());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_millis(20))
+                else {
+                    continue;
+                };
+                let method = req.method().as_str().to_string();
+                let target = req.url().to_string();
+                let auth = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization") || h.field.equiv("X-Api-Key"))
+                    .map(|h| h.value.as_str().to_string());
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let (status, json_body) = handler(&method, &target, &body, auth.as_deref());
+                let response = tiny_http::Response::from_string(json_body.to_string())
+                    .with_status_code(status)
+                    .with_header(
+                        tiny_http::Header::from_bytes(
+                            &b"Content-Type"[..],
+                            &b"application/json"[..],
+                        )
+                        .unwrap(),
+                    );
+                let _ = req.respond(response);
+            }
+        });
+        Self {
+            url,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for StubProvider {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn task_import_langfuse_uploads_redacted_jsonl_and_summary_and_supports_local_export() {
+    let provider = StubProvider::start(|method, target, _body, auth| {
+        assert_eq!(method, "GET");
+        // Basic base64("pk-lf-test:sk-lf-secret")
+        assert_eq!(auth, Some("Basic cGstbGYtdGVzdDpzay1sZi1zZWNyZXQ="));
+        if target.starts_with("/api/public/traces?") {
+            return (
+                200,
+                json!({
+                    "data": [
+                        {
+                            "id": "tr-1",
+                            "timestamp": "2026-12-15T10:00:00Z",
+                            "name": "router",
+                            "sessionId": "s-1",
+                            "tags": ["prod"],
+                            "latency": 0.45,
+                            "totalCost": 0.0012,
+                            "input": {"text": "private user prompt"},
+                            "output": {"route": "small"},
+                            "observations": ["obs-1"],
+                            "scores": ["sc-1"]
+                        },
+                        {
+                            "id": "tr-2",
+                            "timestamp": "2026-12-15T10:05:00Z",
+                            "name": "router",
+                            "tags": ["prod"],
+                            "latency": 0.90,
+                            "observations": [],
+                            "scores": []
+                        }
+                    ],
+                    "meta": {"page": 1, "limit": 20, "totalPages": 1, "totalItems": 2}
+                }),
+            );
+        }
+        if target == "/api/public/traces/tr-1" {
+            return (
+                200,
+                json!({
+                    "id": "tr-1",
+                    "timestamp": "2026-12-15T10:00:00Z",
+                    "name": "router",
+                    "sessionId": "s-1",
+                    "tags": ["prod"],
+                    "latency": 0.45,
+                    "totalCost": 0.0012,
+                    "input": {"text": "private user prompt"},
+                    "output": {"route": "small"},
+                    "observations": [
+                        {
+                            "type": "GENERATION",
+                            "name": "classify",
+                            "model": "qwen3-8b",
+                            "level": "DEFAULT",
+                            "latency": 0.2,
+                            "usageDetails": {"input": 100, "output": 15, "total": 115},
+                            "calculatedTotalCost": 0.0004
+                        }
+                    ],
+                    "scores": [
+                        {"name": "resolved", "value": 1, "dataType": "BOOLEAN"},
+                        {"name": "fix", "stringValue": "large", "dataType": "CORRECTION"}
+                    ]
+                }),
+            );
+        }
+        (404, json!({"detail": "not found"}))
+    });
+
+    let sandbox = Sandbox::logged_in()
+        .env("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        .env("LANGFUSE_SECRET_KEY", "sk-lf-secret")
+        .env("LANGFUSE_HOST", &provider.url);
+    a_task(&sandbox);
+    let local_out = sandbox.path("lf.jsonl");
+    let out = sandbox
+        .run(&[
+            "-f",
+            "json",
+            "task",
+            "import",
+            "langfuse",
+            "task-web",
+            "-o",
+            local_out.to_str().unwrap(),
+            "--tag",
+            "prod",
+            "--min-score",
+            "resolved=1",
+        ])
+        .success();
+
+    let payload = out.json();
+    assert_eq!(payload["source"], "langfuse");
+    assert_eq!(payload["records"], 1);
+    assert_eq!(payload["files"].as_array().unwrap().len(), 2);
+    // Provider keys never appear in output.
+    assert!(!out.stdout.contains("sk-lf-secret"));
+    assert!(!out.stderr.contains("sk-lf-secret"));
+
+    // Local JSONL has 1 trace, redacted by default.
+    let lines: Vec<Value> = read(&local_out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["trace_id"], "tr-1");
+    assert_eq!(lines[0]["scores"]["resolved"], 1);
+    assert_eq!(lines[0]["spans"][0]["model"], "qwen3-8b");
+    assert!(lines[0].get("input").is_none());
+    assert!(lines[0].get("output").is_none());
+
+    // Uploaded files exist on the task in data/ and knowledge/.
+    let task_files = &sandbox.server.state().tasks[0]["files"];
+    assert_eq!(task_files.as_array().unwrap().len(), 2);
+    assert_eq!(task_files[0]["kind"], "data");
+    assert_eq!(task_files[0]["name"], "langfuse_traces.jsonl");
+    assert_eq!(task_files[1]["kind"], "knowledge");
+    assert_eq!(task_files[1]["name"], "langfuse_traces_summary.md");
+
+    // Local-only export works even without Spine credentials.
+    let anon_out = sandbox.path("anon_lf.jsonl");
+    Sandbox::new()
+        .env("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        .env("LANGFUSE_SECRET_KEY", "sk-lf-secret")
+        .env("LANGFUSE_HOST", &provider.url)
+        .run(&[
+            "task",
+            "import",
+            "langfuse",
+            "-o",
+            anon_out.to_str().unwrap(),
+            "--include-io",
+            "--only-scored",
+        ])
+        .success();
+    let with_io: Value = serde_json::from_str(read(&anon_out).lines().next().unwrap()).unwrap();
+    assert_eq!(with_io["input"]["text"], "private user prompt");
+    assert_eq!(with_io["expected_output"], "large");
+}
+
+#[test]
+fn task_import_langsmith_resolves_project_fetches_children_and_feedback() {
+    let provider = StubProvider::start(|method, target, body, auth| {
+        assert_eq!(auth, Some("lsv2_pt_test"));
+        if method == "GET" && target.starts_with("/api/v1/sessions") {
+            return (
+                200,
+                json!([{"id": "11111111-2222-3333-4444-555555555555", "name": "support-bot"}]),
+            );
+        }
+        if method == "POST" && target == "/api/v1/runs/query" {
+            let parsed: Value = serde_json::from_str(body).unwrap();
+            if parsed.get("is_root") == Some(&json!(true)) {
+                return (
+                    200,
+                    json!({
+                        "runs": [{
+                            "id": "run-root-1",
+                            "name": "agent",
+                            "run_type": "chain",
+                            "status": "success",
+                            "start_time": "2026-12-15T12:00:00Z",
+                            "end_time": "2026-12-15T12:00:01Z",
+                            "prompt_tokens": 50,
+                            "completion_tokens": 10,
+                            "total_tokens": 60,
+                            "total_cost": 0.0003,
+                            "tags": ["prod"],
+                            "inputs": {"q": "help"},
+                            "outputs": {"a": "done"},
+                            "extra": {"metadata": {"thread_id": "th-9"}}
+                        }],
+                        "cursor": null
+                    }),
+                );
+            }
+            return (
+                200,
+                json!({
+                    "runs": [{
+                        "id": "run-child-1",
+                        "name": "kb_lookup",
+                        "run_type": "tool",
+                        "status": "success",
+                        "start_time": "2026-12-15T12:00:00Z",
+                        "end_time": "2026-12-15T12:00:00.250Z"
+                    }]
+                }),
+            );
+        }
+        if method == "GET" && target.starts_with("/api/v1/feedback") {
+            return (
+                200,
+                json!([{
+                    "id": "fb-1",
+                    "run_id": "run-root-1",
+                    "key": "resolved",
+                    "score": 1.0,
+                    "correction": {"action": "escalate"}
+                }]),
+            );
+        }
+        (404, json!({"detail": "not found"}))
+    });
+
+    let sandbox = Sandbox::logged_in()
+        .env("LANGSMITH_API_KEY", "lsv2_pt_test")
+        .env("LANGSMITH_ENDPOINT", &provider.url);
+    a_task(&sandbox);
+    let out_file = sandbox.path("ls.jsonl");
+    let out = sandbox
+        .run(&[
+            "-f",
+            "json",
+            "task",
+            "import",
+            "langsmith",
+            "task-web",
+            "-o",
+            out_file.to_str().unwrap(),
+            "--project",
+            "support-bot",
+            "--tag",
+            "prod",
+            "--min-score",
+            "resolved=1",
+        ])
+        .success();
+
+    let payload = out.json();
+    assert_eq!(payload["source"], "langsmith");
+    assert_eq!(payload["records"], 1);
+    let rec: Value = serde_json::from_str(read(&out_file).lines().next().unwrap()).unwrap();
+    assert_eq!(rec["trace_id"], "run-root-1");
+    assert_eq!(rec["session_id"], "th-9");
+    assert_eq!(rec["scores"]["resolved"], 1.0);
+    assert_eq!(rec["spans"][0]["type"], "tool");
+    assert_eq!(rec["spans"][0]["name"], "kb_lookup");
+    assert_eq!(rec["io_summary"]["has_correction"], true);
+    assert!(rec.get("input").is_none());
+}
+
+#[test]
+fn task_import_huggingface_paginates_rows_and_uploads_to_task() {
+    let provider = StubProvider::start(|method, target, _body, auth| {
+        assert_eq!(method, "GET");
+        assert_eq!(auth, Some("Bearer hf_secret_test"));
+        if target.starts_with("/splits?") {
+            return (
+                200,
+                json!({"splits": [{"dataset": "gradiated/yoda", "config": "default", "split": "train"}]}),
+            );
+        }
+        if target.starts_with("/rows?") && target.contains("offset=0") {
+            return (
+                200,
+                json!({
+                    "num_rows_total": 3,
+                    "rows": [
+                        {"row_idx": 0, "row": {"state": "low", "action": 1, "reward": 2.5}},
+                        {"row_idx": 1, "row": {"state": "high", "action": 0, "reward": 1.0}},
+                        {"row_idx": 2, "row": {"state": "mid", "action": 2, "reward": 3.0}}
+                    ]
+                }),
+            );
+        }
+        if target.starts_with("/info?") {
+            return (
+                200,
+                json!({"dataset_info": {"description": "Example routing dataset"}}),
+            );
+        }
+        (404, json!({"error": "not found"}))
+    });
+
+    let sandbox = Sandbox::logged_in()
+        .env("HF_TOKEN", "hf_secret_test")
+        .env("HF_DATASETS_SERVER_URL", &provider.url);
+    a_task(&sandbox);
+    let out_file = sandbox.path("hf.jsonl");
+    let out = sandbox
+        .run(&[
+            "-f",
+            "json",
+            "task",
+            "import",
+            "hf",
+            "gradiated/yoda",
+            "task-web",
+            "-o",
+            out_file.to_str().unwrap(),
+            "--split",
+            "train",
+            "--limit",
+            "2",
+        ])
+        .success();
+
+    let payload = out.json();
+    assert_eq!(payload["source"], "huggingface");
+    assert_eq!(payload["records"], 2);
+    assert_eq!(payload["stats"]["config"], "default");
+    assert_eq!(payload["stats"]["split"], "train");
+    assert!(!out.stdout.contains("hf_secret_test"));
+    let task_files = &sandbox.server.state().tasks[0]["files"];
+    assert_eq!(task_files[0]["name"], "gradiated_yoda_train.jsonl");
+    assert_eq!(task_files[1]["name"], "gradiated_yoda_train_summary.md");
+}
+
+#[test]
+fn task_import_refuses_plain_http_remote_provider() {
+    let sandbox = Sandbox::new()
+        .env("LANGFUSE_PUBLIC_KEY", "pk")
+        .env("LANGFUSE_SECRET_KEY", "sk");
+    let out_path = sandbox.path("x.jsonl");
+    let out = sandbox
+        .run(&[
+            "task",
+            "import",
+            "langfuse",
+            "-o",
+            out_path.to_str().unwrap(),
+            "--host",
+            "http://example.com",
+        ])
+        .failure(1);
+    assert!(out.stderr.contains("unencrypted"));
 }

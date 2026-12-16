@@ -517,3 +517,98 @@ def test_review_malformed_decision_metadata_does_not_expose_diagnostics(platform
     assert result["value"] == -0.4
     assert result["policy_top"] == [{"action": {"count": 3}}, {"action": 4, "prob": 0.2}]
     assert "hidden" not in str(result)
+
+
+def test_run_metrics_preserve_public_telemetry_and_strip_internals(platform) -> None:
+    client, state = platform
+    sample_metrics = {
+        "iteration": 48,
+        "total_iterations": 64,
+        "round": 6,
+        "total_rounds": 8,
+        "episodes": 76800,
+        "steps": 1440,
+        "wall_seconds": 312.4,
+        "episodes_per_sec": 245.8,
+        "eta_seconds": 104.1,
+        "gpu_hours_used": 1.38,
+        "cpu_hours_used": 0.0,
+        "algorithm": "hidden",
+        "episodes_bool": True,
+        "best": {
+            "round": 6, "step": 48, "score": -818.4, "difference": 93.6,
+            "optimizer": "hidden",
+        },
+        "history": [
+            {
+                "step": 0, "round": 0, "elapsed_seconds": 4.2,
+                "policy_score": -942.0, "baseline_score": -912.0,
+                "selection_score": -948.5, "difference": -30.0, "margin": 29.0,
+                "episodes": 0, "episodes_per_sec": 0.0, "device": "hidden",
+            },
+            {"step": True, "policy_score": "bad"},
+        ],
+        "checkpoints": [
+            {
+                "name": "round-0", "round": 0, "step": 0, "score": -942.0,
+                "difference": -30.0, "best": False, "at": "2026-12-16T08:02:04Z",
+                "precision": "hidden",
+            },
+            {
+                "name": "../lanes.so", "round": 1, "step": 8, "score": -920.0,
+                "best": True, "at": "/tmp/hidden",
+            },
+        ],
+        "events": [
+            {
+                "at": "2026-12-16T08:02:04Z", "elapsed_seconds": 4.2, "kind": "eval",
+                "message": "Eval round 0: score -942.0 (-30.0 vs baseline)",
+                "extra": "hidden",
+            },
+            {
+                "at": "2026-12-16T08:02:10Z", "elapsed_seconds": 10.0, "kind": "optimizer",
+                "message": "Loaded /tmp/lanes.so on cuda",
+            },
+            {
+                "at": "2026-12-16T08:02:12Z", "elapsed_seconds": 12.0, "kind": "bad_kind",
+                "message": "Checkpoint saved",
+            },
+        ],
+    }
+    state.runs["run-metrics"] = {
+        "id": "run-metrics", "task_id": "task-1", "task_name": "Delivery routing",
+        "status": "succeeded", "stage": "done", "progress": 100, "message": "Done.",
+        "max_gpu_hours": 4.0, "result": {"verdict": "better", "policy_score": -812.0},
+        "metrics": sample_metrics, "reads": 0,
+    }
+
+    got = client.run("run-metrics")
+    assert "hidden" not in str(got) and "lanes.so" not in str(got) and "cuda" not in str(got)
+    m = got["metrics"]
+    assert m["iteration"] == 48 and m["total_iterations"] == 64
+    assert m["episodes"] == 76800 and m["gpu_hours_used"] == 1.38
+    assert m["best"] == {"round": 6, "step": 48, "score": -818.4, "difference": 93.6}
+    assert len(m["history"]) == 1
+    assert m["history"][0]["policy_score"] == -942.0 and "device" not in m["history"][0]
+    assert m["checkpoints"][0] == {
+        "name": "round-0", "round": 0, "step": 0, "score": -942.0,
+        "difference": -30.0, "best": False, "at": "2026-12-16T08:02:04Z",
+    }
+    assert "name" not in m["checkpoints"][1] and "at" not in m["checkpoints"][1]
+    assert m["checkpoints"][1]["best"] is True and m["checkpoints"][1]["step"] == 8
+    assert m["events"] == [
+        {
+            "at": "2026-12-16T08:02:04Z", "elapsed_seconds": 4.2, "kind": "eval",
+            "message": "Eval round 0: score -942.0 (-30.0 vs baseline)",
+        },
+        {
+            "at": "2026-12-16T08:02:12Z", "elapsed_seconds": 12.0,
+            "message": "Checkpoint saved",
+        },
+    ]
+
+    # wait_run returns sanitized metrics as well.
+    seen_metrics = []
+    waited = client.wait_run("run-metrics", interval=0.2, on_progress=lambda r: seen_metrics.append(r["metrics"]))
+    assert waited["metrics"] == m
+    assert len(seen_metrics) == 1 and seen_metrics[0]["best"]["score"] == -818.4

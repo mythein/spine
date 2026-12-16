@@ -352,6 +352,35 @@ pub fn parse_upload_url(raw: &str) -> Result<Url, CliError> {
     Ok(url)
 }
 
+/// Check an external provider endpoint before sending credentials or requests to it.
+/// Requires HTTPS unless the host is on this machine.
+pub fn parse_external_url(raw: &str, label: &str) -> Result<Url, CliError> {
+    let url = Url::parse(raw).map_err(|e| {
+        CliError::with_details(
+            format!("The {label} URL is not valid"),
+            format!("{raw}: {e}"),
+        )
+    })?;
+    ensure_safe_transport(&url).map_err(|reason| {
+        CliError::with_details(
+            format!("Refusing to connect to {label} over an unencrypted link"),
+            reason,
+        )
+    })?;
+    Ok(url)
+}
+
+/// Client for external data-provider APIs. Redirects are disabled so provider
+/// credentials are never forwarded to another host.
+pub fn external_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirects(0)
+        .user_agent(USER_AGENT)
+        .build()
+}
+
 /// Read a typed value out of a JSON document the server returned.
 pub fn decode<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, CliError> {
     T::deserialize(value).map_err(|e| {

@@ -56,6 +56,11 @@ pub enum Msg {
         job: u64,
         error: Option<String>,
     },
+    /// A cancellation request triggered from the watch dashboard finished.
+    Cancelled {
+        job: u64,
+        result: Result<Value, String>,
+    },
 }
 
 /// A command started from the screen, so Ctrl-C can stop it.
@@ -290,6 +295,20 @@ pub fn follow(
         }
     });
     handle
+}
+
+/// Ask the server to cancel a run without blocking the drawing thread.
+pub fn cancel_run(settings: Settings, key: String, run_id: String, job: u64, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(|error| error.message)
+            .and_then(|client| {
+                client
+                    .send_json("POST", &["v1", "runs", &run_id, "cancel"], None)
+                    .map_err(|error| error.summary())
+            });
+        let _ = tx.send(Msg::Cancelled { job, result });
+    });
 }
 
 /// Open a page in the browser; `false` when no browser could be started.

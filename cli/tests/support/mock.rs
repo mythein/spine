@@ -77,6 +77,9 @@ pub struct State {
     /// What a run becomes, one step for each time it is read: (stage, progress, message).
     /// When the steps run out the run finishes with `run_ends`.
     pub run_steps: Vec<(String, u64, String)>,
+    /// Optional `metrics` payload per read (aligned with `run_steps`, plus an optional
+    /// final element attached when the run completes via `run_ends`).
+    pub run_metrics_steps: Vec<Value>,
     /// (status, message, result) of a run whose steps ran out.
     pub run_ends: (String, String, Value),
     /// Who the key belongs to, and the balance; the constants unless a demo names others.
@@ -109,6 +112,7 @@ impl State {
             serving_open: false,
             training_open: true,
             run_steps: Vec::new(),
+            run_metrics_steps: Vec::new(),
             run_ends: (
                 "succeeded".to_string(),
                 "Done. On scenarios it never trained on, the model beats the current method."
@@ -699,6 +703,7 @@ fn runs(
         }
         (Method::Get, [id]) => {
             let steps = state.run_steps.clone();
+            let metrics_steps = state.run_metrics_steps.clone();
             let ends = state.run_ends.clone();
             let Some(run) = state.runs.iter_mut().find(|run| run["id"] == *id) else {
                 return error(404, "Run not found.");
@@ -714,7 +719,12 @@ fn runs(
                     run["stage"] = json!(stage);
                     run["progress"] = json!(progress);
                     run["message"] = json!(message);
-                    run["started_at"] = json!("2026-12-11T10:00:05Z");
+                    if run["started_at"].is_null() {
+                        run["started_at"] = json!("2026-12-11T10:00:05Z");
+                    }
+                    if let Some(m) = metrics_steps.get(seen) {
+                        run["metrics"] = m.clone();
+                    }
                 } else if !steps.is_empty() {
                     run["status"] = json!(ends.0);
                     run["stage"] = json!("done");
@@ -723,7 +733,32 @@ fn runs(
                     }
                     run["message"] = json!(ends.1);
                     run["result"] = ends.2;
-                    run["finished_at"] = json!("2026-12-11T10:20:00Z");
+                    if let Some(m) = metrics_steps.get(seen).or_else(|| metrics_steps.last()) {
+                        run["metrics"] = m.clone();
+                    }
+                    let finished_at = run["started_at"]
+                        .as_str()
+                        .filter(|s| *s != "2026-12-11T10:00:05Z")
+                        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                        .map(|start| {
+                            let secs = run["metrics"]["wall_seconds"]
+                                .as_f64()
+                                .unwrap_or(600.0)
+                                .round() as i64;
+                            let end =
+                                (start + Duration::seconds(secs)).to_offset(time::UtcOffset::UTC);
+                            format!(
+                                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                                end.year(),
+                                u8::from(end.month()),
+                                end.day(),
+                                end.hour(),
+                                end.minute(),
+                                end.second()
+                            )
+                        })
+                        .unwrap_or_else(|| "2026-12-11T10:20:00Z".into());
+                    run["finished_at"] = json!(finished_at);
                 }
                 run["_seen"] = json!(seen + 1);
             }

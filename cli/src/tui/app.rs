@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::jobs::{self, Handle, Msg, Profile};
 use super::lists::{self, Kind, Table};
 use super::palette::{self, Action, Command, Page};
+use super::watch::{WatchAction, WatchState};
 use crate::commands::auth::{api_key_name, machine_name};
 use crate::config::Settings;
 
@@ -60,10 +61,11 @@ pub enum Item {
     Table(Table),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
     SignIn(SignIn),
     Home,
+    Watch(Box<WatchState>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,8 +431,14 @@ impl App {
                 }
             }
             Msg::Run { job, run } => {
+                let clean = crate::commands::run::sanitize_run(&run);
                 if let Some(Item::Follow { run: seen, .. }) = self.follow_item(job) {
-                    *seen = Some(crate::commands::run::sanitize_run(&run));
+                    *seen = Some(clean.clone());
+                }
+                if let Screen::Watch(state) = &mut self.screen {
+                    if state.job == job {
+                        state.update_run(clean);
+                    }
                 }
             }
             Msg::Followed { job, error } => {
@@ -441,10 +449,40 @@ impl App {
                 }) = self.follow_item(job)
                 {
                     *ended = true;
-                    *shown = error;
+                    *shown = error.clone();
                 }
-                self.running.take_if(|running| running.job == job);
+                if let Screen::Watch(state) = &mut self.screen {
+                    if state.job == job {
+                        state.ended = true;
+                        if error.is_some() {
+                            state.error = error;
+                        }
+                    }
+                }
+                if self.running.take_if(|running| running.job == job).is_some() {
+                    self.refresh_profile();
+                }
             }
+            Msg::Cancelled { job, result } => match result {
+                Ok(run) => {
+                    let clean = crate::commands::run::sanitize_run(&run);
+                    if let Some(Item::Follow { run: seen, .. }) = self.follow_item(job) {
+                        *seen = Some(clean.clone());
+                    }
+                    if let Screen::Watch(state) = &mut self.screen {
+                        if state.job == job {
+                            state.apply_cancel_ok(clean);
+                        }
+                    }
+                }
+                Err(error) => {
+                    if let Screen::Watch(state) = &mut self.screen {
+                        if state.job == job {
+                            state.apply_cancel_err(error);
+                        }
+                    }
+                }
+            },
         }
     }
 
@@ -468,6 +506,7 @@ impl App {
                 self.input.insert_str(text);
                 self.choice = 0;
             }
+            Screen::Watch(_) => {}
         }
     }
 
@@ -477,10 +516,37 @@ impl App {
             self.quit = true;
             return;
         }
+        if let Screen::Watch(state) = &mut self.screen {
+            let action = state.handle_key(key);
+            let job = state.job;
+            let run_id = state.run_id.clone();
+            match action {
+                WatchAction::None => {}
+                WatchAction::Quit => self.quit = true,
+                WatchAction::Detach => self.detach_watch(job),
+                WatchAction::RequestCancel => {
+                    if let Some(key) = self.key.clone() {
+                        jobs::cancel_run(self.settings.clone(), key, run_id, job, self.tx.clone());
+                    }
+                }
+            }
+            return;
+        }
         match self.screen.clone() {
             Screen::SignIn(sign_in) => self.sign_in_key(sign_in, key, ctrl),
             Screen::Home => self.home_key(key, ctrl),
+            Screen::Watch(_) => {}
         }
+    }
+
+    fn detach_watch(&mut self, job: u64) {
+        if let Some(running) = self.running.take_if(|running| running.job == job) {
+            running.handle.stop();
+        }
+        if let Some(Item::Follow { ended, .. }) = self.follow_item(job) {
+            *ended = true;
+        }
+        self.screen = Screen::Home;
     }
 
     fn sign_in_key(&mut self, mut state: SignIn, key: KeyEvent, ctrl: bool) {
@@ -884,6 +950,7 @@ impl App {
             words: Vec::new(),
             asked: None,
         });
+        self.screen = Screen::Watch(Box::new(WatchState::new(job, run_id, false)));
     }
 
     fn job(&mut self) -> u64 {
@@ -1226,5 +1293,79 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn watch_screen_opens_syncs_metrics_and_detaches_to_home() {
+        let mut app = signed_out();
+        app.key(press(KeyCode::Esc));
+        app.key = Some("mock-key".into());
+        app.items.push(Item::Follow {
+            job: 9,
+            run_id: "run-7c41".into(),
+            run: None,
+            ended: false,
+            error: None,
+        });
+        app.running = Some(Running {
+            job: 9,
+            label: "following run-7c41".into(),
+            since: Instant::now(),
+            handle: Handle::default(),
+            logout: false,
+            list: None,
+            printed: Vec::new(),
+            words: Vec::new(),
+            asked: None,
+        });
+        app.screen = Screen::Watch(Box::new(WatchState::new(9, "run-7c41".into(), false)));
+
+        app.receive(Msg::Run {
+            job: 9,
+            run: serde_json::json!({
+                "id": "run-7c41",
+                "task_name": "Delivery routing",
+                "status": "running",
+                "stage": "training",
+                "progress": 75,
+                "metrics": {
+                    "iteration": 48,
+                    "total_iterations": 64,
+                    "episodes": 76800,
+                    "episodes_per_sec": 248.0,
+                    "best": {"round": 6, "step": 48, "score": -818.4, "difference": 93.6},
+                    "algorithm": "private"
+                }
+            }),
+        });
+
+        let Screen::Watch(state) = &app.screen else {
+            panic!("expected Watch screen");
+        };
+        assert_eq!(state.metrics.as_ref().unwrap().iteration, Some(48));
+        assert!(!state.run.as_ref().unwrap().to_string().contains("private"));
+
+        // Press q to detach cleanly back to Home.
+        app.key(press(KeyCode::Char('q')));
+        assert_eq!(app.screen, Screen::Home);
+        assert!(app.running.is_none());
+        let Some(Item::Follow {
+            ended,
+            run: Some(saved),
+            ..
+        }) = app.follow_item(9)
+        else {
+            panic!("expected Follow summary in Home transcript");
+        };
+        assert!(*ended);
+        assert_eq!(saved["metrics"]["iteration"], 48);
+
+        let lines =
+            super::super::view::transcript_lines(&app, 100, &super::super::theme::Theme::indexed());
+        let joined: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        assert!(
+            joined.contains("best -818.4 (+93.6 vs base)"),
+            "expected compact metrics summary in Home transcript:\n{joined}"
+        );
     }
 }

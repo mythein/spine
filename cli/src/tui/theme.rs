@@ -9,10 +9,16 @@ pub struct Theme {
     pub ink: Color,
     /// Secondary text: descriptions, hints, the mark.
     pub faint: Color,
-    /// Tertiary text: borders, placeholders, key names in the footer.
+    /// Tertiary text: placeholders, key names in the footer.
     pub dim: Color,
+    /// Crisp subtle box borders.
+    pub border: Color,
+    /// Unfilled progress bar track.
+    pub track: Color,
     /// What is under way or chosen: the prompt, the progress bar, the chip.
     pub accent: Color,
+    /// Secondary metric series (selection score).
+    pub orange: Color,
     pub green: Color,
     pub amber: Color,
     pub red: Color,
@@ -37,7 +43,10 @@ impl Theme {
             ink: Color::Rgb(237, 237, 237),
             faint: Color::Rgb(161, 161, 161),
             dim: Color::Rgb(112, 112, 112),
+            border: Color::Rgb(78, 82, 90),
+            track: Color::Rgb(56, 58, 64),
             accent: Color::Rgb(82, 168, 255),
+            orange: Color::Rgb(235, 130, 82),
             green: Color::Rgb(98, 192, 115),
             amber: Color::Rgb(255, 153, 10),
             red: Color::Rgb(255, 97, 102),
@@ -50,7 +59,10 @@ impl Theme {
             ink: Color::Indexed(255),
             faint: Color::Indexed(247),
             dim: Color::Indexed(243),
+            border: Color::Indexed(240),
+            track: Color::Indexed(238),
             accent: Color::Indexed(75),
+            orange: Color::Indexed(209),
             green: Color::Indexed(71),
             amber: Color::Indexed(214),
             red: Color::Indexed(203),
@@ -70,8 +82,17 @@ impl Theme {
     pub fn dim(&self) -> Style {
         Style::new().fg(self.dim)
     }
+    pub fn border(&self) -> Style {
+        Style::new().fg(self.border)
+    }
+    pub fn track(&self) -> Style {
+        Style::new().fg(self.track)
+    }
     pub fn accent(&self) -> Style {
         Style::new().fg(self.accent)
+    }
+    pub fn orange(&self) -> Style {
+        Style::new().fg(self.orange)
     }
     pub fn green(&self) -> Style {
         Style::new().fg(self.green)

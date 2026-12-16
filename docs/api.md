@@ -86,7 +86,7 @@ A task of another organization is a `404`, like one that does not exist.
 | --- | --- | --- |
 | `GET /v1/runs[?task_id=]` | `run list` | `training_open`, `runs[].{id, task_name, status, stage, progress, created_via, created_at}` |
 | `POST /v1/runs` → `201` | `run start` | the run. Body `{task_id, max_gpu_hours, profile?}`, the hours as a decimal string (`profile` omitted for `balanced`) |
-| `GET /v1/runs/{id}` | `run info`, `run watch` | `status`, `stage`, `progress`, `message`, `max_gpu_hours`, `cancel_requested`, `result`, `created_via`, `created_by`, the times |
+| `GET /v1/runs/{id}` | `run info`, `run watch` | `status`, `stage`, `progress`, `message`, `max_gpu_hours`, `cancel_requested`, `result`, `metrics`, `stages`, `created_via`, `created_by`, the times |
 | `POST /v1/runs/{id}/cancel` | `run cancel` | `status`, `cancel_requested` |
 
 `status` is `queued`, `running`, `succeeded`, `failed` or `cancelled`; `stage`
@@ -94,10 +94,29 @@ is `queued`, `preparing`, `planning`, `building`, `checking`, `training`,
 `evaluating`, `packaging` or `done`; `progress` is 0 to 100 and never goes
 back. `result`, once a run has ended, may carry `verdict` (`better`,
 `not_better`, `inconclusive`), `policy_score`, `baseline_score`, `difference`,
-`margin`, `scenarios`, `gpu_hours`, `reason` and `questions`. `POST /v1/runs`
-answers `403` while training is not open, `404` for a task that is not the
-caller's, and `409` when the task has no data file or three runs are already
-queued or running. A run of another organization is a `404`.
+`margin`, `scenarios`, `gpu_hours`, `cpu_hours`, `reason` and `questions`.
+`POST /v1/runs` answers `403` while training is not open, `404` for a task that
+is not the caller's, and `409` when the task has no data file or three runs are
+already queued or running. A run of another organization is a `404`.
+
+`metrics`, when present on `GET /v1/runs/{id}`, carries live training progress
+and history for the watch dashboard and SDK; every field is optional and
+nullable:
+
+- Progress & resource counters: `iteration`, `total_iterations`, `round`,
+  `total_rounds`, `episodes`, `steps`, `wall_seconds`, `episodes_per_sec`,
+  `eta_seconds`, `gpu_hours_used`, `cpu_hours_used`.
+- `best`: `{round, step, score, difference}` for the best evaluation so far.
+- `history[]`: `{step, round, elapsed_seconds, policy_score, baseline_score,
+  selection_score, difference, margin, episodes, episodes_per_sec}` points over
+  training.
+- `checkpoints[]`: `{name, round, step, score, difference, best, at}` saved
+  checkpoints (`name` is a plain identifier).
+- `events[]`: `{at, elapsed_seconds, kind, message}` milestone log entries
+  (`kind` is `stage`, `eval`, `checkpoint` or `status`).
+
+Only these public numeric, boolean and safe text fields are surfaced by the CLI
+and SDK.
 
 ### Models
 

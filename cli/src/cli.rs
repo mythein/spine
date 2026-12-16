@@ -12,7 +12,13 @@ Environment:
   SPINE_API_KEY           API key to use; takes precedence over the stored credential
   SPINE_BASE_URL          API base URL (default: https://api.mythein.com)
   SPINE_CONSOLE_URL       Web console base URL (default: https://mythein.com)
-  SPINE_CREDENTIALS_FILE  Credentials file (default: ~/.spine/credentials.json)";
+  SPINE_CREDENTIALS_FILE  Credentials file (default: ~/.spine/credentials.json)
+  LANGFUSE_PUBLIC_KEY     Langfuse public key for 'spine task import langfuse'
+  LANGFUSE_SECRET_KEY     Langfuse secret key for 'spine task import langfuse'
+  LANGFUSE_HOST           Langfuse base URL (default: https://cloud.langfuse.com)
+  LANGSMITH_API_KEY       LangSmith API key for 'spine task import langsmith'
+  LANGSMITH_ENDPOINT      LangSmith API URL (default: https://api.smith.langchain.com)
+  HF_TOKEN                Hugging Face token for private or gated Hub datasets";
 
 const ENGINE_NOTE: &str = "\
 These commands use the training engine's part of the Spine API, which is \
@@ -355,6 +361,14 @@ pub enum TaskCommand {
         kind: FileKind,
     },
 
+    /// Import traces or a Hugging Face dataset into a task or a local JSONL file
+    ///
+    /// Provider credentials stay on this machine and are never sent to Spine.
+    /// Trace imports omit raw input/output prose by default for privacy; pass
+    /// --include-io to keep it.
+    #[command(subcommand)]
+    Import(Box<TaskImportCommand>),
+
     /// Download a task as a folder: task.json, data/ and knowledge/
     Download {
         #[arg(value_name = "TASK_ID")]
@@ -390,6 +404,208 @@ pub enum TaskCommand {
         /// Do not ask for confirmation
         #[arg(short = 'y', long)]
         yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TaskImportCommand {
+    /// Import traces, child spans and scores from a Langfuse project
+    #[command(group(ArgGroup::new("destination").required(true).multiple(true).args(["task_id", "output"])))]
+    Langfuse {
+        /// Task to upload the imported files to (optional when -o is given)
+        #[arg(value_name = "TASK_ID")]
+        task_id: Option<String>,
+
+        /// Write the normalized JSONL to a local file
+        #[arg(short = 'o', long, value_name = "PATH")]
+        output: Option<PathBuf>,
+
+        /// File name to use in data/ when uploading to a task (default: langfuse_traces.jsonl)
+        #[arg(long, value_name = "FILENAME")]
+        name: Option<String>,
+
+        /// Skip uploading the generated Markdown schema summary to knowledge/
+        #[arg(long)]
+        no_summary: bool,
+
+        /// Langfuse host URL (default: LANGFUSE_HOST or https://cloud.langfuse.com)
+        #[arg(long, value_name = "URL")]
+        host: Option<String>,
+
+        /// Langfuse public key (default: LANGFUSE_PUBLIC_KEY)
+        #[arg(long, value_name = "KEY")]
+        public_key: Option<String>,
+
+        /// Langfuse secret key (default: LANGFUSE_SECRET_KEY)
+        #[arg(long, value_name = "KEY")]
+        secret_key: Option<String>,
+
+        /// Only traces with this tag (repeatable)
+        #[arg(long, value_name = "TAG")]
+        tag: Vec<String>,
+
+        /// Only traces from this environment
+        #[arg(long, value_name = "ENV")]
+        environment: Option<String>,
+
+        /// Only traces with this trace name
+        #[arg(long, value_name = "NAME")]
+        trace_name: Option<String>,
+
+        /// Only traces for this user ID
+        #[arg(long, value_name = "ID")]
+        user_id: Option<String>,
+
+        /// Only traces for this session ID
+        #[arg(long, value_name = "ID")]
+        session_id: Option<String>,
+
+        /// Only traces at or after this UTC date or RFC 3339 timestamp
+        #[arg(long, value_name = "TIME")]
+        from: Option<String>,
+
+        /// Only traces before this UTC date or RFC 3339 timestamp
+        #[arg(long, value_name = "TIME")]
+        to: Option<String>,
+
+        /// Keep traces whose named score is at least VALUE, as KEY=NUMBER (repeatable)
+        #[arg(long, value_name = "KEY=VALUE")]
+        min_score: Vec<String>,
+
+        /// Keep only traces that have at least one score
+        #[arg(long)]
+        only_scored: bool,
+
+        /// Maximum number of traces to import (1 to 10000)
+        #[arg(long, default_value_t = 200, value_name = "N")]
+        limit: usize,
+
+        /// Include raw trace input, output and correction payloads (omitted by default)
+        #[arg(long)]
+        include_io: bool,
+
+        /// Skip fetching per-trace observations and scores detail
+        #[arg(long)]
+        no_observations: bool,
+    },
+
+    /// Import root runs, child spans and feedback from a LangSmith project
+    #[command(group(ArgGroup::new("destination").required(true).multiple(true).args(["task_id", "output"])))]
+    Langsmith {
+        /// Task to upload the imported files to (optional when -o is given)
+        #[arg(value_name = "TASK_ID")]
+        task_id: Option<String>,
+
+        /// Write the normalized JSONL to a local file
+        #[arg(short = 'o', long, value_name = "PATH")]
+        output: Option<PathBuf>,
+
+        /// File name to use in data/ when uploading to a task (default: langsmith_runs.jsonl)
+        #[arg(long, value_name = "FILENAME")]
+        name: Option<String>,
+
+        /// Skip uploading the generated Markdown schema summary to knowledge/
+        #[arg(long)]
+        no_summary: bool,
+
+        /// LangSmith API endpoint (default: LANGSMITH_ENDPOINT or https://api.smith.langchain.com)
+        #[arg(long, value_name = "URL")]
+        host: Option<String>,
+
+        /// LangSmith API key (default: LANGSMITH_API_KEY)
+        #[arg(long, value_name = "KEY")]
+        api_key: Option<String>,
+
+        /// LangSmith tracing project name or UUID
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+
+        /// Only runs with this tag (repeatable)
+        #[arg(long, value_name = "TAG")]
+        tag: Vec<String>,
+
+        /// LangSmith filter expression passed to /api/v1/runs/query
+        #[arg(long, value_name = "EXPR")]
+        filter: Option<String>,
+
+        /// Only runs at or after this UTC date or RFC 3339 timestamp
+        #[arg(long, value_name = "TIME")]
+        from: Option<String>,
+
+        /// Only runs before this UTC date or RFC 3339 timestamp
+        #[arg(long, value_name = "TIME")]
+        to: Option<String>,
+
+        /// Keep runs whose feedback score is at least VALUE, as KEY=NUMBER (repeatable)
+        #[arg(long, value_name = "KEY=VALUE")]
+        min_score: Vec<String>,
+
+        /// Keep only runs that have at least one feedback score
+        #[arg(long)]
+        only_scored: bool,
+
+        /// Maximum number of root runs to import (1 to 10000)
+        #[arg(long, default_value_t = 200, value_name = "N")]
+        limit: usize,
+
+        /// Include raw run inputs, outputs and corrections (omitted by default)
+        #[arg(long)]
+        include_io: bool,
+
+        /// Skip fetching child spans for each root run
+        #[arg(long)]
+        no_children: bool,
+    },
+
+    /// Import rows from a Hugging Face Hub dataset
+    #[command(
+        visible_alias = "huggingface",
+        group(ArgGroup::new("destination").required(true).multiple(true).args(["task_id", "output"]))
+    )]
+    Hf {
+        /// Hugging Face dataset identifier, for example gradiated/yoda
+        #[arg(value_name = "DATASET")]
+        dataset: String,
+
+        /// Task to upload the imported files to (optional when -o is given)
+        #[arg(value_name = "TASK_ID")]
+        task_id: Option<String>,
+
+        /// Write the imported JSONL to a local file
+        #[arg(short = 'o', long, value_name = "PATH")]
+        output: Option<PathBuf>,
+
+        /// File name to use in data/ when uploading to a task
+        #[arg(long, value_name = "FILENAME")]
+        name: Option<String>,
+
+        /// Skip uploading the generated Markdown dataset summary to knowledge/
+        #[arg(long)]
+        no_summary: bool,
+
+        /// Dataset configuration or subset name (auto-detected if omitted)
+        #[arg(long, value_name = "CONFIG")]
+        config: Option<String>,
+
+        /// Dataset split (default: train, or the first available split)
+        #[arg(long, value_name = "SPLIT")]
+        split: Option<String>,
+
+        /// Starting row offset (0-based)
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        offset: usize,
+
+        /// Maximum number of rows to import (1 to 50000)
+        #[arg(long, default_value_t = 1000, value_name = "N")]
+        limit: usize,
+
+        /// Datasets Server URL (default: HF_DATASETS_SERVER_URL or https://datasets-server.huggingface.co)
+        #[arg(long, value_name = "URL")]
+        host: Option<String>,
+
+        /// Hugging Face access token for private or gated datasets (default: HF_TOKEN)
+        #[arg(long, value_name = "TOKEN")]
+        token: Option<String>,
     },
 }
 

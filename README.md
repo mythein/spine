@@ -12,7 +12,7 @@ its command-line tool, `spine` (written in Rust, in `cli/`), and its Python SDK
 Guides and examples live in the
 [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
-<img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, listing a grocery chain's tasks and training runs, following a delivery-routing run from 41% to finished, and listing the trained models with the one that is served.">
+<img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, listing a grocery chain's tasks and training runs, watching a delivery-routing run in the live Braille training dashboard with score curves, throughput, checkpoints and events, and listing trained models.">
 
 ## Status
 
@@ -104,6 +104,9 @@ spine task create (--prompt TEXT | --goal TEXT) [--world-id ID]
 spine task info TASK_ID          A task and its files
 spine task update TASK_ID ...    Change its text ("" clears a field)
 spine task upload TASK_ID FILE... [--kind data|knowledge]
+spine task import langfuse [TASK_ID] [-o FILE] [--tag TAG]... [--min-score K=V]...
+spine task import langsmith [TASK_ID] [-o FILE] [--project PROJECT] [--min-score K=V]...
+spine task import hf DATASET [TASK_ID] [-o FILE] [--config CFG] [--split SPLIT]
 spine task download TASK_ID [-o DIR] [--force]
 spine task remove-file TASK_ID NAME [--kind data|knowledge]
 spine task delete TASK_ID [-y]
@@ -168,11 +171,17 @@ like `spine://<run-id>/weights/<name>` or
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/interface/runs.png" alt="The tasks and runs lists: three tasks with their files, and three runs, one training at 41%, one failed and one finished, each with a coloured status and a progress bar."></td>
-    <td width="50%"><img src=".github/assets/interface/watch-done.png" alt="A delivery-routing run followed to its end: a full green bar and the result in words."></td>
+    <td width="50%"><img src=".github/assets/interface/watch-live.png" alt="The live training watch dashboard: dual progress and budget bars, a Braille score curve comparing policy and selection against the baseline with the best marker, throughput strip, checkpoints table and timestamped events."></td>
   </tr>
   <tr>
     <td>Tasks, runs and models as lists.</td>
-    <td><code>/watch</code> follows a run to its end.</td>
+    <td><code>/watch</code> and <code>spine run watch</code> live dashboard.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src=".github/assets/interface/watch-done.png" alt="A finished delivery-routing run in the watch dashboard showing the complete 64-iteration curve rising from -944.0 to -812.0 (+100.0 vs baseline), checkpoints and final held-out evaluation."></td>
+  </tr>
+  <tr>
+    <td colspan="2">Completed run view with final evaluation, checkpoints and score trajectory.</td>
   </tr>
 </table>
 
@@ -186,11 +195,19 @@ like `spine://<run-id>/weights/<name>` or
   narrows as you type, ↑/↓ choose, Tab completes and Enter runs. A line
   without a slash runs as a `spine` command, such as `task list` or
   `run info RUN_ID`.
-- `/tasks`, `/runs` and `/models` show lists: each run's state in colour with
-  a progress bar, each model's result and whether it is served. The welcome
-  card counts the tasks, the runs under way and the models served.
-- `/watch RUN_ID` follows a run with a live progress bar until it ends.
-  Ctrl+C stops following; the run goes on.
+- `/tasks`, `/worlds`, `/runs` and `/models` show styled lists: each run's
+  state in colour with a progress bar, each model's result and whether it is
+  served. The welcome card counts the tasks, the runs under way and the models
+  served.
+- `/watch RUN_ID` (and interactive `spine run watch RUN_ID`) opens a
+  full-screen live training dashboard with iteration and GPU-hour budget bars,
+  a high-resolution Braille score chart (`policy`, `selection`, `baseline` and
+  `best`), a throughput (`ep/s`) strip, saved round checkpoints, and live
+  events. Press `q` to detach while the run continues, `c` to request
+  cancellation, `l` to inspect logs and results, or `?` for keys.
+- `/import-langfuse`, `/import-langsmith` and `/import-hf` pull traces or
+  dataset splits straight from Langfuse, LangSmith or Hugging Face into a task
+  with raw prompt/output redaction by default.
 - A command that asks before it deletes or stops something (`task delete`,
   `run cancel`, `model delete`, `checkpoint delete`) shows what it would do,
   and the interface asks: y and Enter go ahead, Enter or Esc keep it.
@@ -279,6 +296,23 @@ or TSV (with a comma, semicolon or tab), Excel (`.xlsx`), JSON and JSON Lines;
 documents as Markdown, Word (`.docx`) and text. Any other file is kept with the
 task and the upload says that its format is not read yet.
 
+You can also import traces, spans, scores and datasets directly from Langfuse,
+LangSmith or Hugging Face Datasets:
+
+```sh
+spine task import langfuse TASK_ID --tag routing --min-score success=0.8
+spine task import langsmith TASK_ID --project support-router --only-scored
+spine task import hf DATASET TASK_ID --split train --limit 1000
+```
+
+Provider credentials (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`,
+`LANGSMITH_API_KEY`, `HF_TOKEN`) stay on this machine and are never sent to
+Spine. Trace imports strip raw prompt and output text by default (keeping
+structural summaries, spans, metrics and scores; pass `--include-io` to keep
+raw text) and upload a normalized JSONL data file alongside a Markdown schema
+summary in `knowledge/`. Pass `-o FILE` without a `TASK_ID` to export locally
+without signing in.
+
 Files go straight from this machine to storage through a signed link; the API
 key is never sent there. `download` writes a folder with `task.json`, `data/`
 and `knowledge/`, and refuses a directory that already has something in it
@@ -291,23 +325,26 @@ same run in the web console: start it in one and follow it in the other.
 
 ```
 spine run start TASK_ID --max-gpu-hours 1 --watch
-[##############----------]  57%  Training
+spine run watch RUN_ID
 ```
 
 Leave `--profile` out (or pass `balanced`) for the default trade-off between
 training speed and thoroughness; use `--profile fast` for quicker iterations or
 `--profile thorough` for deeper optimization.
 
-`watch` asks every few seconds (`--interval`) and redraws one line: a bar, a
-percentage and what the run is doing (planning, preparing and validating the
-task environment, training, evaluating, packaging). When the run ends
-it prints the result: whether the model does better than your current method
-on scenarios it never trained on, both scores, the difference with its
-margin, and the GPU-hours used. If more detail is needed before a model can
-be trained, the result lists the questions; add the answers to the task and
-start a new run. `watch` exits 0 for a run that succeeded and 1 for one that
-failed or was cancelled. `cancel` stops a waiting run at once and a running
-one at its next step.
+In an interactive terminal, `watch` opens the full-screen live training
+dashboard with iteration and budget bars, a Braille score chart against the
+baseline, throughput (`ep/s`), saved checkpoints and live events (`q` detaches
+while the run continues; `c` requests cancellation; `l` toggles logs/details).
+When piped, scripted, or passed `-f json`, `watch` falls back to compact
+single-line progress or JSON. When the run ends it prints the result: whether
+the model does better than your current method on scenarios it never trained
+on, both scores, the difference with its margin, and the GPU-hours used. If
+more detail is needed before a model can be trained, the result lists the
+questions; add the answers to the task and start a new run. `watch` exits 0
+for a run that succeeded (or after detaching) and 1 for one that failed or was
+cancelled. `cancel` stops a waiting run at once and a running one at its next
+step.
 
 ### Models
 
@@ -404,12 +441,15 @@ task = client.create_task("Assign each order to a vehicle with less delay",
                           data=["orders.csv"], knowledge=["how-we-dispatch.md"])
 client.tasks(); client.task(task["id"])
 client.upload_file(task["id"], "returns.csv")          # kind="data" or "knowledge"
+client.import_langfuse(task["id"], tags=["routing"], only_scored=True)
+client.import_langsmith(task["id"], project="support-router")
+client.import_huggingface("org/dataset", task["id"], split="train", limit=500)
 client.download_task(task["id"], "dispatch")           # task.json, data/, knowledge/
 
 if client.training_open():
     run = client.start_run(task["id"], max_gpu_hours=1, profile="balanced")
     done = client.wait_run(run["id"], on_progress=lambda r: print(spine.progress_bar(r)))
-    done["status"], done["result"]                     # "succeeded", {"verdict": "better", ...}
+    done["status"], done["result"], done.get("metrics") # live curve, checkpoints, events
 client.runs(); client.run(run_id); client.cancel_run(run_id)
 
 model = client.model(done["model_id"])                 # training, evaluation, serving

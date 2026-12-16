@@ -14,6 +14,7 @@ use super::lists::{self, Table};
 use super::logo;
 use super::palette::COMMANDS;
 use super::theme::Theme;
+use super::watch;
 use crate::commands::run::{finished, percent, stage_label, status_label};
 use crate::output::cell;
 
@@ -23,11 +24,16 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     match &app.screen {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
+        Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
     }
 }
 
+pub(crate) fn spinner_frame(born: std::time::Instant) -> &'static str {
+    SPINNER[(born.elapsed().as_millis() / 80) as usize % SPINNER.len()]
+}
+
 fn spinner(app: &App) -> &'static str {
-    SPINNER[(app.born.elapsed().as_millis() / 80) as usize % SPINNER.len()]
+    spinner_frame(app.born)
 }
 
 fn width(text: &str) -> usize {
@@ -179,7 +185,7 @@ fn sign_in(frame: &mut Frame, app: &App, state: &SignIn, theme: &Theme) {
             let field = centred(body, 52, y, 3);
             let block = Block::bordered()
                 .border_type(BorderType::Rounded)
-                .border_style(theme.dim());
+                .border_style(theme.border());
             let inner = block.inner(field);
             frame.render_widget(block, field);
             let dots = "•".repeat(app.secret.text.chars().count());
@@ -466,7 +472,7 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
     }
 
     text.push(vec![]);
-    let border = theme.dim();
+    let border = theme.border();
     let mut lines = vec![Line::styled(format!("╭{}╮", "─".repeat(inner)), border)];
     let rows = text
         .len()
@@ -663,9 +669,15 @@ fn follow_lines(
         Span::raw("  "),
         Span::styled(format!("{label:<14} "), theme.bold()),
         Span::styled("━".repeat(filled), colour),
-        Span::styled("━".repeat(bar_w - filled), theme.dim()),
+        Span::styled("─".repeat(bar_w - filled), theme.track()),
         Span::styled(format!(" {pct:>3}%"), theme.ink()),
     ]));
+    if let Some(summary) = watch::compact_metrics_summary(run) {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(clip(&summary, room), theme.faint()),
+        ]));
+    }
     if let Some(message) = run
         .get("message")
         .and_then(Value::as_str)
@@ -847,7 +859,7 @@ fn input_box(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     }
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(theme.dim())
+        .border_style(theme.border())
         .title_bottom(Line::from(label).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1058,7 +1070,7 @@ fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme
                     let percent = (*percent).min(100) as usize;
                     let filled = percent * BAR / 100;
                     spans.push(Span::styled("━".repeat(filled), tone_style(*tone, theme)));
-                    spans.push(Span::styled("━".repeat(BAR - filled), theme.dim()));
+                    spans.push(Span::styled("─".repeat(BAR - filled), theme.track()));
                     spans.push(Span::styled(format!(" {percent:>3}%"), theme.faint()));
                     BAR + 5
                 }

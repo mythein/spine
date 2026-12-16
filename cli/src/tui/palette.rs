@@ -108,6 +108,27 @@ pub const COMMANDS: &[Command] = &[
         true,
     ),
     command(
+        "import-langfuse",
+        "<task-id>",
+        "Import Langfuse traces, spans and scores into a task",
+        Action::Spine(&["task", "import", "langfuse"]),
+        true,
+    ),
+    command(
+        "import-langsmith",
+        "<task-id>",
+        "Import LangSmith runs, spans and feedback into a task",
+        Action::Spine(&["task", "import", "langsmith"]),
+        true,
+    ),
+    command(
+        "import-hf",
+        "<dataset> <task-id>",
+        "Import a Hugging Face dataset split into a task",
+        Action::Spine(&["task", "import", "hf"]),
+        true,
+    ),
+    command(
         "balance",
         "",
         "Show the prepaid balance",

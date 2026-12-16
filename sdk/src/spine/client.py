@@ -25,6 +25,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -33,11 +34,18 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .auth import _Path, resolve_api_key
 from .config import resolve_base_url
 from .errors import APIError, AuthenticationError, SpineError
+from .imports import (
+    ImportResult,
+    import_huggingface as _import_huggingface,
+    import_langfuse as _import_langfuse,
+    import_langsmith as _import_langsmith,
+    serialize_jsonl,
+)
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -382,6 +390,140 @@ class Client:
             out.write("\n")
         return directory
 
+    def _upload_import_result(
+        self, task_id: str, result: ImportResult, *, include_summary: bool = True
+    ) -> ImportResult:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_path = os.path.join(tmp, result.data_filename)
+            with open(data_path, "w", encoding="utf-8") as handle:
+                handle.write(serialize_jsonl(result.records))
+            uploaded = [self.upload_file(task_id, data_path, kind="data", name=result.data_filename)]
+            if include_summary:
+                summary_path = os.path.join(tmp, result.summary_filename)
+                with open(summary_path, "w", encoding="utf-8") as handle:
+                    handle.write(result.summary_markdown)
+                uploaded.append(
+                    self.upload_file(task_id, summary_path, kind="knowledge", name=result.summary_filename)
+                )
+        result.files = uploaded
+        return result
+
+    def import_langfuse(
+        self,
+        task_id: str,
+        *,
+        public_key: Optional[str] = None,
+        secret_key: Optional[str] = None,
+        host: Optional[str] = None,
+        tags: Iterable[str] = (),
+        environment: Optional[str] = None,
+        trace_name: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        min_scores: Optional[Union[Mapping[str, float], Sequence[Tuple[str, float]]]] = None,
+        only_scored: bool = False,
+        limit: int = 200,
+        include_io: bool = False,
+        fetch_observations: bool = True,
+        file_name: Optional[str] = None,
+        include_summary: bool = True,
+        output: Optional[PathLike] = None,
+    ) -> ImportResult:
+        """Pull traces, spans and scores from Langfuse and upload them to a task."""
+        result = _import_langfuse(
+            public_key=public_key,
+            secret_key=secret_key,
+            host=host,
+            tags=tags,
+            environment=environment,
+            trace_name=trace_name,
+            user_id=user_id,
+            session_id=session_id,
+            from_time=from_time,
+            to_time=to_time,
+            min_scores=min_scores,
+            only_scored=only_scored,
+            limit=limit,
+            include_io=include_io,
+            fetch_observations=fetch_observations,
+            file_name=file_name,
+            output=output,
+            timeout=self.timeout,
+        )
+        return self._upload_import_result(task_id, result, include_summary=include_summary)
+
+    def import_langsmith(
+        self,
+        task_id: str,
+        *,
+        api_key: Optional[str] = None,
+        host: Optional[str] = None,
+        project: Optional[str] = None,
+        tags: Iterable[str] = (),
+        filter_expr: Optional[str] = None,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        min_scores: Optional[Union[Mapping[str, float], Sequence[Tuple[str, float]]]] = None,
+        only_scored: bool = False,
+        limit: int = 200,
+        include_io: bool = False,
+        fetch_children: bool = True,
+        file_name: Optional[str] = None,
+        include_summary: bool = True,
+        output: Optional[PathLike] = None,
+    ) -> ImportResult:
+        """Pull root runs, child spans and feedback from LangSmith and upload them to a task."""
+        result = _import_langsmith(
+            api_key=api_key,
+            host=host,
+            project=project,
+            tags=tags,
+            filter_expr=filter_expr,
+            from_time=from_time,
+            to_time=to_time,
+            min_scores=min_scores,
+            only_scored=only_scored,
+            limit=limit,
+            include_io=include_io,
+            fetch_children=fetch_children,
+            file_name=file_name,
+            output=output,
+            timeout=self.timeout,
+        )
+        return self._upload_import_result(task_id, result, include_summary=include_summary)
+
+    def import_huggingface(
+        self,
+        task_id: str,
+        dataset: str,
+        *,
+        config: Optional[str] = None,
+        split: Optional[str] = None,
+        offset: int = 0,
+        limit: int = 1000,
+        host: Optional[str] = None,
+        token: Optional[str] = None,
+        file_name: Optional[str] = None,
+        include_summary: bool = True,
+        output: Optional[PathLike] = None,
+    ) -> ImportResult:
+        """Import rows from a Hugging Face Hub dataset split and upload them to a task."""
+        result = _import_huggingface(
+            dataset,
+            config=config,
+            split=split,
+            offset=offset,
+            limit=limit,
+            host=host,
+            token=token,
+            file_name=file_name,
+            output=output,
+            timeout=self.timeout,
+        )
+        return self._upload_import_result(task_id, result, include_summary=include_summary)
+
     # -- training runs -----------------------------------------------------
 
     def runs(self, task_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -448,7 +590,13 @@ class Client:
         seen = None
         while True:
             run = self.run(run_id)
-            now = (run.get("status"), run.get("stage"), run.get("progress"), run.get("message"))
+            metrics = run.get("metrics")
+            metric_key = (
+                (metrics.get("iteration"), metrics.get("round"), len(metrics.get("history", [])))
+                if isinstance(metrics, dict)
+                else None
+            )
+            now = (run.get("status"), run.get("stage"), run.get("progress"), run.get("message"), metric_key)
             if now != seen and on_progress is not None:
                 on_progress(run)
             seen = now
@@ -769,6 +917,13 @@ _RUN_KEYS = (
 _RESULT_KEYS = (
     "verdict", "policy_score", "baseline_score", "difference", "margin", "scenarios", "gpu_hours", "cpu_hours", "reason",
 )
+_METRICS_INT_KEYS = ("iteration", "total_iterations", "round", "total_rounds", "episodes", "steps")
+_METRICS_NONNEG_NUM_KEYS = ("wall_seconds", "episodes_per_sec", "eta_seconds", "gpu_hours_used", "cpu_hours_used")
+_HISTORY_INT_KEYS = ("step", "round", "episodes")
+_HISTORY_NONNEG_NUM_KEYS = ("elapsed_seconds", "episodes_per_sec", "margin")
+_HISTORY_NUM_KEYS = ("policy_score", "baseline_score", "selection_score", "difference")
+_EVENT_KINDS = ("stage", "eval", "checkpoint", "status")
+_CHECKPOINT_NAME = re.compile(r"[A-Za-z0-9._-]+")
 _INTERNAL = re.compile(
     r"(?<![a-z0-9])(?:devices?|algorithms?|optimizers?|optimisers?|(?:rollout[_ -]?)?precision|"
     r"lanes?\.so|experience\.cpp|review\.json|lane[_ -]?dir|cuda|nvcc|nccl|nvfp4|bf16|fp32|fp64|"
@@ -818,6 +973,101 @@ def _public_task(value: Dict[str, Any]) -> Dict[str, Any]:
     return task
 
 
+def _nonneg_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _finite_num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _nonneg_num(value: Any) -> bool:
+    return _finite_num(value) and value >= 0
+
+
+def _valid_checkpoint_name(value: Any) -> bool:
+    return (isinstance(value, str) and 0 < len(value) <= 128 and value not in (".", "..")
+            and bool(_CHECKPOINT_NAME.fullmatch(value)) and _public_text(value))
+
+
+def _public_metrics(value: Dict[str, Any]) -> Dict[str, Any]:
+    clean: Dict[str, Any] = {}
+    for key in _METRICS_INT_KEYS:
+        if key in value and _nonneg_int(value[key]):
+            clean[key] = value[key]
+    for key in _METRICS_NONNEG_NUM_KEYS:
+        if key in value and _nonneg_num(value[key]):
+            clean[key] = value[key]
+    if "best" in value:
+        best = value["best"]
+        if isinstance(best, dict):
+            clean_best: Dict[str, Any] = {}
+            for key in ("round", "step"):
+                if key in best and _nonneg_int(best[key]):
+                    clean_best[key] = best[key]
+            for key in ("score", "difference"):
+                if key in best and _finite_num(best[key]):
+                    clean_best[key] = best[key]
+            if clean_best:
+                clean["best"] = clean_best
+        elif best is None:
+            clean["best"] = None
+    if isinstance(value.get("history"), list):
+        points: List[Dict[str, Any]] = []
+        for row in value["history"]:
+            if not isinstance(row, dict):
+                continue
+            point: Dict[str, Any] = {}
+            for key in _HISTORY_INT_KEYS:
+                if key in row and _nonneg_int(row[key]):
+                    point[key] = row[key]
+            for key in _HISTORY_NONNEG_NUM_KEYS:
+                if key in row and _nonneg_num(row[key]):
+                    point[key] = row[key]
+            for key in _HISTORY_NUM_KEYS:
+                if key in row and _finite_num(row[key]):
+                    point[key] = row[key]
+            if point:
+                points.append(point)
+        clean["history"] = points
+    if isinstance(value.get("checkpoints"), list):
+        checkpoints: List[Dict[str, Any]] = []
+        for row in value["checkpoints"]:
+            if not isinstance(row, dict):
+                continue
+            ckpt: Dict[str, Any] = {}
+            if "name" in row and _valid_checkpoint_name(row["name"]):
+                ckpt["name"] = row["name"]
+            for key in ("round", "step"):
+                if key in row and _nonneg_int(row[key]):
+                    ckpt[key] = row[key]
+            for key in ("score", "difference"):
+                if key in row and _finite_num(row[key]):
+                    ckpt[key] = row[key]
+            if "best" in row and isinstance(row["best"], bool):
+                ckpt["best"] = row["best"]
+            if "at" in row and _public_text(row["at"]):
+                ckpt["at"] = row["at"]
+            if ckpt:
+                checkpoints.append(ckpt)
+        clean["checkpoints"] = checkpoints
+    if isinstance(value.get("events"), list):
+        events: List[Dict[str, Any]] = []
+        for row in value["events"]:
+            if not isinstance(row, dict) or not _public_text(row.get("message")):
+                continue
+            event: Dict[str, Any] = {"message": row["message"]}
+            if "at" in row and _public_text(row["at"]):
+                event["at"] = row["at"]
+            if "elapsed_seconds" in row and _nonneg_num(row["elapsed_seconds"]):
+                event["elapsed_seconds"] = row["elapsed_seconds"]
+            if row.get("kind") in _EVENT_KINDS:
+                event["kind"] = row["kind"]
+            events.append(event)
+        clean["events"] = events
+    return clean
+
+
 def _public_run(value: Dict[str, Any]) -> Dict[str, Any]:
     run = _fields(value, _RUN_KEYS)
     for key in ("message", "stage", "status", "profile"):
@@ -834,6 +1084,11 @@ def _public_run(value: Dict[str, Any]) -> Dict[str, Any]:
         run["result"] = {k: v for k, v in clean.items() if not isinstance(v, str) or _public_text(v)}
     elif "result" in value:
         run["result"] = None
+    metrics = value.get("metrics")
+    if isinstance(metrics, dict):
+        run["metrics"] = _public_metrics(metrics)
+    elif "metrics" in value:
+        run["metrics"] = None
     return run
 
 

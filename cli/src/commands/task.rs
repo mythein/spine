@@ -12,20 +12,28 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::cli::{FileKind, TaskCommand, TaskFields};
+use crate::cli::{FileKind, TaskCommand, TaskFields, TaskImportCommand};
 use crate::commands::api_client;
 use crate::config::Settings;
 use crate::download::fetch_to_file;
 use crate::error::{CliError, Result};
 use crate::http::{decode, download_agent, parse_upload_url, public_text, ApiClient};
+use crate::imports::{
+    self, HuggingFaceOptions, ImportSource, ImportTarget, LangSmithOptions, LangfuseOptions,
+    ScoreThreshold, DEFAULT_HF_HOST, DEFAULT_LANGFUSE_HOST, DEFAULT_LANGSMITH_HOST,
+};
 use crate::output::{
     cell, format_size, format_time, note, object_rows, out, print_json, Format, TableView,
 };
 use crate::prompt::confirm;
 
 pub fn run(command: TaskCommand, format: Format, settings: &Settings) -> Result<()> {
+    if let TaskCommand::Import(import_command) = command {
+        return import(*import_command, format, settings);
+    }
     let client = api_client(settings)?;
     match command {
+        TaskCommand::Import(_) => unreachable!(),
         TaskCommand::List => list(&client, format),
         TaskCommand::Worlds => worlds(&client, format),
         TaskCommand::Create {
@@ -754,6 +762,316 @@ fn remove_file(
             "Removed {}/{name} from task {task_id}.",
             kind.as_str()
         )),
+    }
+    Ok(())
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn import(command: TaskImportCommand, format: Format, settings: &Settings) -> Result<()> {
+    let (source, target) = match command {
+        TaskImportCommand::Langfuse {
+            task_id,
+            output,
+            name,
+            no_summary,
+            host,
+            public_key,
+            secret_key,
+            tag,
+            environment,
+            trace_name,
+            user_id,
+            session_id,
+            from,
+            to,
+            min_score,
+            only_scored,
+            limit,
+            include_io,
+            no_observations,
+        } => {
+            let public_key = public_key
+                .or_else(|| env_nonempty("LANGFUSE_PUBLIC_KEY"))
+                .ok_or_else(|| {
+                    CliError::with_details(
+                        "Langfuse public key is missing",
+                        "Set LANGFUSE_PUBLIC_KEY or pass --public-key.",
+                    )
+                })?;
+            let secret_key = secret_key
+                .or_else(|| env_nonempty("LANGFUSE_SECRET_KEY"))
+                .ok_or_else(|| {
+                    CliError::with_details(
+                        "Langfuse secret key is missing",
+                        "Set LANGFUSE_SECRET_KEY or pass --secret-key.",
+                    )
+                })?;
+            let host = host
+                .or_else(|| env_nonempty("LANGFUSE_HOST"))
+                .unwrap_or_else(|| DEFAULT_LANGFUSE_HOST.to_string());
+            let from = from
+                .as_deref()
+                .map(|v| imports::normalize_timestamp(v, "--from"))
+                .transpose()?;
+            let to = to
+                .as_deref()
+                .map(|v| imports::normalize_timestamp(v, "--to"))
+                .transpose()?;
+            let min_scores = min_score
+                .iter()
+                .map(|raw| ScoreThreshold::parse(raw))
+                .collect::<Result<Vec<_>>>()?;
+            (
+                ImportSource::Langfuse(LangfuseOptions {
+                    host,
+                    public_key,
+                    secret_key,
+                    tags: tag,
+                    environment,
+                    trace_name,
+                    user_id,
+                    session_id,
+                    from,
+                    to,
+                    min_scores,
+                    only_scored,
+                    limit,
+                    include_io,
+                    fetch_observations: !no_observations,
+                }),
+                ImportTarget {
+                    task_id,
+                    output,
+                    file_name: name,
+                    include_summary: !no_summary,
+                },
+            )
+        }
+        TaskImportCommand::Langsmith {
+            task_id,
+            output,
+            name,
+            no_summary,
+            host,
+            api_key,
+            project,
+            tag,
+            filter,
+            from,
+            to,
+            min_score,
+            only_scored,
+            limit,
+            include_io,
+            no_children,
+        } => {
+            let api_key = api_key
+                .or_else(|| env_nonempty("LANGSMITH_API_KEY"))
+                .ok_or_else(|| {
+                    CliError::with_details(
+                        "LangSmith API key is missing",
+                        "Set LANGSMITH_API_KEY or pass --api-key.",
+                    )
+                })?;
+            let host = host
+                .or_else(|| env_nonempty("LANGSMITH_ENDPOINT"))
+                .unwrap_or_else(|| DEFAULT_LANGSMITH_HOST.to_string());
+            let from = from
+                .as_deref()
+                .map(|v| imports::normalize_timestamp(v, "--from"))
+                .transpose()?;
+            let to = to
+                .as_deref()
+                .map(|v| imports::normalize_timestamp(v, "--to"))
+                .transpose()?;
+            let min_scores = min_score
+                .iter()
+                .map(|raw| ScoreThreshold::parse(raw))
+                .collect::<Result<Vec<_>>>()?;
+            (
+                ImportSource::LangSmith(LangSmithOptions {
+                    host,
+                    api_key,
+                    project,
+                    tags: tag,
+                    filter,
+                    from,
+                    to,
+                    min_scores,
+                    only_scored,
+                    limit,
+                    include_io,
+                    fetch_children: !no_children,
+                }),
+                ImportTarget {
+                    task_id,
+                    output,
+                    file_name: name,
+                    include_summary: !no_summary,
+                },
+            )
+        }
+        TaskImportCommand::Hf {
+            dataset,
+            task_id,
+            output,
+            name,
+            no_summary,
+            config,
+            split,
+            offset,
+            limit,
+            host,
+            token,
+        } => {
+            let host = host
+                .or_else(|| env_nonempty("HF_DATASETS_SERVER_URL"))
+                .unwrap_or_else(|| DEFAULT_HF_HOST.to_string());
+            let token = token.or_else(|| env_nonempty("HF_TOKEN"));
+            (
+                ImportSource::HuggingFace(HuggingFaceOptions {
+                    host,
+                    dataset,
+                    config,
+                    split,
+                    offset,
+                    limit,
+                    token,
+                }),
+                ImportTarget {
+                    task_id,
+                    output,
+                    file_name: name,
+                    include_summary: !no_summary,
+                },
+            )
+        }
+    };
+
+    if let Some(name) = &target.file_name {
+        if !plain_name(name) {
+            return Err(CliError::with_details(
+                "Invalid --name",
+                format!("'{name}' must be a plain file name with no slashes."),
+            ));
+        }
+    }
+    // Check Spine credentials before pulling external data when uploading to a task.
+    let client = match &target.task_id {
+        Some(_) => Some(api_client(settings)?),
+        None => None,
+    };
+
+    let bundle = imports::fetch(&source, target.file_name.as_deref())?;
+    if !plain_name(&bundle.data_filename) || !plain_name(&bundle.summary_filename) {
+        return Err(CliError::with_details(
+            "Invalid imported file name",
+            "Pass a plain file name with --name (for example traces.jsonl).",
+        ));
+    }
+    let jsonl_body = imports::serialize_jsonl(&bundle.records);
+
+    let mut written_path: Option<String> = None;
+    if let Some(path) = &target.output {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CliError::with_details(
+                    "Could not create the output directory",
+                    format!("{}: {e}", parent.display()),
+                )
+            })?;
+        }
+        std::fs::write(path, &jsonl_body).map_err(|e| {
+            CliError::with_details(
+                "Could not write the imported file",
+                format!("{}: {e}", path.display()),
+            )
+        })?;
+        written_path = Some(path.display().to_string());
+    }
+
+    let mut uploaded_files = Vec::new();
+    if let (Some(client), Some(task_id)) = (&client, &target.task_id) {
+        let dir = tempfile::tempdir().map_err(|e| {
+            CliError::with_details("Could not create a temporary directory", e.to_string())
+        })?;
+        let data_path = dir.path().join(&bundle.data_filename);
+        std::fs::write(&data_path, &jsonl_body).map_err(|e| {
+            CliError::with_details("Could not stage the imported JSONL", e.to_string())
+        })?;
+        let data_file = local(&data_path)?;
+        let agent = download_agent();
+        note(format!(
+            "Uploading {} ({}) to data/",
+            data_file.name,
+            format_size(data_file.size)
+        ));
+        uploaded_files.push(upload_one(
+            client,
+            &agent,
+            task_id,
+            &data_file,
+            FileKind::Data,
+        )?);
+
+        if target.include_summary {
+            let summary_path = dir.path().join(&bundle.summary_filename);
+            std::fs::write(&summary_path, &bundle.summary_markdown).map_err(|e| {
+                CliError::with_details("Could not stage the import summary", e.to_string())
+            })?;
+            let summary_file = local(&summary_path)?;
+            note(format!(
+                "Uploading {} ({}) to knowledge/",
+                summary_file.name,
+                format_size(summary_file.size)
+            ));
+            uploaded_files.push(upload_one(
+                client,
+                &agent,
+                task_id,
+                &summary_file,
+                FileKind::Knowledge,
+            )?);
+        }
+    }
+
+    match format {
+        Format::Json => {
+            let mut result = Map::new();
+            result.insert("source".into(), json!(bundle.source));
+            result.insert("records".into(), json!(bundle.records.len()));
+            result.insert("stats".into(), bundle.stats);
+            if let Some(tid) = &target.task_id {
+                result.insert("task_id".into(), json!(tid));
+                result.insert("files".into(), Value::Array(uploaded_files));
+            }
+            if let Some(path) = written_path {
+                result.insert("output".into(), json!(path));
+            }
+            print_json(&Value::Object(result));
+        }
+        Format::Table => {
+            let count = bundle.records.len();
+            if let Some(tid) = &target.task_id {
+                out(format!(
+                    "Imported {count} record(s) from {} and uploaded {} file(s) to task {tid}.",
+                    bundle.source,
+                    uploaded_files.len()
+                ));
+            }
+            if let Some(path) = written_path {
+                out(format!(
+                    "Wrote {count} record(s) from {} to {path}.",
+                    bundle.source
+                ));
+            }
+        }
     }
     Ok(())
 }

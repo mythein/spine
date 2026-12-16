@@ -7,6 +7,7 @@ mod credentials;
 mod download;
 mod error;
 mod http;
+mod imports;
 mod output;
 mod paths;
 mod prompt;
