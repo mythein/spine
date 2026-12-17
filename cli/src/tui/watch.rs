@@ -451,33 +451,23 @@ pub fn compact_metrics_summary(run: &Value) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
-    Empty = 0,
-    Baseline = 1,
-    Selection = 2,
-    Policy = 3,
-    Best = 4,
+    Baseline = 0,
+    Selection = 1,
+    Policy = 2,
+    Best = 3,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BrailleCell {
-    mask: u8,
-    layer: Layer,
-}
-
-impl Default for BrailleCell {
-    fn default() -> Self {
-        Self {
-            mask: 0,
-            layer: Layer::Empty,
-        }
-    }
+    /// Separate 2×4 Braille bitmasks per series layer so overlapping series inside one
+    /// character cell never bleed dots into another layer's colour.
+    masks: [u8; 4],
 }
 
 struct BrailleCanvas {
     cols: usize,
     rows: usize,
     cells: Vec<BrailleCell>,
-    best_marker: Option<(usize, usize)>,
 }
 
 impl BrailleCanvas {
@@ -486,7 +476,6 @@ impl BrailleCanvas {
             cols,
             rows,
             cells: vec![BrailleCell::default(); cols * rows],
-            best_marker: None,
         }
     }
 
@@ -507,52 +496,24 @@ impl BrailleCanvas {
         let sx = px % 2;
         let sy = py % 4;
         let cell = &mut self.cells[cy * self.cols + cx];
-        cell.mask |= BRAILLE_BITS[sx][sy];
-        if layer >= cell.layer {
-            cell.layer = layer;
-        }
+        cell.masks[layer as usize] |= BRAILLE_BITS[sx][sy];
     }
 
+    /// Highlight the best checkpoint with a crisp 2×2 Braille beacon anchored on `(px, py)`
+    /// inside its own cell so it sits flush on the curve peak at subpixel accuracy.
     fn mark_best(&mut self, px: usize, py: usize) {
         if px >= self.pixel_w() || py >= self.pixel_h() {
             return;
         }
-        self.set(px, py, Layer::Best);
-        self.best_marker = Some((px / 2, py / 4));
-    }
-
-    /// Bresenham subpixel line between two points; `stride = 1` solid, `stride = 2` dotted.
-    fn line(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, layer: Layer, stride: usize) {
-        let mut x = x0 as isize;
-        let mut y = y0 as isize;
-        let end_x = x1 as isize;
-        let end_y = y1 as isize;
-        let dx = (end_x - x).abs();
-        let sx = if x < end_x { 1 } else { -1 };
-        let dy = -(end_y - y).abs();
-        let sy = if y < end_y { 1 } else { -1 };
-        let mut err = dx + dy;
-        let mut step = 0usize;
-        let stride = stride.max(1);
-        loop {
-            if step.is_multiple_of(stride) {
-                self.set(x as usize, y as usize, layer);
-            }
-            if x == end_x && y == end_y {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y += sy;
-            }
-            step += 1;
-        }
-        self.set(x1, y1, layer);
+        let cx = px / 2;
+        let cy = py / 4;
+        let sy = py % 4;
+        let sy_pair = if sy > 0 { sy - 1 } else { 1 };
+        let cell = &mut self.cells[cy * self.cols + cx];
+        cell.masks[Layer::Best as usize] |= BRAILLE_BITS[0][sy]
+            | BRAILLE_BITS[1][sy]
+            | BRAILLE_BITS[0][sy_pair]
+            | BRAILLE_BITS[1][sy_pair];
     }
 
     fn horizontal_dotted(&mut self, py: usize, layer: Layer, stride: usize) {
@@ -569,23 +530,33 @@ impl BrailleCanvas {
             let mut cur_style: Option<Style> = None;
             let mut buf = String::new();
             for cx in 0..self.cols {
-                let (ch, style) = if self.best_marker == Some((cx, cy)) {
-                    ('•', theme.green().add_modifier(Modifier::BOLD))
+                let cell = self.cells[cy * self.cols + cx];
+                let (ch, style) = if cell.masks[Layer::Best as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Best as usize]))
+                            .unwrap_or(' '),
+                        theme.green().add_modifier(Modifier::BOLD),
+                    )
+                } else if cell.masks[Layer::Policy as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Policy as usize]))
+                            .unwrap_or(' '),
+                        theme.accent(),
+                    )
+                } else if cell.masks[Layer::Selection as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Selection as usize]))
+                            .unwrap_or(' '),
+                        theme.orange(),
+                    )
+                } else if cell.masks[Layer::Baseline as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Baseline as usize]))
+                            .unwrap_or(' '),
+                        theme.dim(),
+                    )
                 } else {
-                    let cell = self.cells[cy * self.cols + cx];
-                    if cell.mask == 0 {
-                        (' ', Style::new())
-                    } else {
-                        let ch = char::from_u32(0x2800 + u32::from(cell.mask)).unwrap_or(' ');
-                        let style = match cell.layer {
-                            Layer::Empty => Style::new(),
-                            Layer::Baseline => theme.dim(),
-                            Layer::Selection => theme.orange(),
-                            Layer::Policy => theme.accent(),
-                            Layer::Best => theme.green().add_modifier(Modifier::BOLD),
-                        };
-                        (ch, style)
-                    }
+                    (' ', Style::new())
                 };
                 if cur_style == Some(style) {
                     buf.push(ch);
@@ -616,7 +587,7 @@ impl BrailleCanvas {
 pub fn draw(frame: &mut Frame, state: &WatchState, theme: &Theme, spinner: &str) {
     let outer = frame.area();
     let pad_top = u16::from(outer.height >= 20);
-    let pad_bottom = u16::from(outer.height >= 28);
+    let pad_bottom = u16::from(outer.height >= 36);
     let pad_x = if outer.width >= 24 { 2 } else { 0 };
     let area = Rect {
         x: outer.x + pad_x,
@@ -643,11 +614,13 @@ pub fn draw(frame: &mut Frame, state: &WatchState, theme: &Theme, spinner: &str)
     let show_bars = has_bar_two(state);
     let bars_height: u16 = if show_bars { 2 } else { 1 };
     let gap_a: u16 = u16::from(area.height >= 22);
-    let gap_b: u16 = u16::from(area.height >= 24);
+    let gap_b: u16 = u16::from(area.height >= 36);
     let gap_c: u16 = u16::from(area.height >= 20);
-    let bottom_h: u16 = if area.height >= 26 {
+    let bottom_h: u16 = if area.height >= 34 {
         7
-    } else if area.height >= 22 {
+    } else if area.height >= 24 {
+        6
+    } else if area.height >= 20 {
         5
     } else {
         0
@@ -1226,13 +1199,7 @@ fn draw_score_chart(frame: &mut Frame, metrics: &RunMetrics, area: Rect, theme: 
     }
     let raw_min = y_vals.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = y_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let (y_min, y_max) = if (raw_max - raw_min).abs() < 1e-9 {
-        let pad = raw_max.abs().max(1.0) * 0.1;
-        (raw_min - pad, raw_max + pad)
-    } else {
-        let pad = (raw_max - raw_min) * 0.07;
-        (raw_min - pad, raw_max + pad)
-    };
+    let (y_min, y_max) = nice_y_bounds(raw_min, raw_max);
 
     // Determine X domain and axis label.
     let uses_step =
@@ -1301,28 +1268,44 @@ fn draw_score_chart(frame: &mut Frame, metrics: &RunMetrics, area: Rect, theme: 
         ((1.0 - norm) * (ph - 1) as f64).round() as usize
     };
 
-    // 1. Baseline horizontal dotted reference line.
+    // 1. Baseline horizontal dotted reference line (1 dot per cell column).
     if let Some(base) = metrics.history.iter().rev().find_map(|p| p.baseline_score) {
-        canvas.horizontal_dotted(map_y(base), Layer::Baseline, 4);
+        canvas.horizontal_dotted(map_y(base), Layer::Baseline, 2);
     }
 
-    // 2. Selection score series (warm orange).
-    let selection_pts: Vec<(usize, usize)> = metrics
+    // 2. Selection score series (warm orange, continuous smooth curve).
+    let selection_pts: Vec<(f64, f64)> = metrics
         .history
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| p.selection_score.map(|y| (map_x(x_of(i, p)), map_y(y))))
+        .filter_map(|(i, p)| p.selection_score.map(|y| (x_of(i, p), y)))
         .collect();
-    draw_series(&mut canvas, &selection_pts, Layer::Selection, true);
+    draw_series_smooth(
+        &mut canvas,
+        &selection_pts,
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+        Layer::Selection,
+    );
 
-    // 3. Policy score series (accent cyan/blue).
-    let policy_pts: Vec<(usize, usize)> = metrics
+    // 3. Policy score series (accent cyan/blue, continuous smooth curve).
+    let policy_pts: Vec<(f64, f64)> = metrics
         .history
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| p.policy_score.map(|y| (map_x(x_of(i, p)), map_y(y))))
+        .filter_map(|(i, p)| p.policy_score.map(|y| (x_of(i, p), y)))
         .collect();
-    draw_series(&mut canvas, &policy_pts, Layer::Policy, false);
+    draw_series_smooth(
+        &mut canvas,
+        &policy_pts,
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+        Layer::Policy,
+    );
 
     // 4. Best score green marker dot.
     if let Some(best) = &metrics.best {
@@ -1370,10 +1353,8 @@ fn draw_score_chart(frame: &mut Frame, metrics: &RunMetrics, area: Rect, theme: 
     }
     frame.render_widget(Paragraph::new(combined), plot_area);
 
-    // Render X-axis row: 0 ... iteration ... total
-    let left_x = format!("{}", x_min as u64);
-    let right_x = format!("{}", x_max.round() as u64);
-    let x_row = build_axis_row(gutter, plot_cols, &left_x, x_axis_name, &right_x, theme);
+    // Render X-axis row: 0 ... quarter ticks ... iteration ... total
+    let x_row = build_axis_row(gutter, plot_cols, x_min, x_max, x_axis_name, theme);
     frame.render_widget(Paragraph::new(x_row), x_axis_area);
 
     // Render optional bottom mini bar strip (ep/s or gain).
@@ -1384,25 +1365,140 @@ fn draw_score_chart(frame: &mut Frame, metrics: &RunMetrics, area: Rect, theme: 
     }
 }
 
-fn draw_series(canvas: &mut BrailleCanvas, pts: &[(usize, usize)], layer: Layer, dotted: bool) {
+fn nice_step(range: f64, target_steps: f64) -> f64 {
+    let rough = (range / target_steps).max(1e-9);
+    let exp = rough.log10().floor();
+    let base = 10.0_f64.powf(exp);
+    let frac = rough / base;
+    let nice = if frac <= 1.0 {
+        1.0
+    } else if frac <= 2.0 {
+        2.0
+    } else if frac <= 2.5 {
+        2.5
+    } else if frac <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * base
+}
+
+fn nice_y_bounds(raw_min: f64, raw_max: f64) -> (f64, f64) {
+    let span = raw_max - raw_min;
+    if span.abs() < 1e-9 {
+        let pad = raw_max.abs().max(1.0) * 0.1;
+        let step = nice_step(pad * 2.0, 2.0);
+        let lo = ((raw_min - pad) / step).floor() * step;
+        let hi = ((raw_max + pad) / step).ceil() * step;
+        return (lo, hi);
+    }
+    let step = nice_step(span, 7.5);
+    let mut lo = (raw_min / step).floor() * step;
+    let mut hi = (raw_max / step).ceil() * step;
+    if raw_min - lo < step * 0.05 {
+        lo -= step;
+    }
+    if hi - raw_max < step * 0.05 {
+        hi += step;
+    }
+    // Keep an even number of intervals so the midpoint tick is also a clean round value.
+    let steps = ((hi - lo) / step).round() as i64;
+    if steps % 2 != 0 {
+        hi += step;
+    }
+    (lo, hi)
+}
+
+/// Column-continuous floating-point curve sampling: evaluates exact linear interpolation at
+/// every horizontal Braille subpixel so lines are crisp, 1-dot wide, and never break into
+/// disconnected scatter dots on dense histories.
+#[allow(clippy::too_many_arguments)]
+fn draw_series_smooth(
+    canvas: &mut BrailleCanvas,
+    pts: &[(f64, f64)],
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    layer: Layer,
+) {
     if pts.is_empty() {
         return;
     }
-    if pts.len() == 1 {
-        canvas.set(pts[0].0, pts[0].1, layer);
+    let pw = canvas.pixel_w();
+    let ph = canvas.pixel_h();
+    if pw == 0 || ph == 0 {
         return;
     }
-    let stride = if dotted { 2 } else { 1 };
-    let dense = pts.len() > canvas.pixel_w() / 2;
-    for pair in pts.windows(2) {
-        let (x0, y0) = pair[0];
-        let (x1, y1) = pair[1];
-        if dense {
-            canvas.set(x0, y0, layer);
-            canvas.set(x1, y1, layer);
-        } else {
-            canvas.line(x0, y0, x1, y1, layer, stride);
+    let x_span = (x_max - x_min).max(1e-9);
+    let y_span = (y_max - y_min).max(1e-9);
+    let map_x = |x: f64| -> usize {
+        let t = ((x - x_min) / x_span).clamp(0.0, 1.0);
+        (t * pw.saturating_sub(1) as f64).round() as usize
+    };
+    let map_y = |y: f64| -> usize {
+        let norm = ((y - y_min) / y_span).clamp(0.0, 1.0);
+        ((1.0 - norm) * ph.saturating_sub(1) as f64).round() as usize
+    };
+
+    if pts.len() == 1 {
+        canvas.set(map_x(pts[0].0), map_y(pts[0].1), layer);
+        return;
+    }
+
+    let mut sorted: Vec<(f64, f64)> = pts.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let px_start = map_x(sorted[0].0);
+    let px_end = map_x(sorted[sorted.len() - 1].0);
+    if px_start == px_end {
+        for &(_, y) in &sorted {
+            canvas.set(px_start, map_y(y), layer);
         }
+        return;
+    }
+
+    let denom = pw.saturating_sub(1).max(1) as f64;
+    let mut seg = 0usize;
+    let mut prev_py: Option<usize> = None;
+
+    for px in px_start..=px_end {
+        let x = if px == px_start {
+            sorted[0].0
+        } else if px == px_end {
+            sorted[sorted.len() - 1].0
+        } else {
+            x_min + (px as f64 / denom) * x_span
+        };
+        while seg + 1 < sorted.len() - 1 && sorted[seg + 1].0 < x {
+            seg += 1;
+        }
+        let (x0, y0) = sorted[seg];
+        let (x1, y1) = sorted[seg + 1];
+        let y = if (x1 - x0).abs() < 1e-12 {
+            y1
+        } else {
+            let alpha = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            y0 + alpha * (y1 - y0)
+        };
+        let py = map_y(y);
+
+        if let Some(p0) = prev_py {
+            if p0.abs_diff(py) > 1 {
+                let mid = (p0 + py) / 2;
+                let (lo1, hi1) = if p0 < mid { (p0, mid) } else { (mid, p0) };
+                for yy in lo1..=hi1 {
+                    canvas.set(px.saturating_sub(1), yy, layer);
+                }
+                let (lo2, hi2) = if mid < py { (mid, py) } else { (py, mid) };
+                for yy in lo2..=hi2 {
+                    canvas.set(px, yy, layer);
+                }
+            }
+        }
+        canvas.set(px, py, layer);
+        prev_py = Some(py);
     }
 }
 
@@ -1530,36 +1626,61 @@ fn build_legend(metrics: &RunMetrics, max_width: usize, theme: &Theme) -> Line<'
 fn build_axis_row(
     gutter: usize,
     plot_cols: usize,
-    left: &str,
-    center: &str,
-    right: &str,
+    x_min: f64,
+    x_max: f64,
+    center_label: &str,
     theme: &Theme,
 ) -> Line<'static> {
-    let left_w = width(left);
-    let center_w = width(center);
-    let right_w = width(right);
-    if left_w + center_w + right_w + 4 <= plot_cols {
-        let center_start = (plot_cols.saturating_sub(center_w)) / 2;
-        let gap1 = center_start.saturating_sub(left_w).max(1);
-        let used = left_w + gap1 + center_w;
-        let gap2 = plot_cols.saturating_sub(used + right_w).max(1);
-        Line::from(vec![
-            Span::raw(" ".repeat(gutter)),
-            Span::styled(left.to_string(), theme.dim()),
-            Span::raw(" ".repeat(gap1)),
-            Span::styled(center.to_string(), theme.dim()),
-            Span::raw(" ".repeat(gap2)),
-            Span::styled(right.to_string(), theme.dim()),
-        ])
-    } else {
-        let gap = plot_cols.saturating_sub(left_w + right_w).max(1);
-        Line::from(vec![
-            Span::raw(" ".repeat(gutter)),
-            Span::styled(left.to_string(), theme.dim()),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(right.to_string(), theme.dim()),
-        ])
+    let left = format!("{}", x_min.round() as u64);
+    let right = format!("{}", x_max.round() as u64);
+    let mut row = vec![' '; plot_cols];
+
+    let place = |buf: &mut [char], start: usize, text: &str| {
+        for (i, ch) in text.chars().enumerate() {
+            if let Some(slot) = buf.get_mut(start + i) {
+                *slot = ch;
+            }
+        }
+    };
+
+    let left_w = left.chars().count();
+    let right_w = right.chars().count();
+    let center_w = center_label.chars().count();
+
+    place(&mut row, 0, &left);
+    if right_w <= plot_cols {
+        place(&mut row, plot_cols.saturating_sub(right_w), &right);
     }
+
+    if left_w + center_w + right_w + 4 <= plot_cols {
+        let center_start = plot_cols.saturating_sub(center_w) / 2;
+        place(&mut row, center_start, center_label);
+
+        // Place clean quarter landmarks (25% and 75%) when there is ample horizontal room.
+        let total = x_max.round() as u64;
+        if plot_cols >= 56 && x_min == 0.0 && total >= 8 {
+            let q1 = format!("{}", (x_max * 0.25).round() as u64);
+            let q3 = format!("{}", (x_max * 0.75).round() as u64);
+            let q1_w = q1.chars().count();
+            let q3_w = q3.chars().count();
+            let q1_pos = (plot_cols / 4).saturating_sub(q1_w / 2);
+            let q3_pos = (plot_cols * 3 / 4).saturating_sub(q3_w / 2);
+            if q1_pos > left_w + 2 && q1_pos + q1_w + 2 < center_start {
+                place(&mut row, q1_pos, &q1);
+            }
+            if q3_pos > center_start + center_w + 2
+                && q3_pos + q3_w + 2 < plot_cols.saturating_sub(right_w)
+            {
+                place(&mut row, q3_pos, &q3);
+            }
+        }
+    }
+
+    let axis_text: String = row.into_iter().collect();
+    Line::from(vec![
+        Span::raw(" ".repeat(gutter)),
+        Span::styled(axis_text, theme.dim()),
+    ])
 }
 
 struct MiniStrip {
@@ -1591,11 +1712,21 @@ fn detect_mini_strip(
                     .map(|(_, v)| *v)
             })
             .unwrap_or(0.0);
+        let min_pos = eps_pts
+            .iter()
+            .filter_map(|(_, v)| (*v > 0.0).then_some(*v))
+            .fold(f64::INFINITY, f64::min);
+        let max_pos = eps_pts.iter().map(|(_, v)| *v).fold(0.0_f64, f64::max);
+        let floor = if min_pos.is_finite() && max_pos > min_pos * 1.02 {
+            (min_pos * 0.80).floor()
+        } else {
+            0.0
+        };
         return Some(MiniStrip {
             label: "ep/s",
             points: eps_pts,
             right_label: format!("{} ep/s", fmt_rate(latest)),
-            floor: 0.0,
+            floor,
         });
     }
 
@@ -1673,7 +1804,7 @@ fn draw_mini_strip(
 
     let line = Line::from(vec![
         Span::styled(format!(" {:>label_w$} ", strip.label), theme.dim()),
-        Span::styled(bars, theme.dim()),
+        Span::styled(bars, theme.border()),
         Span::raw("  "),
         Span::styled(strip.right_label.clone(), theme.faint()),
     ]);
@@ -1801,8 +1932,8 @@ fn draw_pipeline_panel(
 }
 
 fn draw_bottom_split(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
-    let ckpt_w = (area.width * 36 / 100)
-        .max(26)
+    let ckpt_w = (area.width * 34 / 100)
+        .clamp(26, 38)
         .min(area.width.saturating_sub(24));
     let [left, _, right] = Layout::horizontal([
         Constraint::Length(ckpt_w),
@@ -1855,6 +1986,9 @@ fn draw_checkpoints_box(frame: &mut Frame, state: &WatchState, area: Rect, theme
         theme.dim(),
     ));
 
+    let use_fixed_tenths = ckpts
+        .iter()
+        .any(|c| c.score.is_some_and(|s| s.abs() >= 10.0 && s.abs() < 1000.0));
     let max_rows = inner.height.saturating_sub(1) as usize;
     let start = ckpts.len().saturating_sub(max_rows);
     for row in &ckpts[start..] {
@@ -1868,7 +2002,19 @@ fn draw_checkpoints_box(frame: &mut Frame, state: &WatchState, area: Rect, theme
         let mut spans = if show_diff {
             let diff_str = row
                 .difference
-                .map(fmt_signed)
+                .map(|d| {
+                    if use_fixed_tenths && d.abs() < 1000.0 {
+                        if d > 0.0 {
+                            format!("+{d:.1}")
+                        } else if d < 0.0 {
+                            format!("{d:.1}")
+                        } else {
+                            "0.0".to_string()
+                        }
+                    } else {
+                        fmt_signed(d)
+                    }
+                })
                 .unwrap_or_else(|| "-".to_string());
             let diff_style = if row.best {
                 theme.green()
@@ -2715,13 +2861,30 @@ mod tests {
     }
 
     #[test]
-    fn braille_canvas_maps_subpixels_to_exact_unicode_dots() {
-        let mut canvas = BrailleCanvas::new(1, 1);
+    fn braille_canvas_maps_subpixels_and_isolates_layers() {
+        let mut canvas = BrailleCanvas::new(2, 1);
+        // Same-layer dots combine cleanly in cell (0, 0).
         canvas.set(0, 0, Layer::Policy);
-        canvas.set(1, 3, Layer::Best);
+        canvas.set(1, 3, Layer::Policy);
+        // Higher-priority layer in cell (1, 0) renders only its own dots (no color bleeding).
+        canvas.set(2, 0, Layer::Selection);
+        canvas.set(3, 3, Layer::Policy);
+
         let lines = canvas.into_lines(&Theme::truecolor());
-        let expected = char::from_u32(0x2800 + 0x01 + 0x80).unwrap();
-        assert_eq!(lines[0].spans[0].content, expected.to_string());
+        let expected_cell0 = char::from_u32(0x2800 + 0x01 + 0x80).unwrap();
+        let expected_cell1 = char::from_u32(0x2800 + 0x80).unwrap();
+        assert_eq!(
+            lines[0].spans[0].content,
+            format!("{expected_cell0}{expected_cell1}")
+        );
+    }
+
+    #[test]
+    fn nice_y_bounds_snaps_to_clean_round_intervals() {
+        let (lo, hi) = nice_y_bounds(-952.0, -812.0);
+        assert_eq!(lo, -960.0);
+        assert_eq!(hi, -800.0);
+        assert_eq!((lo + hi) / 2.0, -880.0);
     }
 
     #[test]

@@ -204,6 +204,9 @@ pub struct Running {
     /// answer them, so the interface asks it instead and runs the command again with -y.
     words: Vec<String>,
     asked: Option<String>,
+    /// Indices in `App::items` of lines emitted on stderr by this job; kept as muted notes
+    /// on success and promoted to errors if the command exits with a non-zero status.
+    stderr_items: Vec<usize>,
 }
 
 /// A command waiting for a yes: run again with -y if it comes.
@@ -378,17 +381,24 @@ impl App {
                     running.asked = Some(question);
                 } else if running.list.is_some() && !error {
                     running.printed.push(text);
+                } else if error {
+                    running.stderr_items.push(self.items.len());
+                    self.items.push(Item::Line(Tone::Note, text));
                 } else {
-                    self.items.push(Item::Line(
-                        if error { Tone::Error } else { Tone::Out },
-                        text,
-                    ));
+                    self.items.push(Item::Line(Tone::Out, text));
                 }
             }
             Msg::Exited { job, code } => {
                 let Some(running) = self.running.take_if(|running| running.job == job) else {
                     return;
                 };
+                if code != 0 && code != 130 {
+                    for idx in &running.stderr_items {
+                        if let Some(Item::Line(tone, _)) = self.items.get_mut(*idx) {
+                            *tone = Tone::Error;
+                        }
+                    }
+                }
                 self.refresh_profile();
                 if code == 130 {
                     self.items.push(Item::Line(Tone::Note, "Stopped.".into()));
@@ -656,6 +666,9 @@ impl App {
             KeyCode::Char('l') if ctrl => {
                 self.items.clear();
                 self.scroll = 0;
+                if let Some(running) = &mut self.running {
+                    running.stderr_items.clear();
+                }
             }
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
@@ -859,6 +872,9 @@ impl App {
             Action::Clear => {
                 self.items.clear();
                 self.scroll = 0;
+                if let Some(running) = &mut self.running {
+                    running.stderr_items.clear();
+                }
             }
             Action::Help => self.items.push(Item::Help),
             Action::Quit => self.quit = true,
@@ -916,6 +932,7 @@ impl App {
             printed: Vec::new(),
             words: asked_as,
             asked: None,
+            stderr_items: Vec::new(),
         });
     }
 
@@ -949,6 +966,7 @@ impl App {
             printed: Vec::new(),
             words: Vec::new(),
             asked: None,
+            stderr_items: Vec::new(),
         });
         self.screen = Screen::Watch(Box::new(WatchState::new(job, run_id, false)));
     }
@@ -1041,6 +1059,7 @@ mod tests {
             printed: Vec::new(),
             words,
             asked: None,
+            stderr_items: Vec::new(),
         });
         app
     }
@@ -1317,6 +1336,7 @@ mod tests {
             printed: Vec::new(),
             words: Vec::new(),
             asked: None,
+            stderr_items: Vec::new(),
         });
         app.screen = Screen::Watch(Box::new(WatchState::new(9, "run-7c41".into(), false)));
 
@@ -1367,5 +1387,42 @@ mod tests {
             joined.contains("best -818.4 (+93.6 vs base)"),
             "expected compact metrics summary in Home transcript:\n{joined}"
         );
+    }
+
+    #[test]
+    fn stderr_notes_stay_muted_on_success_and_turn_red_on_failure() {
+        let mut ok_app = running(&["task", "import", "hf", "org/ds", "task-1"]);
+        ok_app.receive(Msg::Line {
+            job: 7,
+            text: "Uploading org_ds_train.jsonl (2.4 KiB) to data/".into(),
+            error: true,
+        });
+        ok_app.receive(Msg::Line {
+            job: 7,
+            text: "Imported 25 record(s) from huggingface and uploaded 2 file(s) to task task-1."
+                .into(),
+            error: false,
+        });
+        ok_app.receive(Msg::Exited { job: 7, code: 0 });
+        assert!(ok_app.items.contains(&Item::Line(
+            Tone::Note,
+            "Uploading org_ds_train.jsonl (2.4 KiB) to data/".into()
+        )));
+        assert!(ok_app.items.contains(&Item::Line(
+            Tone::Out,
+            "Imported 25 record(s) from huggingface and uploaded 2 file(s) to task task-1.".into()
+        )));
+
+        let mut fail_app = running(&["task", "import", "langfuse", "task-1"]);
+        fail_app.receive(Msg::Line {
+            job: 7,
+            text: "Langfuse public key is missing".into(),
+            error: true,
+        });
+        fail_app.receive(Msg::Exited { job: 7, code: 1 });
+        assert!(fail_app.items.contains(&Item::Line(
+            Tone::Error,
+            "Langfuse public key is missing".into()
+        )));
     }
 }

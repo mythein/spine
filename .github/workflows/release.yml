@@ -1,11 +1,18 @@
 # Builds the `spine` binary for each supported platform and attaches the
 # archives, with their SHA-256 files, to a GitHub release. Runs when a tag
-# such as v0.1.0 is pushed; install.sh downloads what this publishes.
+# such as v0.1.0 is pushed (or manually via workflow_dispatch); install.sh
+# downloads what this publishes.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and upload (e.g. v0.9.1)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -13,18 +20,37 @@ permissions:
 jobs:
   create:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag: $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
       - name: The tag must match the CLI's version
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -1)"
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo version $version"; exit 1; }
+          [ "v$version" = "$TAG" ] || { echo "tag $TAG, Cargo version $version"; exit 1; }
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --title "spine ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --title "spine ${TAG#v}" --generate-notes
 
   build:
     needs: create
@@ -32,27 +58,47 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
+          # Build both macOS targets on a single arm64 runner to avoid
+          # acquiring two concurrent macOS runners under GitHub capacity limits.
+          - name: macos
             runner: macos-latest
-          - target: x86_64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-unknown-linux-musl
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: linux-x86_64
             runner: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
+            targets: x86_64-unknown-linux-musl
+          - name: linux-aarch64
             runner: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+        with:
+          ref: ${{ needs.create.outputs.tag }}
+      - name: Install Rust toolchain and targets
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          for target in $TARGETS; do
+            rustup target add "$target"
+          done
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p spine-cli
-      - name: Pack and upload
+      - name: Build, pack and upload
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.create.outputs.tag }}
+          TARGETS: ${{ matrix.targets }}
         run: |
-          archive="spine-$TARGET.tar.gz"
-          tar -czf "$archive" -C "target/$TARGET/release" spine
-          if command -v sha256sum >/dev/null; then sha256sum "$archive" > "$archive.sha256"; else shasum -a 256 "$archive" > "$archive.sha256"; fi
-          gh release upload "$GITHUB_REF_NAME" "$archive" "$archive.sha256" --clobber
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target" -p spine-cli
+            archive="spine-$target.tar.gz"
+            tar -czf "$archive" -C "target/$target/release" spine
+            if command -v sha256sum >/dev/null; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+            gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+          done

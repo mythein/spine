@@ -12,7 +12,7 @@ its command-line tool, `spine` (written in Rust, in `cli/`), and its Python SDK
 Guides and examples live in the
 [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
-<img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, listing a grocery chain's tasks and training runs, watching a delivery-routing run in the live Braille training dashboard with score curves, throughput, checkpoints and events, and listing trained models.">
+<img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, importing a Hugging Face dataset and scored Langfuse traces into a task, listing tasks and training runs, watching a delivery-routing run in the live Braille training dashboard with score curves, throughput, checkpoints and events, and listing trained models.">
 
 ## Status
 
@@ -170,11 +170,11 @@ like `spine://<run-id>/weights/<name>` or
     <td>Type <code>/</code> for the commands.</td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/assets/interface/runs.png" alt="The tasks and runs lists: three tasks with their files, and three runs, one training at 41%, one failed and one finished, each with a coloured status and a progress bar."></td>
+    <td width="50%"><img src=".github/assets/interface/runs.png" alt="Importing Hugging Face data and Langfuse traces into a task, followed by the styled tasks and runs lists with colored status labels and progress bars."></td>
     <td width="50%"><img src=".github/assets/interface/watch-live.png" alt="The live training watch dashboard: dual progress and budget bars, a Braille score curve comparing policy and selection against the baseline with the best marker, throughput strip, checkpoints table and timestamped events."></td>
   </tr>
   <tr>
-    <td>Tasks, runs and models as lists.</td>
+    <td>External imports, tasks and runs.</td>
     <td><code>/watch</code> and <code>spine run watch</code> live dashboard.</td>
   </tr>
   <tr>

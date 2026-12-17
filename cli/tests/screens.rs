@@ -67,7 +67,7 @@ fn routing_metrics(up_to_step: u64, finished_eval: bool) -> Value {
     let total_iterations = 64u64;
     let total_rounds = 8u64;
     let baseline = -912.0_f64;
-    let denom = 1.0 - (-1.65_f64).exp();
+    let denom = 1.0 - (-2.35_f64).exp();
 
     let mut history = Vec::new();
     let mut checkpoints = Vec::new();
@@ -85,31 +85,38 @@ fn routing_metrics(up_to_step: u64, finished_eval: bool) -> Value {
 
     for step in 0..=up_to_step.min(total_iterations) {
         let t = step as f64 / total_iterations as f64;
+        let tw = t.powf(1.15);
         let round = step / 8;
         let elapsed = 4.0 + step as f64 * 6.0;
-        let curve = -944.0 + 132.0 * (1.0 - (-1.65 * t).exp()) / denom;
-        let noise = if step == 0 || step == total_iterations {
+        let curve = -941.0 + 129.0 * (1.0 - (-2.35 * tw).exp()) / denom;
+        let dip = -4.2 * (-((step as f64 - 39.0) / 4.2).powi(2)).exp();
+        let ripple = if step == 0 || step == total_iterations {
             0.0
         } else {
-            ((step as f64 * 1.7).sin() * 2.6 + (step as f64 * 0.63).cos() * 1.4) * (1.0 - t * 0.45)
+            ((step as f64 * 0.65).sin() * 2.3 + (step as f64 * 0.34).cos() * 1.4) * (1.0 - 0.50 * t)
         };
-        let policy = ((curve + noise) * 10.0).round() / 10.0;
+        let policy = ((curve + dip + ripple) * 10.0).round() / 10.0;
         let diff = ((policy - baseline) * 10.0).round() / 10.0;
         let margin = ((29.0 - 5.0 * t) * 10.0).round() / 10.0;
         let episodes = step * 1500;
         let eps = if step == 0 {
             0.0
         } else {
-            let ramp = (step as f64 / 10.0).min(1.0);
-            let rate = 195.0 + 66.0 * ramp - 14.0 * t
-                + (step as f64 * 0.45).sin() * 8.0
-                + (step as f64 * 1.1).cos() * 4.0;
+            let ramp = (step as f64 / 12.0).min(1.0);
+            let rate = 188.0 + 72.0 * ramp - 16.0 * t
+                + (step as f64 * 0.42).sin() * 9.5
+                + (step as f64 * 0.95).cos() * 4.5;
             (rate * 10.0).round() / 10.0
         };
 
         let selection = if step.is_multiple_of(2) || step == total_iterations {
-            let offset = -6.5 * (1.0 - 0.35 * t) + (step as f64 * 0.9).cos() * 1.8;
-            Some(((policy + offset) * 10.0).round() / 10.0)
+            let sel_gap = 16.6 * (1.0 - 0.14 * t)
+                + if step > 0 {
+                    (step as f64 * 0.45).cos() * 1.1
+                } else {
+                    0.0
+                };
+            Some(((policy - sel_gap) * 10.0).round() / 10.0)
         } else {
             None
         };
@@ -321,8 +328,8 @@ fn serve_an_example_account() {
             "Delivery routing",
             "running",
             "training",
-            41,
-            "Training: 25% of the planned practice is done.",
+            18,
+            "Training: 13% of the planned practice is done.",
             "2026-12-13T08:02:00Z",
         );
         routing_run["stages"] = json!([
@@ -332,7 +339,7 @@ fn serve_an_example_account() {
             {"stage": "checking", "at": "2026-12-13T08:02:03Z"},
             {"stage": "training", "at": "2026-12-13T08:02:04Z"},
         ]);
-        routing_run["metrics"] = routing_metrics(16, false);
+        routing_run["metrics"] = routing_metrics(8, false);
 
         state.runs = vec![
             stock_run,
@@ -369,50 +376,27 @@ fn serve_an_example_account() {
             ),
         ];
         state.serving_open = true;
-        state.run_steps = [
-            (
-                "training",
-                46,
-                "Training: 38% of the planned practice is done.",
-            ),
-            (
-                "training",
-                58,
-                "Training: 50% of the planned practice is done.",
-            ),
-            (
-                "training",
-                70,
-                "Training: 63% of the planned practice is done.",
-            ),
-            (
-                "training",
-                78,
-                "Training: 75% of the planned practice is done.",
-            ),
-            (
-                "training",
-                87,
-                "Training: 88% of the planned practice is done.",
-            ),
-            (
-                "evaluating",
-                94,
-                "Evaluating on 64 delivery days it never trained on.",
-            ),
-        ]
-        .iter()
-        .map(|(stage, progress, message)| (stage.to_string(), *progress, message.to_string()))
-        .collect();
-        state.run_metrics_steps = vec![
-            routing_metrics(24, false),
-            routing_metrics(32, false),
-            routing_metrics(40, false),
-            routing_metrics(48, false),
-            routing_metrics(56, false),
-            routing_metrics(64, false),
-            routing_metrics(64, true),
-        ];
+        let mut run_steps = Vec::new();
+        let mut run_metrics_steps = Vec::new();
+        for step in (8u64..=64).step_by(4) {
+            let practice_pct = (step * 100) / 64;
+            let bar_pct = 14 + (step * 78) / 64;
+            run_steps.push((
+                "training".to_string(),
+                bar_pct,
+                format!("Training: {practice_pct}% of the planned practice is done."),
+            ));
+            run_metrics_steps.push(routing_metrics(step, false));
+        }
+        run_steps.push((
+            "evaluating".to_string(),
+            95,
+            "Evaluating on 64 delivery days it never trained on.".to_string(),
+        ));
+        run_metrics_steps.push(routing_metrics(64, false));
+        run_metrics_steps.push(routing_metrics(64, true));
+        state.run_steps = run_steps;
+        state.run_metrics_steps = run_metrics_steps;
         state.run_ends = (
             "succeeded".into(),
             "Done. On days it never trained on, the vans drive 11% fewer kilometres and every store gets its order in its window."
