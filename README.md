@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
-  <img src=".github/assets/banner-light.png" width="100%" alt="Spine: the command-line tool and the Python SDK for the Training Spine API. A print of a mountain range with one way along its crest to a flag on the highest summit.">
+  <img src=".github/assets/banner-light.png" width="100%" alt="Spine: the command-line tool and Python SDK for the Training Spine API. Architectural limestone-grey banner with the Mythein aperture wordmark and a halftone sunburst.">
 </picture>
 
 # Spine
@@ -12,7 +12,7 @@ its command-line tool, `spine` (written in Rust, in `cli/`), and its Python SDK
 Guides and examples live in the
 [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
-<img src=".github/assets/interface/spine.gif" width="100%" alt="The spine full-screen interface in a terminal: signing in with an API key, importing a Hugging Face dataset and scored Langfuse traces into a task, listing tasks and training runs, watching a delivery-routing run in the live Braille training dashboard with score curves, throughput, checkpoints and events, and listing trained models.">
+<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="The spine full-screen interface in a terminal framed on a pastel art-gray backdrop: signing in with an API key, importing a Hugging Face dataset and scored Langfuse traces into a task, listing tasks and training runs, watching a delivery-routing run in the live Braille training dashboard with score curves, throughput, checkpoints and events, and listing trained models.">
 
 ## Status
 
