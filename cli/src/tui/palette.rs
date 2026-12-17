@@ -7,6 +7,8 @@ pub enum Action {
     Spine(&'static [&'static str]),
     /// Follow a run with a live progress bar until it ends.
     Watch,
+    /// Open the interactive GitHub organization and repository manager.
+    Github,
     /// Open a page of the console or the docs in the browser.
     Open(Page),
     Login,
@@ -126,6 +128,13 @@ pub const COMMANDS: &[Command] = &[
         "<dataset> <task-id>",
         "Import a Hugging Face dataset split into a task",
         Action::Spine(&["task", "import", "hf"]),
+        true,
+    ),
+    command(
+        "github",
+        "",
+        "Connect GitHub, switch orgs and select repositories",
+        Action::Github,
         true,
     ),
     command(

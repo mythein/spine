@@ -5,6 +5,7 @@
 //! is this same program, so what it shows is what the plain commands print.
 
 mod app;
+mod github;
 mod jobs;
 mod lists;
 mod logo;

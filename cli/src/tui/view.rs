@@ -10,6 +10,7 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
+use super::github;
 use super::lists::{self, Table};
 use super::logo;
 use super::palette::COMMANDS;
@@ -25,6 +26,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
         Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
+        Screen::Github(state) => github::draw(frame, state, theme, spinner(app)),
     }
 }
 
@@ -436,6 +438,7 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
             ("Runs", "/runs"),
             ("Follow a run", "/watch <id>"),
             ("Models", "/models"),
+            ("GitHub", "/github"),
             ("All commands", "/"),
         ]
     } else {
@@ -969,6 +972,16 @@ fn summary(app: &App, theme: &Theme) -> Vec<Span<'static>> {
             theme.faint(),
         ));
     }
+    if let Some(org) = &profile.github_org {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", theme.dim()));
+        }
+        spans.push(Span::styled(format!("GitHub @{org}"), theme.green()));
+        spans.push(Span::styled(
+            format!(" ({} selected)", profile.github_selected_repos),
+            theme.faint(),
+        ));
+    }
     spans
 }
 
@@ -1216,5 +1229,125 @@ mod tests {
         assert_eq!(wrap("", 10), [""]);
         // Wide characters count two cells.
         assert_eq!(wrap("日本語日本語", 8), ["日本語日", "本語"]);
+    }
+
+    #[test]
+    fn github_screen_renders_connected_org_chips_repos_and_modals() {
+        use super::super::github::{ConnectFlow, GithubMode, GithubState};
+        use crate::commands::github::{
+            GitHubInstallation, GitHubRepository, GitHubStatus, ReposList, BOT_LOGIN,
+        };
+        use std::time::Instant;
+
+        let mut app = signed_out();
+        let inst = GitHubInstallation {
+            installation_id: 1001,
+            account_id: 5001,
+            account_login: "warpdotdev".into(),
+            account_type: "Organization".into(),
+            account_avatar_url: None,
+            manage_url: "https://github.com/organizations/warpdotdev/settings/installations/1001"
+                .into(),
+            repository_selection: "selected".into(),
+            permissions: Default::default(),
+            suspended_at: None,
+            is_active: true,
+            repo_count: 2,
+            selected_repo_count: 1,
+            created_at: "2026-12-17T10:00:00Z".into(),
+            updated_at: "2026-12-17T10:00:00Z".into(),
+        };
+        let repos = vec![
+            GitHubRepository {
+                repo_id: 101,
+                installation_id: 1001,
+                full_name: "warpdotdev/docs".into(),
+                name: "docs".into(),
+                owner_login: "warpdotdev".into(),
+                default_branch: "main".into(),
+                private: false,
+                archived: false,
+                html_url: "https://github.com/warpdotdev/docs".into(),
+                is_selected: true,
+                synced_at: "2026-12-17T10:00:00Z".into(),
+            },
+            GitHubRepository {
+                repo_id: 102,
+                installation_id: 1001,
+                full_name: "warpdotdev/docs-internal".into(),
+                name: "docs-internal".into(),
+                owner_login: "warpdotdev".into(),
+                default_branch: "main".into(),
+                private: true,
+                archived: false,
+                html_url: "https://github.com/warpdotdev/docs-internal".into(),
+                is_selected: false,
+                synced_at: "2026-12-17T10:00:00Z".into(),
+            },
+        ];
+        let mut gh = GithubState::new();
+        gh.apply_loaded(
+            GitHubStatus {
+                configured: true,
+                connected: true,
+                app_slug: "mythein".into(),
+                bot_login: BOT_LOGIN.into(),
+                bot_id: 370_317_400,
+                bot_email: "370317400+mythein[bot]@users.noreply.github.com".into(),
+                coauthor_trailer: "".into(),
+                install_url: "https://github.com/apps/mythein/installations/new".into(),
+                installations: vec![inst.clone()],
+                active_installation_id: Some(1001),
+                selected_repo_count: 1,
+                selected_repos: vec![repos[0].clone()],
+            },
+            Some(ReposList {
+                installation: inst,
+                manage_url: "https://github.com/organizations/warpdotdev/settings/installations/1001"
+                    .into(),
+                repos,
+                total_count: 2,
+                selected_count: 1,
+                synced_at: None,
+            }),
+            None,
+        );
+        gh.connecting = Some(ConnectFlow {
+            job: 1,
+            install_url: Some("https://github.com/apps/mythein/installations/new?state=abc".into()),
+            opened: false,
+            started: Instant::now(),
+        });
+        app.screen = Screen::Github(Box::new(gh.clone()));
+        let text = screen(&app, 110, 32);
+        for want in [
+            "GitHub",
+            "Connected",
+            "mythein[bot]",
+            "@warpdotdev",
+            "[✓ docs]",
+            "warpdotdev/docs-internal",
+            "Connecting GitHub",
+        ] {
+            assert!(text.contains(want), "{want:?} missing:\n{text}");
+        }
+
+        // Org picker modal & disconnect modal both draw cleanly.
+        gh.mode = GithubMode::PickOrg { cursor: 0 };
+        app.screen = Screen::Github(Box::new(gh.clone()));
+        let picker = screen(&app, 100, 28);
+        assert!(picker.contains("Switch GitHub Organization"), "{picker}");
+        assert!(
+            picker.contains("Install Mythein App to another organization"),
+            "{picker}"
+        );
+
+        gh.mode = GithubMode::ConfirmDisconnect;
+        app.screen = Screen::Github(Box::new(gh));
+        let confirm = screen(&app, 100, 28);
+        assert!(
+            confirm.contains("Disconnect 'warpdotdev' from Mythein?"),
+            "{confirm}"
+        );
     }
 }

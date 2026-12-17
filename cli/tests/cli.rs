@@ -3139,3 +3139,166 @@ fn task_import_refuses_plain_http_remote_provider() {
         .failure(1);
     assert!(out.stderr.contains("unencrypted"));
 }
+
+// ---------------------------------------------------------------- github
+
+#[test]
+fn github_coauthor_works_offline_in_table_and_json() {
+    let sandbox = Sandbox::new();
+    let plain = sandbox.run(&["github", "coauthor"]).success();
+    assert_eq!(
+        plain.stdout.trim(),
+        "Co-authored-by: mythein[bot] <370317400+mythein[bot]@users.noreply.github.com>"
+    );
+    let as_json = sandbox
+        .run(&["github", "coauthor", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(as_json["bot_login"], "mythein[bot]");
+    assert_eq!(as_json["bot_id"], 370_317_400);
+    assert!(sandbox.server.requests().is_empty());
+}
+
+#[test]
+fn github_connect_polls_until_completed_and_reports_failures() {
+    let sandbox = Sandbox::logged_in().env("SPINE_NO_BROWSER", "1");
+    sandbox.server.state().pending_answers = 2;
+
+    let out = sandbox
+        .run(&["github", "connect", "--no-browser"])
+        .success();
+    assert!(out
+        .stderr
+        .contains("https://github.com/apps/mythein/installations/new?state="));
+    assert!(out
+        .stdout
+        .contains("Connected GitHub organization 'acme-ai'"));
+    assert!(out.stdout.contains("Synced 1 accessible repo(s)"));
+
+    let st = sandbox
+        .run(&["github", "status", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(st["connected"], true);
+    assert_eq!(st["active_installation_id"], 3003);
+
+    // Failed connect surfaces server error cleanly.
+    sandbox.server.state().pending_answers = 0;
+    sandbox.server.state().github_connect_error = Some("Org admin approval required.".into());
+    let fail = sandbox
+        .run(&["github", "connect", "--no-browser"])
+        .failure(1);
+    assert!(fail.stderr.contains("GitHub connection failed"));
+    assert!(fail.stderr.contains("Org admin approval required."));
+}
+
+#[test]
+fn github_status_orgs_repos_select_manage_and_disconnect_flow() {
+    let sandbox = Sandbox::logged_in().env("SPINE_NO_BROWSER", "1");
+    sandbox.server.state().seed_github();
+
+    // Status table & JSON show connected org and selected repos.
+    let status = sandbox.run(&["github", "status"]).success();
+    assert!(status.stdout.contains("Connected"));
+    assert!(status.stdout.contains("mythein[bot]"));
+    assert!(status.stdout.contains("warpdotdev"));
+    assert!(status.stdout.contains("warpdotdev/docs-internal"));
+
+    // Orgs list and orgs use switch active org.
+    let orgs = sandbox.run(&["github", "orgs"]).success();
+    assert!(orgs.stdout.contains("warpdotdev"));
+    assert!(orgs.stdout.contains("mythein"));
+
+    let switched = sandbox.run(&["github", "orgs", "use", "mythein"]).success();
+    assert!(switched
+        .stdout
+        .contains("Active GitHub organization set to 'mythein'"));
+
+    // Switch back by numeric installation ID.
+    let back = sandbox
+        .run(&["github", "orgs", "use", "1001", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(back["active_installation_id"], 1001);
+
+    // Repos search, selected filter, and --refresh sync.
+    let filtered = sandbox
+        .run(&["github", "repos", "--search", "internal", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(filtered["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        filtered["repos"][0]["full_name"],
+        "warpdotdev/docs-internal"
+    );
+
+    let selected = sandbox.run(&["github", "repos", "--selected"]).success();
+    assert!(selected.stdout.contains("warpdotdev/docs"));
+    assert!(!selected.stdout.contains("legacy-sdk"));
+
+    sandbox.server.state().github_sync_added_repo = Some(json!({
+        "repo_id": 104,
+        "installation_id": 1001,
+        "full_name": "warpdotdev/factory-core",
+        "name": "factory-core",
+        "owner_login": "warpdotdev",
+        "default_branch": "main",
+        "private": true,
+        "archived": false,
+        "html_url": "https://github.com/warpdotdev/factory-core",
+        "is_selected": false,
+        "synced_at": "2026-12-17T10:10:00Z",
+    }));
+    let refreshed = sandbox
+        .run(&["github", "repos", "--refresh", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(refreshed["total_count"], 4);
+    assert_eq!(refreshed["selected_count"], 2);
+
+    // Select with --add, --remove, replace, and --clear (including short repo name).
+    let added = sandbox
+        .run(&["github", "select", "--add", "factory-core", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(added["selected_count"], 3);
+
+    let removed = sandbox
+        .run(&[
+            "github",
+            "select",
+            "--remove",
+            "warpdotdev/docs-internal",
+            "-f",
+            "json",
+        ])
+        .success()
+        .json();
+    assert_eq!(removed["selected_count"], 2);
+
+    let cleared = sandbox
+        .run(&["github", "select", "--clear", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(cleared["selected_count"], 0);
+
+    // Manage prints the GitHub installation settings URL.
+    let manage = sandbox.run(&["github", "manage", "--no-browser"]).success();
+    assert!(manage
+        .stdout
+        .contains("https://github.com/organizations/warpdotdev/settings/installations/1001"));
+
+    // Disconnect prompts without --yes and preserves on 'n'; disconnects on --yes and promotes mythein.
+    let kept = sandbox
+        .run_with_input(&["github", "disconnect"], "n\n")
+        .success();
+    assert!(kept.stderr.contains("Nothing was disconnected."));
+
+    let disc = sandbox
+        .run(&["github", "disconnect", "--yes", "-f", "json"])
+        .success()
+        .json();
+    assert_eq!(disc["disconnected_installation_id"], 1001);
+    assert_eq!(disc["active_installation_id"], 2002);
+    assert_eq!(disc["connected"], true);
+}

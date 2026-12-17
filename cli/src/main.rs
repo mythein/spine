@@ -65,6 +65,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Task(command) => commands::task::run(command, format, &settings),
         Command::Run(command) => commands::run::run(command, format, &settings),
         Command::Model(command) => commands::model::run(command, format, &settings),
+        Command::Github(command) => commands::github::run(command, format, &settings),
         Command::Version => {
             let version = env!("CARGO_PKG_VERSION");
             match format {

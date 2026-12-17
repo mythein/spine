@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::commands::auth::{store_key, SignedIn};
+use crate::commands::github::{self as gh_api, GitHubStatus, ReposList, SelectionResult};
 use crate::config::Settings;
 use crate::http::ApiClient;
 use crate::output::{cell, format_micros};
@@ -29,6 +30,27 @@ pub struct Profile {
     pub tasks: Option<usize>,
     pub runs_under_way: Option<usize>,
     pub models_served: Option<usize>,
+    /// Active GitHub org login & selected repo count, when connected.
+    pub github_org: Option<String>,
+    pub github_selected_repos: usize,
+}
+
+#[derive(Debug)]
+pub enum GithubMsg {
+    Loaded {
+        result: Result<(GitHubStatus, Option<ReposList>), String>,
+        notice: Option<String>,
+    },
+    ConnectStarted {
+        job: u64,
+        install_url: String,
+        opened: bool,
+    },
+    ConnectFinished {
+        job: u64,
+        result: Result<(GitHubStatus, Option<ReposList>, String), String>,
+    },
+    SelectionSaved(Result<SelectionResult, String>),
 }
 
 #[derive(Debug)]
@@ -61,6 +83,8 @@ pub enum Msg {
         job: u64,
         result: Result<Value, String>,
     },
+    /// Background update for the interactive `/github` screen.
+    Github(Box<GithubMsg>),
 }
 
 /// A command started from the screen, so Ctrl-C can stop it.
@@ -127,6 +151,13 @@ pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
         let models = count(&["v1", "models"], "models", &|model| {
             model.pointer("/serving/status").and_then(Value::as_str) == Some("on")
         });
+        let (github_org, github_selected_repos) = gh_api::fetch_status_raw(&client)
+            .ok()
+            .and_then(|(_, st)| {
+                st.active_installation()
+                    .map(|inst| (inst.account_login.clone(), st.selected_repo_count))
+            })
+            .map_or((None, 0), |(org, count)| (Some(org), count));
         let _ = tx.send(Msg::Profile(Ok(Profile {
             email: cell(who.get("email"), ""),
             organization: cell(who.get("org_name"), ""),
@@ -135,6 +166,8 @@ pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
             tasks,
             runs_under_way: runs.map(|(_, n)| n),
             models_served: models.map(|(_, n)| n),
+            github_org,
+            github_selected_repos,
         })));
     });
 }
@@ -311,25 +344,222 @@ pub fn cancel_run(settings: Settings, key: String, run_id: String, job: u64, tx:
     });
 }
 
+fn load_github_pair(
+    client: &ApiClient,
+    installation_id: Option<u64>,
+) -> Result<(GitHubStatus, Option<ReposList>), String> {
+    let (_, status) = gh_api::fetch_status_raw(client).map_err(|e| e.to_string())?;
+    let target = installation_id.or(status.active_installation_id);
+    let repos = if let Some(inst_id) = target {
+        Some(
+            gh_api::fetch_repos_raw(client, Some(inst_id), None, false)
+                .map_err(|e| e.to_string())?
+                .1,
+        )
+    } else {
+        None
+    };
+    Ok((status, repos))
+}
+
+pub fn github_load(settings: Settings, key: String, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(|e| e.to_string())
+            .and_then(|client| load_github_pair(&client, None));
+        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded {
+            result,
+            notice: None,
+        })));
+    });
+}
+
+pub fn github_switch_org(settings: Settings, key: String, installation_id: u64, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let outcome = ApiClient::new(&settings.base_url, &key)
+            .map_err(|e| e.to_string())
+            .and_then(|client| {
+                let (_, activated) =
+                    gh_api::activate_org(&client, installation_id).map_err(|e| e.to_string())?;
+                let pair = load_github_pair(&client, Some(installation_id))?;
+                Ok((
+                    pair,
+                    format!(
+                        "Active GitHub organization switched to {}.",
+                        activated.installation.account_login
+                    ),
+                ))
+            });
+        let (result, notice) = match outcome {
+            Ok((pair, msg)) => (Ok(pair), Some(msg)),
+            Err(err) => (Err(err), None),
+        };
+        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded { result, notice })));
+    });
+}
+
+pub fn github_sync(settings: Settings, key: String, installation_id: Option<u64>, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let outcome = ApiClient::new(&settings.base_url, &key)
+            .map_err(|e| e.to_string())
+            .and_then(|client| {
+                let (_, synced) =
+                    gh_api::sync_repos_raw(&client, installation_id).map_err(|e| e.to_string())?;
+                let (_, status) = gh_api::fetch_status_raw(&client).map_err(|e| e.to_string())?;
+                let msg = format!(
+                    "Synced {} accessible repo(s) from GitHub for {}.",
+                    synced.total_count, synced.installation.account_login
+                );
+                Ok(((status, Some(synced)), msg))
+            });
+        let (result, notice) = match outcome {
+            Ok((pair, msg)) => (Ok(pair), Some(msg)),
+            Err(err) => (Err(err), None),
+        };
+        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded { result, notice })));
+    });
+}
+
+pub fn github_save_selection(
+    settings: Settings,
+    key: String,
+    installation_id: u64,
+    repo_ids: Vec<u64>,
+    tx: Sender<Msg>,
+) {
+    thread::spawn(move || {
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(|e| e.to_string())
+            .and_then(|client| {
+                gh_api::update_selection_by_ids(&client, Some(installation_id), &repo_ids)
+                    .map(|(_, saved)| saved)
+                    .map_err(|e| e.to_string())
+            });
+        let _ = tx.send(Msg::Github(Box::new(GithubMsg::SelectionSaved(result))));
+    });
+}
+
+pub fn github_disconnect(settings: Settings, key: String, installation_id: u64, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let outcome = ApiClient::new(&settings.base_url, &key)
+            .map_err(|e| e.to_string())
+            .and_then(|client| {
+                gh_api::disconnect_org(&client, installation_id).map_err(|e| e.to_string())?;
+                let pair = load_github_pair(&client, None)?;
+                Ok((pair, "Disconnected GitHub organization.".to_string()))
+            });
+        let (result, notice) = match outcome {
+            Ok((pair, msg)) => (Ok(pair), Some(msg)),
+            Err(err) => (Err(err), None),
+        };
+        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded { result, notice })));
+    });
+}
+
+/// Start a GitHub App OAuth install flow and poll `GET /v1/github/connect/{state}` in the
+/// background without blocking the TUI drawing loop.
+pub fn github_connect(settings: Settings, key: String, job: u64, tx: Sender<Msg>) -> Handle {
+    let handle = Handle::default();
+    let me = handle.clone();
+    thread::spawn(move || {
+        let client = match ApiClient::new(&settings.base_url, &key) {
+            Ok(client) => client,
+            Err(error) => {
+                let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                    job,
+                    result: Err(error.to_string()),
+                })));
+                return;
+            }
+        };
+        let started = match gh_api::start_connect_flow(&client, "tui") {
+            Ok(started) => started,
+            Err(error) => {
+                let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                    job,
+                    result: Err(error.to_string()),
+                })));
+                return;
+            }
+        };
+        let opened = !settings.no_browser && open(&started.install_url);
+        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectStarted {
+            job,
+            install_url: started.install_url.clone(),
+            opened,
+        })));
+        let interval = settings.poll_interval.max(Duration::from_millis(50));
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        loop {
+            if me.stopped() {
+                return;
+            }
+            match gh_api::poll_connect_flow(&client, &started.state) {
+                Ok((_, poll)) => match poll.status.as_str() {
+                    "pending" => {}
+                    "completed" => {
+                        let loaded = load_github_pair(&client, None).map(|(st, repos)| {
+                            let msg = match poll.installation {
+                                Some(inst) => format!(
+                                    "Connected {} ({} accessible repo(s)).",
+                                    inst.account_login, inst.repo_count
+                                ),
+                                None => "Connected GitHub.".into(),
+                            };
+                            (st, repos, msg)
+                        });
+                        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                            job,
+                            result: loaded,
+                        })));
+                        return;
+                    }
+                    "failed" | "expired" => {
+                        let msg = poll
+                            .error
+                            .unwrap_or_else(|| format!("GitHub connection {}.", poll.status));
+                        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                            job,
+                            result: Err(msg),
+                        })));
+                        return;
+                    }
+                    other => {
+                        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                            job,
+                            result: Err(format!("Unexpected connection status: {other}")),
+                        })));
+                        return;
+                    }
+                },
+                Err(error) => {
+                    let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                        job,
+                        result: Err(error.to_string()),
+                    })));
+                    return;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
+                    job,
+                    result: Err("Timed out waiting for GitHub authorization.".into()),
+                })));
+                return;
+            }
+            let mut slept = Duration::ZERO;
+            while slept < interval && !me.stopped() {
+                thread::sleep(Duration::from_millis(25));
+                slept += Duration::from_millis(25);
+            }
+        }
+    });
+    handle
+}
+
 /// Open a page in the browser; `false` when no browser could be started.
 pub fn open(url: &str) -> bool {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]);
-        command
-    } else {
-        Command::new("xdg-open")
-    };
-    command
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    gh_api::open_browser(url)
 }
 
 #[cfg(test)]

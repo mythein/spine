@@ -6,7 +6,8 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 
-use super::jobs::{self, Handle, Msg, Profile};
+use super::github::{ConnectFlow, GithubAction, GithubState};
+use super::jobs::{self, GithubMsg, Handle, Msg, Profile};
 use super::lists::{self, Kind, Table};
 use super::palette::{self, Action, Command, Page};
 use super::watch::{WatchAction, WatchState};
@@ -24,6 +25,7 @@ const SPINE_WORDS: &[&str] = &[
     "task",
     "run",
     "model",
+    "github",
     "version",
     "help",
     "--help",
@@ -66,6 +68,7 @@ pub enum Screen {
     SignIn(SignIn),
     Home,
     Watch(Box<WatchState>),
+    Github(Box<GithubState>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +243,7 @@ pub struct App {
     pub profile_error: Option<String>,
     pub key: Option<String>,
     pub running: Option<Running>,
+    github_connect_handle: Option<(u64, Handle)>,
     pub pending: Option<Pending>,
     /// The width the transcript is drawn at; the event loop keeps it current.
     pub width: u16,
@@ -282,6 +286,7 @@ impl App {
             profile_error: None,
             key,
             running: None,
+            github_connect_handle: None,
             pending: None,
             width: 80,
             cwd: current_dir(),
@@ -493,6 +498,58 @@ impl App {
                     }
                 }
             },
+            Msg::Github(gh_msg) => match *gh_msg {
+                GithubMsg::Loaded { result, notice } => {
+                    let ok = result.is_ok();
+                    if let Screen::Github(state) = &mut self.screen {
+                        match result {
+                            Ok((status, repos)) => state.apply_loaded(
+                                status,
+                                repos,
+                                notice.map(|msg| (Tone::Done, msg)),
+                            ),
+                            Err(err) => state.apply_error(err),
+                        }
+                    }
+                    if ok {
+                        self.refresh_profile();
+                    }
+                }
+                GithubMsg::ConnectStarted {
+                    job,
+                    install_url,
+                    opened,
+                } => {
+                    if let Screen::Github(state) = &mut self.screen {
+                        state.apply_connect_started(job, install_url, opened);
+                    }
+                }
+                GithubMsg::ConnectFinished { job, result } => {
+                    if self
+                        .github_connect_handle
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == job)
+                    {
+                        self.github_connect_handle = None;
+                    }
+                    let ok = result.is_ok();
+                    if let Screen::Github(state) = &mut self.screen {
+                        state.apply_connect_finished(job, result);
+                    }
+                    if ok {
+                        self.refresh_profile();
+                    }
+                }
+                GithubMsg::SelectionSaved(result) => {
+                    let ok = result.is_ok();
+                    if let Screen::Github(state) = &mut self.screen {
+                        state.apply_selection_saved(result);
+                    }
+                    if ok {
+                        self.refresh_profile();
+                    }
+                }
+            },
         }
     }
 
@@ -504,7 +561,7 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
-        match &self.screen {
+        match &mut self.screen {
             Screen::SignIn(SignIn {
                 stage: Stage::Paste {
                     checking: false, ..
@@ -517,6 +574,7 @@ impl App {
                 self.choice = 0;
             }
             Screen::Watch(_) => {}
+            Screen::Github(state) => state.paste(text),
         }
     }
 
@@ -542,10 +600,106 @@ impl App {
             }
             return;
         }
+        if let Screen::Github(state) = &mut self.screen {
+            let action = state.handle_key(key);
+            self.apply_github_action(action);
+            return;
+        }
         match self.screen.clone() {
             Screen::SignIn(sign_in) => self.sign_in_key(sign_in, key, ctrl),
             Screen::Home => self.home_key(key, ctrl),
-            Screen::Watch(_) => {}
+            Screen::Watch(_) | Screen::Github(_) => {}
+        }
+    }
+
+    fn apply_github_action(&mut self, action: GithubAction) {
+        match action {
+            GithubAction::None => {}
+            GithubAction::Quit => self.quit = true,
+            GithubAction::Close => {
+                if let Some((_, handle)) = self.github_connect_handle.take() {
+                    handle.stop();
+                }
+                self.screen = Screen::Home;
+                self.refresh_profile();
+            }
+            GithubAction::StartConnect => {
+                let Some(key) = self.key.clone() else { return };
+                if let Some((_, prev)) = self.github_connect_handle.take() {
+                    prev.stop();
+                }
+                let job = self.job();
+                let handle = jobs::github_connect(self.settings.clone(), key, job, self.tx.clone());
+                self.github_connect_handle = Some((job, handle));
+                if let Screen::Github(state) = &mut self.screen {
+                    state.connecting = Some(ConnectFlow {
+                        job,
+                        install_url: None,
+                        opened: false,
+                        started: Instant::now(),
+                    });
+                    state.notice = Some((Tone::Note, "Starting GitHub connection…".into()));
+                }
+            }
+            GithubAction::CancelConnect(job) => {
+                if let Some((id, handle)) = self.github_connect_handle.take() {
+                    if id == job {
+                        handle.stop();
+                    } else {
+                        self.github_connect_handle = Some((id, handle));
+                    }
+                }
+            }
+            GithubAction::SwitchOrg(installation_id) => {
+                if let Some(key) = self.key.clone() {
+                    jobs::github_switch_org(
+                        self.settings.clone(),
+                        key,
+                        installation_id,
+                        self.tx.clone(),
+                    );
+                }
+            }
+            GithubAction::SyncRepos(installation_id) => {
+                if let Some(key) = self.key.clone() {
+                    jobs::github_sync(self.settings.clone(), key, installation_id, self.tx.clone());
+                }
+            }
+            GithubAction::SaveSelection {
+                installation_id,
+                repo_ids,
+            } => {
+                if let Some(key) = self.key.clone() {
+                    jobs::github_save_selection(
+                        self.settings.clone(),
+                        key,
+                        installation_id,
+                        repo_ids,
+                        self.tx.clone(),
+                    );
+                }
+            }
+            GithubAction::OpenManage(url) => {
+                let opened = jobs::open(&url);
+                if let Screen::Github(state) = &mut self.screen {
+                    let msg = if opened {
+                        format!("Opened GitHub App settings: {url}")
+                    } else {
+                        format!("Manage GitHub App settings: {url}")
+                    };
+                    state.notice = Some((Tone::Note, msg));
+                }
+            }
+            GithubAction::Disconnect(installation_id) => {
+                if let Some(key) = self.key.clone() {
+                    jobs::github_disconnect(
+                        self.settings.clone(),
+                        key,
+                        installation_id,
+                        self.tx.clone(),
+                    );
+                }
+            }
         }
     }
 
@@ -842,6 +996,7 @@ impl App {
                 self.spine(words, false);
             }
             Action::Watch => self.follow(rest[0].clone()),
+            Action::Github => self.open_github(),
             Action::Open(page) => {
                 let url = match page {
                     Page::Console => format!("{}/platform", self.settings.console_url),
@@ -971,6 +1126,12 @@ impl App {
         self.screen = Screen::Watch(Box::new(WatchState::new(job, run_id, false)));
     }
 
+    fn open_github(&mut self) {
+        let Some(key) = self.key.clone() else { return };
+        self.screen = Screen::Github(Box::new(GithubState::new()));
+        jobs::github_load(self.settings.clone(), key, self.tx.clone());
+    }
+
     fn job(&mut self) -> u64 {
         self.next_job += 1;
         self.next_job
@@ -980,6 +1141,9 @@ impl App {
     pub fn shutdown(&mut self) {
         if let Some(running) = self.running.take() {
             running.handle.stop();
+        }
+        if let Some((_, handle)) = self.github_connect_handle.take() {
+            handle.stop();
         }
     }
 }
@@ -1424,5 +1588,214 @@ mod tests {
             Tone::Error,
             "Langfuse public key is missing".into()
         )));
+    }
+
+    #[test]
+    fn github_tui_screen_loads_toggles_switches_syncs_and_connects_over_http() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+        use std::time::Duration;
+        use tiny_http::{Header, Response, Server};
+
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let active_id = Arc::new(Mutex::new(1001u64));
+        let selected_1001 = Arc::new(Mutex::new(vec![101u64]));
+        let poll_count = Arc::new(AtomicUsize::new(0));
+
+        let srv = server.clone();
+        let act = active_id.clone();
+        let sel = selected_1001.clone();
+        let polls = poll_count.clone();
+        let worker = std::thread::spawn(move || {
+            for mut req in srv.incoming_requests() {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let url = req.url().to_string();
+                let method = req.method().as_str().to_string();
+                let cur_active = *act.lock().unwrap();
+                let cur_sel = sel.lock().unwrap().clone();
+                let inst_1001 = serde_json::json!({
+                    "installation_id": 1001, "account_id": 5001, "account_login": "warpdotdev",
+                    "account_type": "Organization", "account_avatar_url": null,
+                    "manage_url": "https://github.com/organizations/warpdotdev/settings/installations/1001",
+                    "repository_selection": "selected", "permissions": {}, "suspended_at": null,
+                    "is_active": cur_active == 1001, "repo_count": 2,
+                    "selected_repo_count": cur_sel.len(),
+                    "created_at": "2026-12-17T10:00:00Z", "updated_at": "2026-12-17T10:00:00Z"
+                });
+                let inst_2002 = serde_json::json!({
+                    "installation_id": 2002, "account_id": 5002, "account_login": "mythein",
+                    "account_type": "Organization", "account_avatar_url": null,
+                    "manage_url": "https://github.com/organizations/mythein/settings/installations/2002",
+                    "repository_selection": "all", "permissions": {}, "suspended_at": null,
+                    "is_active": cur_active == 2002, "repo_count": 1, "selected_repo_count": 0,
+                    "created_at": "2026-12-17T09:00:00Z", "updated_at": "2026-12-17T09:00:00Z"
+                });
+                let repos_1001 = vec![
+                    serde_json::json!({
+                        "repo_id": 101, "installation_id": 1001, "full_name": "warpdotdev/docs",
+                        "name": "docs", "owner_login": "warpdotdev", "default_branch": "main",
+                        "private": false, "archived": false, "html_url": "https://github.com/warpdotdev/docs",
+                        "is_selected": cur_sel.contains(&101), "synced_at": "2026-12-17T10:00:00Z"
+                    }),
+                    serde_json::json!({
+                        "repo_id": 102, "installation_id": 1001, "full_name": "warpdotdev/docs-internal",
+                        "name": "docs-internal", "owner_login": "warpdotdev", "default_branch": "main",
+                        "private": true, "archived": false, "html_url": "https://github.com/warpdotdev/docs-internal",
+                        "is_selected": cur_sel.contains(&102), "synced_at": "2026-12-17T10:00:00Z"
+                    }),
+                ];
+                let repos_2002 = vec![serde_json::json!({
+                    "repo_id": 201, "installation_id": 2002, "full_name": "mythein/spine",
+                    "name": "spine", "owner_login": "mythein", "default_branch": "main",
+                    "private": false, "archived": false, "html_url": "https://github.com/mythein/spine",
+                    "is_selected": false, "synced_at": "2026-12-17T09:00:00Z"
+                })];
+                let reply = match (method.as_str(), url.as_str()) {
+                    ("GET", "/v1/auth/whoami") => serde_json::json!({
+                        "email": "ada@example.com", "user_id": "u", "org_id": "o", "org_name": "Lab"
+                    }),
+                    ("GET", "/v1/billing/balance") => serde_json::json!({"balance_micros": 0}),
+                    ("GET", "/v1/tasks") => serde_json::json!({"tasks": []}),
+                    ("GET", "/v1/runs") => serde_json::json!({"runs": [], "training_open": true}),
+                    ("GET", "/v1/models") => serde_json::json!({"models": []}),
+                    ("GET", "/v1/github/status") => serde_json::json!({
+                        "configured": true, "connected": true, "app_slug": "mythein",
+                        "bot_login": "mythein[bot]", "bot_id": 370317400,
+                        "bot_email": "370317400+mythein[bot]@users.noreply.github.com",
+                        "coauthor_trailer": "Co-authored-by: mythein[bot] <370317400+mythein[bot]@users.noreply.github.com>",
+                        "install_url": "https://github.com/apps/mythein/installations/new",
+                        "installations": [inst_1001, inst_2002],
+                        "active_installation_id": cur_active,
+                        "selected_repo_count": if cur_active == 1001 { cur_sel.len() } else { 0 },
+                        "selected_repos": []
+                    }),
+                    ("GET", u) if u.starts_with("/v1/github/repos") => {
+                        let use_2002 = u.contains("2002") || cur_active == 2002;
+                        if use_2002 {
+                            serde_json::json!({
+                                "installation": inst_2002,
+                                "manage_url": "https://github.com/organizations/mythein/settings/installations/2002",
+                                "repos": repos_2002, "total_count": 1, "selected_count": 0
+                            })
+                        } else {
+                            serde_json::json!({
+                                "installation": inst_1001,
+                                "manage_url": "https://github.com/organizations/warpdotdev/settings/installations/1001",
+                                "repos": repos_1001, "total_count": 2, "selected_count": cur_sel.len()
+                            })
+                        }
+                    }
+                    ("PUT", "/v1/github/repos/selection") => {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        let ids: Vec<u64> = parsed["repo_ids"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(Value::as_u64)
+                            .collect();
+                        *sel.lock().unwrap() = ids.clone();
+                        serde_json::json!({
+                            "installation": inst_1001,
+                            "selected_repo_ids": ids,
+                            "selected_repos": [],
+                            "selected_count": ids.len()
+                        })
+                    }
+                    ("PATCH", "/v1/github/installations/2002") => {
+                        *act.lock().unwrap() = 2002;
+                        serde_json::json!({"installation": inst_2002, "active_installation_id": 2002})
+                    }
+                    ("POST", "/v1/github/connect") => serde_json::json!({
+                        "state": "tui-state-1234567890",
+                        "install_url": "https://github.com/apps/mythein/installations/new?state=tui-state-1234567890",
+                        "expires_at": "2026-12-17T12:00:00Z"
+                    }),
+                    ("GET", "/v1/github/connect/tui-state-1234567890") => {
+                        if polls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            serde_json::json!({"status": "pending", "source": "tui"})
+                        } else {
+                            serde_json::json!({"status": "completed", "source": "tui", "installation": inst_2002})
+                        }
+                    }
+                    _ => serde_json::json!({"detail": "not found"}),
+                };
+                let mut resp = Response::from_string(reply.to_string()).with_status_code(200);
+                resp.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+                let _ = req.respond(resp);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credentials.json");
+        let settings = Settings::from_lookup(
+            |name| match name {
+                "SPINE_CREDENTIALS_FILE" => Some(file.display().to_string()),
+                "SPINE_BASE_URL" => Some(base_url.clone()),
+                "SPINE_API_KEY" => Some("mock-key-alpha-0000".into()),
+                "SPINE_POLL_INTERVAL_MS" => Some("20".into()),
+                "SPINE_NO_BROWSER" => Some("1".into()),
+                _ => None,
+            },
+            None,
+        );
+        let mut app = App::new(settings);
+        app.run_line("/github");
+        assert!(matches!(app.screen, Screen::Github(_)));
+
+        let wait_until = |app: &mut App, check: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                app.pump();
+                if check(app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("condition did not become true within 3s");
+        };
+
+        // 1. Loaded active org warpdotdev with 2 repos.
+        wait_until(
+            &mut app,
+            &|a| matches!(&a.screen, Screen::Github(s) if !s.loading && s.repos.len() == 2),
+        );
+
+        // 2. Move down to docs-internal and toggle Space -> saves [101, 102] to server.
+        app.key(press(KeyCode::Down));
+        app.key(press(KeyCode::Char(' ')));
+        wait_until(
+            &mut app,
+            &|a| matches!(&a.screen, Screen::Github(s) if !s.saving),
+        );
+        assert_eq!(*selected_1001.lock().unwrap(), vec![101, 102]);
+
+        // 3. Switch org to mythein via 'o' -> Down -> Enter.
+        app.key(press(KeyCode::Char('o')));
+        app.key(press(KeyCode::Down));
+        app.key(press(KeyCode::Enter));
+        wait_until(
+            &mut app,
+            &|a| matches!(&a.screen, Screen::Github(s) if !s.loading && s.active_installation().is_some_and(|i| i.account_login == "mythein")),
+        );
+
+        // 4. Trigger non-blocking connect flow ('c') -> polls pending then completes without freezing.
+        app.key(press(KeyCode::Char('c')));
+        wait_until(
+            &mut app,
+            &|a| matches!(&a.screen, Screen::Github(s) if s.connecting.is_none() && s.notice.as_ref().is_some_and(|(t, _)| *t == Tone::Done)),
+        );
+
+        // 5. Close back to Home with 'q'.
+        app.key(press(KeyCode::Char('q')));
+        assert_eq!(app.screen, Screen::Home);
+
+        app.shutdown();
+        server.unblock();
+        let _ = worker.join();
     }
 }

@@ -14,6 +14,8 @@ pub const ENV_API_KEY: &str = "SPINE_API_KEY";
 pub const ENV_BASE_URL: &str = "SPINE_BASE_URL";
 pub const ENV_CONSOLE_URL: &str = "SPINE_CONSOLE_URL";
 pub const ENV_CREDENTIALS_FILE: &str = "SPINE_CREDENTIALS_FILE";
+/// Test/headless hook: never try to launch a desktop browser.
+pub const ENV_NO_BROWSER: &str = "SPINE_NO_BROWSER";
 /// Test hook: how long to wait between polls of a server-side job.
 const ENV_POLL_INTERVAL_MS: &str = "SPINE_POLL_INTERVAL_MS";
 
@@ -37,6 +39,7 @@ pub struct Settings {
     pub base_url: String,
     pub console_url: String,
     pub poll_interval: Duration,
+    pub no_browser: bool,
     env_api_key: Option<String>,
     credentials_path: Option<PathBuf>,
 }
@@ -67,10 +70,14 @@ impl Settings {
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_POLL_INTERVAL);
+        let no_browser = non_empty(ENV_NO_BROWSER)
+            .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
         Self {
             base_url: url(ENV_BASE_URL, DEFAULT_BASE_URL),
             console_url: url(ENV_CONSOLE_URL, DEFAULT_CONSOLE_URL),
             poll_interval,
+            no_browser,
             env_api_key: non_empty(ENV_API_KEY),
             credentials_path,
         }

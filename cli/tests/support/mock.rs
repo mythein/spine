@@ -87,6 +87,15 @@ pub struct State {
     pub org_name: String,
     pub balance_micros: i64,
     pub key_name: String,
+    /// GitHub App mock state.
+    pub github_configured: bool,
+    pub github_installations: Vec<Value>,
+    pub github_repos: HashMap<u64, Vec<Value>>,
+    pub github_connect_states: HashMap<String, (String, u32)>,
+    pub github_connect_error: Option<String>,
+    pub github_connect_result: Option<(Value, Vec<Value>)>,
+    pub github_sync_added_repo: Option<Value>,
+    next_github_state: u32,
 }
 
 impl State {
@@ -124,7 +133,125 @@ impl State {
             org_name: ORG_NAME.to_string(),
             balance_micros: 125_500_000,
             key_name: KEY_NAME.to_string(),
+            github_configured: true,
+            github_installations: Vec::new(),
+            github_repos: HashMap::new(),
+            github_connect_states: HashMap::new(),
+            github_connect_error: None,
+            github_connect_result: None,
+            github_sync_added_repo: None,
+            next_github_state: 0,
         }
+    }
+
+    /// Seed two connected GitHub organizations (`warpdotdev` active, `mythein` secondary)
+    /// and repositories for CLI & TUI tests.
+    pub fn seed_github(&mut self) {
+        self.github_installations = vec![
+            json!({
+                "installation_id": 1001,
+                "account_id": 5001,
+                "account_login": "warpdotdev",
+                "account_type": "Organization",
+                "account_avatar_url": "https://avatars.githubusercontent.com/u/5001?v=4",
+                "manage_url": "https://github.com/organizations/warpdotdev/settings/installations/1001",
+                "repository_selection": "selected",
+                "permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
+                "suspended_at": null,
+                "is_active": true,
+                "created_at": "2026-12-17T10:00:00Z",
+                "updated_at": "2026-12-17T10:05:00Z",
+            }),
+            json!({
+                "installation_id": 2002,
+                "account_id": 5002,
+                "account_login": "mythein",
+                "account_type": "Organization",
+                "account_avatar_url": "https://avatars.githubusercontent.com/u/5002?v=4",
+                "manage_url": "https://github.com/organizations/mythein/settings/installations/2002",
+                "repository_selection": "all",
+                "permissions": {"contents": "write", "issues": "write", "metadata": "read"},
+                "suspended_at": null,
+                "is_active": false,
+                "created_at": "2026-12-17T09:00:00Z",
+                "updated_at": "2026-12-17T09:30:00Z",
+            }),
+        ];
+        self.github_repos.insert(
+            1001,
+            vec![
+                json!({
+                    "repo_id": 101,
+                    "installation_id": 1001,
+                    "full_name": "warpdotdev/docs",
+                    "name": "docs",
+                    "owner_login": "warpdotdev",
+                    "default_branch": "main",
+                    "private": false,
+                    "archived": false,
+                    "html_url": "https://github.com/warpdotdev/docs",
+                    "is_selected": true,
+                    "synced_at": "2026-12-17T10:05:00Z",
+                }),
+                json!({
+                    "repo_id": 102,
+                    "installation_id": 1001,
+                    "full_name": "warpdotdev/docs-internal",
+                    "name": "docs-internal",
+                    "owner_login": "warpdotdev",
+                    "default_branch": "main",
+                    "private": true,
+                    "archived": false,
+                    "html_url": "https://github.com/warpdotdev/docs-internal",
+                    "is_selected": true,
+                    "synced_at": "2026-12-17T10:05:00Z",
+                }),
+                json!({
+                    "repo_id": 103,
+                    "installation_id": 1001,
+                    "full_name": "warpdotdev/legacy-sdk",
+                    "name": "legacy-sdk",
+                    "owner_login": "warpdotdev",
+                    "default_branch": "master",
+                    "private": true,
+                    "archived": true,
+                    "html_url": "https://github.com/warpdotdev/legacy-sdk",
+                    "is_selected": false,
+                    "synced_at": "2026-12-17T10:05:00Z",
+                }),
+            ],
+        );
+        self.github_repos.insert(
+            2002,
+            vec![
+                json!({
+                    "repo_id": 201,
+                    "installation_id": 2002,
+                    "full_name": "mythein/spine",
+                    "name": "spine",
+                    "owner_login": "mythein",
+                    "default_branch": "main",
+                    "private": false,
+                    "archived": false,
+                    "html_url": "https://github.com/mythein/spine",
+                    "is_selected": false,
+                    "synced_at": "2026-12-17T09:30:00Z",
+                }),
+                json!({
+                    "repo_id": 202,
+                    "installation_id": 2002,
+                    "full_name": "mythein/backend",
+                    "name": "backend",
+                    "owner_login": "mythein",
+                    "default_branch": "main",
+                    "private": true,
+                    "archived": false,
+                    "html_url": "https://github.com/mythein/backend",
+                    "is_selected": false,
+                    "synced_at": "2026-12-17T09:30:00Z",
+                }),
+            ],
+        );
     }
 
     /// Replace the checkpoints with `count` generated ones, to test paging.
@@ -508,6 +635,7 @@ fn route(
         (_, ["v1", "tasks", rest @ ..]) => tasks(state, method, rest, body, base_url),
         (_, ["v1", "runs", rest @ ..]) => runs(state, method, rest, body, &query),
         (_, ["v1", "models", rest @ ..]) => models(state, method, rest, body),
+        (_, ["v1", "github", rest @ ..]) => github_routes(state, method, rest, body, &query),
         (Method::Post, ["v1", "chat", "completions"]) => chat(state, body),
         _ => error(404, "Not Found"),
     }
@@ -1179,4 +1307,431 @@ fn rfc3339(instant: OffsetDateTime) -> String {
 
 fn in_seconds(seconds: i64) -> String {
     rfc3339(OffsetDateTime::now_utc() + Duration::seconds(seconds))
+}
+
+fn github_enrich_inst(state: &State, inst: &Value) -> Value {
+    let mut obj = inst.clone();
+    let id = inst["installation_id"].as_u64().unwrap_or(0);
+    let repos = state.github_repos.get(&id);
+    let total = repos.map_or(0, Vec::len);
+    let selected = repos.map_or(0, |list| {
+        list.iter()
+            .filter(|r| r["is_selected"].as_bool().unwrap_or(false))
+            .count()
+    });
+    obj["repo_count"] = json!(total);
+    obj["selected_repo_count"] = json!(selected);
+    obj
+}
+
+fn github_active_id(state: &State) -> Option<u64> {
+    state
+        .github_installations
+        .iter()
+        .find(|inst| inst["is_active"].as_bool().unwrap_or(false))
+        .and_then(|inst| inst["installation_id"].as_u64())
+}
+
+fn github_routes(
+    state: &mut State,
+    method: &Method,
+    rest: &[&str],
+    body: &str,
+    query: &HashMap<String, String>,
+) -> Reply {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match (method, rest) {
+        (Method::Get, ["status"]) => {
+            let mut installations: Vec<Value> = state
+                .github_installations
+                .iter()
+                .map(|inst| github_enrich_inst(state, inst))
+                .collect();
+            installations.sort_by(|a, b| {
+                let a_act = !a["is_active"].as_bool().unwrap_or(false);
+                let b_act = !b["is_active"].as_bool().unwrap_or(false);
+                let a_login = a["account_login"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let b_login = b["account_login"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                (a_act, a_login).cmp(&(b_act, b_login))
+            });
+            let active_id = github_active_id(state);
+            let selected_repos: Vec<Value> = active_id
+                .and_then(|id| state.github_repos.get(&id))
+                .map(|list| {
+                    list.iter()
+                        .filter(|r| r["is_selected"].as_bool().unwrap_or(false))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            ok(json!({
+                "configured": state.github_configured,
+                "connected": !installations.is_empty(),
+                "app_slug": "mythein",
+                "bot_login": "mythein[bot]",
+                "bot_id": 370_317_400u64,
+                "bot_email": "370317400+mythein[bot]@users.noreply.github.com",
+                "coauthor_trailer": "Co-authored-by: mythein[bot] <370317400+mythein[bot]@users.noreply.github.com>",
+                "install_url": "https://github.com/apps/mythein/installations/new",
+                "installations": installations,
+                "active_installation_id": active_id,
+                "selected_repo_count": selected_repos.len(),
+                "selected_repos": selected_repos,
+            }))
+        }
+        (Method::Post, ["connect"]) => {
+            if !state.github_configured {
+                return error(503, "GitHub integration is not configured.");
+            }
+            state.next_github_state += 1;
+            let token = format!("ghstate-{:016}", state.next_github_state);
+            let source = parsed["source"].as_str().unwrap_or("cli").to_string();
+            state
+                .github_connect_states
+                .insert(token.clone(), (source, 0));
+            created(json!({
+                "state": token,
+                "install_url": format!("https://github.com/apps/mythein/installations/new?state={token}"),
+                "expires_at": in_seconds(900),
+            }))
+        }
+        (Method::Get, ["connect", token]) => {
+            let Some((source, polls)) = state.github_connect_states.get_mut(*token) else {
+                return error(404, "GitHub connection state not found.");
+            };
+            let source = source.clone();
+            if *polls < state.pending_answers {
+                *polls += 1;
+                return ok(json!({
+                    "status": "pending",
+                    "source": source,
+                    "redirect_to": null,
+                    "installation": null,
+                    "error": null,
+                }));
+            }
+            if let Some(err) = state.github_connect_error.clone() {
+                return ok(json!({
+                    "status": "failed",
+                    "source": source,
+                    "redirect_to": null,
+                    "installation": null,
+                    "error": err,
+                }));
+            }
+            let (inst, repos) = state.github_connect_result.clone().unwrap_or_else(|| {
+                (
+                    json!({
+                        "installation_id": 3003,
+                        "account_id": 5003,
+                        "account_login": "acme-ai",
+                        "account_type": "Organization",
+                        "account_avatar_url": "https://avatars.githubusercontent.com/u/5003?v=4",
+                        "manage_url": "https://github.com/organizations/acme-ai/settings/installations/3003",
+                        "repository_selection": "selected",
+                        "permissions": {"contents": "write", "metadata": "read"},
+                        "suspended_at": null,
+                        "is_active": true,
+                        "created_at": "2026-12-17T11:00:00Z",
+                        "updated_at": "2026-12-17T11:00:00Z",
+                    }),
+                    vec![json!({
+                        "repo_id": 301,
+                        "installation_id": 3003,
+                        "full_name": "acme-ai/core",
+                        "name": "core",
+                        "owner_login": "acme-ai",
+                        "default_branch": "main",
+                        "private": true,
+                        "archived": false,
+                        "html_url": "https://github.com/acme-ai/core",
+                        "is_selected": false,
+                        "synced_at": "2026-12-17T11:00:00Z",
+                    })],
+                )
+            });
+            let inst_id = inst["installation_id"].as_u64().unwrap_or(3003);
+            for existing in &mut state.github_installations {
+                existing["is_active"] = json!(false);
+            }
+            if let Some(slot) = state
+                .github_installations
+                .iter_mut()
+                .find(|i| i["installation_id"].as_u64() == Some(inst_id))
+            {
+                *slot = inst.clone();
+                slot["is_active"] = json!(true);
+            } else {
+                let mut added = inst.clone();
+                added["is_active"] = json!(true);
+                state.github_installations.push(added);
+            }
+            state.github_repos.insert(inst_id, repos);
+            let enriched = state
+                .github_installations
+                .iter()
+                .find(|i| i["installation_id"].as_u64() == Some(inst_id))
+                .map(|i| github_enrich_inst(state, i))
+                .unwrap_or(inst);
+            ok(json!({
+                "status": "completed",
+                "source": source,
+                "redirect_to": null,
+                "installation": enriched,
+                "error": null,
+            }))
+        }
+        (Method::Patch, ["installations", raw_id]) => {
+            let Ok(target_id) = raw_id.parse::<u64>() else {
+                return error(404, "GitHub installation not found.");
+            };
+            if parsed["is_active"] != json!(true) {
+                return error(422, "is_active must be true");
+            }
+            if !state
+                .github_installations
+                .iter()
+                .any(|i| i["installation_id"].as_u64() == Some(target_id))
+            {
+                return error(404, "GitHub installation not found.");
+            }
+            for inst in &mut state.github_installations {
+                inst["is_active"] = json!(inst["installation_id"].as_u64() == Some(target_id));
+            }
+            let inst = state
+                .github_installations
+                .iter()
+                .find(|i| i["installation_id"].as_u64() == Some(target_id))
+                .map(|i| github_enrich_inst(state, i))
+                .unwrap();
+            ok(json!({
+                "installation": inst,
+                "active_installation_id": target_id,
+            }))
+        }
+        (Method::Delete, ["installations", raw_id]) => {
+            let Ok(target_id) = raw_id.parse::<u64>() else {
+                return error(404, "GitHub installation not found.");
+            };
+            let Some(pos) = state
+                .github_installations
+                .iter()
+                .position(|i| i["installation_id"].as_u64() == Some(target_id))
+            else {
+                return error(404, "GitHub installation not found.");
+            };
+            state.github_installations.remove(pos);
+            state.github_repos.remove(&target_id);
+            if github_active_id(state).is_none() {
+                if let Some(first) = state.github_installations.first_mut() {
+                    first["is_active"] = json!(true);
+                }
+            }
+            let active = github_active_id(state);
+            ok(json!({
+                "disconnected_installation_id": target_id,
+                "active_installation_id": active,
+                "connected": active.is_some(),
+            }))
+        }
+        (Method::Get, ["repos"]) => {
+            let target_id = query
+                .get("installation_id")
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| github_active_id(state));
+            let Some(inst_id) = target_id else {
+                return error(404, "No active GitHub installation connected.");
+            };
+            let Some(inst) = state
+                .github_installations
+                .iter()
+                .find(|i| i["installation_id"].as_u64() == Some(inst_id))
+                .cloned()
+            else {
+                return error(404, "GitHub installation not found.");
+            };
+            let enriched = github_enrich_inst(state, &inst);
+            let needle = query
+                .get("q")
+                .map(|q| q.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let selected_only = query
+                .get("selected_only")
+                .map(|v| matches!(v.as_str(), "true" | "1"))
+                .unwrap_or(false);
+            let mut repos: Vec<Value> = state
+                .github_repos
+                .get(&inst_id)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| !selected_only || r["is_selected"].as_bool().unwrap_or(false))
+                .filter(|r| {
+                    needle.is_empty()
+                        || r["full_name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                        || r["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                })
+                .collect();
+            repos.sort_by(|a, b| {
+                a["full_name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .cmp(&b["full_name"].as_str().unwrap_or("").to_ascii_lowercase())
+            });
+            ok(json!({
+                "installation": enriched,
+                "manage_url": inst["manage_url"],
+                "repos": repos,
+                "total_count": enriched["repo_count"],
+                "selected_count": enriched["selected_repo_count"],
+            }))
+        }
+        (Method::Post, ["repos", "sync"]) => {
+            if !state.github_configured {
+                return error(503, "GitHub integration is not configured.");
+            }
+            let target_id = parsed["installation_id"]
+                .as_u64()
+                .or_else(|| {
+                    query
+                        .get("installation_id")
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
+                .or_else(|| github_active_id(state));
+            let Some(inst_id) = target_id else {
+                return error(404, "No active GitHub installation connected.");
+            };
+            let Some(inst) = state
+                .github_installations
+                .iter()
+                .find(|i| i["installation_id"].as_u64() == Some(inst_id))
+                .cloned()
+            else {
+                return error(404, "GitHub installation not found.");
+            };
+            if let Some(extra) = state.github_sync_added_repo.take() {
+                let entry = state.github_repos.entry(inst_id).or_default();
+                let rid = extra["repo_id"].as_u64();
+                if !entry.iter().any(|r| r["repo_id"].as_u64() == rid) {
+                    entry.push(extra);
+                }
+            }
+            let mut repos = state
+                .github_repos
+                .get(&inst_id)
+                .cloned()
+                .unwrap_or_default();
+            repos.sort_by(|a, b| {
+                a["full_name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .cmp(&b["full_name"].as_str().unwrap_or("").to_ascii_lowercase())
+            });
+            let enriched = github_enrich_inst(state, &inst);
+            ok(json!({
+                "installation": enriched,
+                "manage_url": inst["manage_url"],
+                "repos": repos,
+                "total_count": enriched["repo_count"],
+                "selected_count": enriched["selected_repo_count"],
+                "synced_at": rfc3339(OffsetDateTime::now_utc()),
+            }))
+        }
+        (Method::Put, ["repos", "selection"]) => {
+            let target_id = parsed["installation_id"]
+                .as_u64()
+                .or_else(|| github_active_id(state));
+            let Some(inst_id) = target_id else {
+                return error(404, "No active GitHub installation connected.");
+            };
+            if !state
+                .github_installations
+                .iter()
+                .any(|i| i["installation_id"].as_u64() == Some(inst_id))
+            {
+                return error(404, "GitHub installation not found.");
+            }
+            let by_ids = parsed.get("repo_ids").and_then(Value::as_array);
+            let by_names = parsed.get("full_names").and_then(Value::as_array);
+            if by_ids.is_some() == by_names.is_some() {
+                return error(422, "Provide either repo_ids or full_names, not both.");
+            }
+            let repos = state.github_repos.entry(inst_id).or_default();
+            let mut selected_ids = HashSet::new();
+            if let Some(ids) = by_ids {
+                for item in ids {
+                    let Some(rid) = item.as_u64() else {
+                        return error(422, "Invalid repo_id");
+                    };
+                    if !repos.iter().any(|r| r["repo_id"].as_u64() == Some(rid)) {
+                        return error(422, &format!("Unknown or inaccessible repository: {rid}"));
+                    }
+                    selected_ids.insert(rid);
+                }
+            } else if let Some(names) = by_names {
+                for item in names {
+                    let Some(name) = item.as_str() else {
+                        return error(422, "Invalid full_name");
+                    };
+                    let Some(found) = repos.iter().find(|r| {
+                        r["full_name"]
+                            .as_str()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    }) else {
+                        return error(422, &format!("Unknown or inaccessible repository: {name}"));
+                    };
+                    selected_ids.insert(found["repo_id"].as_u64().unwrap());
+                }
+            }
+            for repo in repos.iter_mut() {
+                let rid = repo["repo_id"].as_u64().unwrap_or(0);
+                repo["is_selected"] = json!(selected_ids.contains(&rid));
+            }
+            let mut selected_repos: Vec<Value> = repos
+                .iter()
+                .filter(|r| r["is_selected"].as_bool().unwrap_or(false))
+                .cloned()
+                .collect();
+            selected_repos.sort_by(|a, b| {
+                a["full_name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .cmp(&b["full_name"].as_str().unwrap_or("").to_ascii_lowercase())
+            });
+            let selected_repo_ids: Vec<u64> = selected_repos
+                .iter()
+                .filter_map(|r| r["repo_id"].as_u64())
+                .collect();
+            let inst = state
+                .github_installations
+                .iter()
+                .find(|i| i["installation_id"].as_u64() == Some(inst_id))
+                .map(|i| github_enrich_inst(state, i))
+                .unwrap();
+            ok(json!({
+                "installation": inst,
+                "selected_repo_ids": selected_repo_ids,
+                "selected_repos": selected_repos,
+                "selected_count": selected_repos.len(),
+            }))
+        }
+        _ => error(404, "Not Found"),
+    }
 }

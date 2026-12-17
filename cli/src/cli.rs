@@ -92,6 +92,10 @@ pub enum Command {
     #[command(subcommand)]
     Model(ModelCommand),
 
+    /// Connect GitHub organizations and select repositories shared with the web console
+    #[command(subcommand)]
+    Github(GithubCommand),
+
     /// Show the version of this tool
     Version,
 }
@@ -805,6 +809,110 @@ pub enum SessionCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum GithubCommand {
+    /// Connect a GitHub organization or account via the Mythein GitHub App
+    Connect {
+        /// Do not try to open the GitHub install page in a browser
+        #[arg(long)]
+        no_browser: bool,
+
+        /// Maximum seconds to wait for GitHub authorization to finish
+        #[arg(long, default_value_t = 300, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=1800))]
+        timeout: u64,
+    },
+
+    /// Show GitHub connection status, bot identity, organizations and selected repos
+    Status,
+
+    /// List connected GitHub organizations or switch the active one
+    Orgs {
+        #[command(subcommand)]
+        action: Option<GithubOrgsCommand>,
+    },
+
+    /// List repositories accessible to the connected GitHub organization
+    Repos {
+        /// GitHub organization login or installation ID (defaults to active org)
+        #[arg(long, value_name = "ORG")]
+        org: Option<String>,
+
+        /// Filter repositories by name substring
+        #[arg(long, value_name = "QUERY")]
+        search: Option<String>,
+
+        /// Show only repositories currently selected in Mythein
+        #[arg(long)]
+        selected: bool,
+
+        /// Re-fetch accessible repositories from GitHub before listing
+        #[arg(long)]
+        refresh: bool,
+    },
+
+    /// Choose which repositories are selected for the organization
+    #[command(group(ArgGroup::new("selection").required(true).args(["repos", "clear"])))]
+    Select {
+        /// Repositories to select (owner/repo, or repo name within the active org)
+        #[arg(value_name = "REPO")]
+        repos: Vec<String>,
+
+        /// Add these repositories to the existing selection instead of replacing it
+        #[arg(long, conflicts_with_all = ["remove", "clear"])]
+        add: bool,
+
+        /// Remove these repositories from the existing selection
+        #[arg(long, conflicts_with_all = ["add", "clear"])]
+        remove: bool,
+
+        /// Clear all selected repositories for this organization
+        #[arg(long, conflicts_with = "repos")]
+        clear: bool,
+
+        /// GitHub organization login or installation ID (defaults to active org)
+        #[arg(long, value_name = "ORG")]
+        org: Option<String>,
+    },
+
+    /// Print or open the GitHub App settings page to add or remove repo permissions
+    Manage {
+        /// GitHub organization login or installation ID (defaults to active org)
+        #[arg(long, value_name = "ORG")]
+        org: Option<String>,
+
+        /// Do not try to open the page in a browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+
+    /// Disconnect a GitHub organization from Mythein
+    Disconnect {
+        /// GitHub organization login or installation ID (defaults to active org)
+        #[arg(long, value_name = "ORG")]
+        org: Option<String>,
+
+        /// Do not ask for confirmation
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+
+    /// Print the Git co-author trailer for mythein[bot]
+    Coauthor,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GithubOrgsCommand {
+    /// List connected GitHub organizations
+    List,
+
+    /// Switch the active GitHub organization by login or installation ID
+    Use {
+        /// GitHub organization login or numeric installation ID
+        #[arg(value_name = "ORG")]
+        org: String,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,5 +974,20 @@ mod tests {
         assert!(parse(&["--ttl", "3600", "--remove"]).is_err());
         assert!(parse(&["--ttl", "0"]).is_err());
         assert!(parse(&["--ttl", "soon"]).is_err());
+    }
+
+    #[test]
+    fn github_select_requires_repos_or_clear_and_rejects_conflicting_modes() {
+        let parse = |arguments: &[&str]| {
+            Cli::try_parse_from(["spine", "github", "select"].iter().chain(arguments))
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["org/repo"]).is_ok());
+        assert!(parse(&["--add", "org/repo"]).is_ok());
+        assert!(parse(&["--remove", "org/repo"]).is_ok());
+        assert!(parse(&["--clear"]).is_ok());
+        assert!(parse(&["--add", "--remove", "org/repo"]).is_err());
+        assert!(parse(&["--clear", "org/repo"]).is_err());
+        assert!(parse(&["--clear", "--add"]).is_err());
     }
 }
