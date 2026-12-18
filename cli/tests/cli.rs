@@ -1045,3 +1045,136 @@ fn experience_import_refuses_plain_http_remote_provider() {
         .failure(1);
     assert!(out.stderr.contains("unencrypted"));
 }
+
+// ---------------------------------------------------------------- update
+
+#[test]
+fn update_check_ignores_desktop_releases_and_reports_semver() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+        _ => return,
+    };
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/releases", server.server_addr());
+    let releases = json!([
+        {
+            "tag_name": "desktop-v9.9.9",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": format!("spine-{target}.tar.gz"), "browser_download_url": "https://example.com/d.tar.gz"},
+                {"name": format!("spine-{target}.tar.gz.sha256"), "browser_download_url": "https://example.com/d.sha256"}
+            ]
+        },
+        {
+            "tag_name": "v9.0.0",
+            "draft": true,
+            "prerelease": false,
+            "assets": [
+                {"name": format!("spine-{target}.tar.gz"), "browser_download_url": "https://example.com/draft.tar.gz"},
+                {"name": format!("spine-{target}.tar.gz.sha256"), "browser_download_url": "https://example.com/draft.sha256"}
+            ]
+        },
+        {
+            "tag_name": "v8.0.0",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {"name": format!("spine-{target}.tar.gz"), "browser_download_url": "https://example.com/pre.tar.gz"},
+                {"name": format!("spine-{target}.tar.gz.sha256"), "browser_download_url": "https://example.com/pre.sha256"}
+            ]
+        },
+        {
+            "tag_name": "v99.0.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": format!("spine-{target}.tar.gz"), "browser_download_url": "https://example.com/v99.tar.gz"},
+                {"name": format!("spine-{target}.tar.gz.sha256"), "browser_download_url": "https://example.com/v99.sha256"}
+            ]
+        }
+    ])
+    .to_string();
+
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(req) = server.recv() else { break };
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = req.respond(tiny_http::Response::from_string(releases.clone()));
+        }
+    });
+
+    let sandbox = Sandbox::new().env("SPINE_UPDATE_URL", &url);
+
+    let table = sandbox.run(&["update", "--check"]).success();
+    assert!(table.stdout.contains("v99.0.0"), "{}", table.stdout);
+    assert!(!table.stdout.contains("desktop-v9.9.9"), "{}", table.stdout);
+
+    let json_out = sandbox
+        .run(&["--json", "update", "--check"])
+        .success()
+        .json();
+    assert_eq!(json_out["latest_version"], "99.0.0");
+    assert_eq!(json_out["update_available"], true);
+    assert_eq!(json_out["updated"], false);
+    assert_eq!(json_out["target"], target);
+
+    let _ = handle.join();
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn update_auto_check_is_suppressed_for_mcp_version_and_json_modes() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let url = format!("http://{}/releases", server.server_addr());
+    let server_bg = server.clone();
+    let handle = std::thread::spawn(move || {
+        while let Ok(req) = server_bg.recv() {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = req.respond(tiny_http::Response::empty(500));
+        }
+    });
+
+    let sandbox = Sandbox::logged_in().env("SPINE_UPDATE_URL", &url);
+
+    // `spine version` produces zero update requests and clean output.
+    let ver = sandbox.run(&["version"]).success();
+    assert!(ver.stdout.starts_with("spine "));
+    assert!(ver.stderr.is_empty(), "unexpected stderr: {}", ver.stderr);
+
+    // `--json` commands produce zero update requests and clean JSON.
+    let who = sandbox.run(&["--json", "auth", "whoami"]).success();
+    let _: Value = who.json();
+    assert!(who.stderr.is_empty(), "unexpected stderr: {}", who.stderr);
+
+    // `spine mcp` produces zero update requests and valid JSON-RPC initialize output.
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    let mcp = sandbox
+        .run_with_input(&["mcp"], &format!("{init}\n"))
+        .success();
+    let rpc: Value = serde_json::from_str(mcp.stdout.trim()).unwrap();
+    assert_eq!(rpc["id"], 1);
+    assert!(mcp.stderr.is_empty(), "unexpected stderr: {}", mcp.stderr);
+
+    server.unblock();
+    let _ = handle.join();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

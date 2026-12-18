@@ -13,6 +13,7 @@ use super::watch::{WatchAction, WatchState};
 use super::workspace::{WorkspaceAction, WorkspaceState};
 use crate::commands::auth::{api_key_name, machine_name};
 use crate::config::Settings;
+use crate::update::{self, UpdateBanner, UpdateOutcome};
 
 pub const DOCS_URL: &str = "https://cookbook.mythein.com";
 
@@ -27,6 +28,7 @@ const SPINE_WORDS: &[&str] = &[
     "auth",
     "org",
     "billing",
+    "update",
     "version",
     "help",
     "--help",
@@ -286,6 +288,7 @@ pub struct App {
     pub width: u16,
     pub cwd: String,
     pub version: &'static str,
+    pub update_banner: Option<UpdateBanner>,
     pub born: Instant,
     pub quit: bool,
     next_job: u64,
@@ -327,6 +330,7 @@ impl App {
             width: 80,
             cwd: current_dir(),
             version: env!("CARGO_PKG_VERSION"),
+            update_banner: None,
             born: Instant::now(),
             quit: false,
             next_job: 0,
@@ -338,6 +342,12 @@ impl App {
             app.refresh_workspace();
         }
         app
+    }
+
+    pub fn start_auto_update(&mut self) {
+        if update::is_tui_auto_update_allowed(&self.settings) {
+            jobs::auto_update(self.settings.clone(), self.tx.clone());
+        }
     }
 
     fn refresh_profile(&mut self) {
@@ -694,6 +704,49 @@ impl App {
                     }
                 }
             },
+            Msg::UpdateBanner(banner) => {
+                if banner.is_some()
+                    || !matches!(self.update_banner, Some(UpdateBanner::Installed(_)))
+                {
+                    self.update_banner = banner;
+                }
+            }
+            Msg::UpdateFinished { job, result } => {
+                if self.running.take_if(|running| running.job == job).is_none() {
+                    return;
+                }
+                match result {
+                    Ok(UpdateOutcome::UpToDate { current, .. }) => {
+                        self.update_banner = None;
+                        self.say(Tone::Done, format!("spine v{current} is up to date."));
+                    }
+                    Ok(UpdateOutcome::Available {
+                        current, latest, ..
+                    }) => {
+                        if !matches!(self.update_banner, Some(UpdateBanner::Installed(_))) {
+                            self.update_banner = Some(UpdateBanner::Available(latest.to_string()));
+                        }
+                        self.say(
+                            Tone::Note,
+                            format!(
+                                "Update available: v{current} -> v{latest}. Run /update to install it."
+                            ),
+                        );
+                    }
+                    Ok(UpdateOutcome::Updated { from, to, .. }) => {
+                        self.update_banner = Some(UpdateBanner::Installed(to.to_string()));
+                        self.say(
+                            Tone::Done,
+                            format!(
+                                "Updated spine from v{from} to v{to}. Restart Spine to use the new version."
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        self.say(Tone::Error, error);
+                    }
+                }
+            }
         }
     }
 
@@ -1131,6 +1184,7 @@ impl App {
             {
                 self.spine(words, true)
             }
+            Some("update") => self.run_update_args(&words[1..]),
             Some(word) if SPINE_WORDS.contains(&word) => self.spine(words, false),
             Some(_) => self.say(
                 Tone::Error,
@@ -1197,6 +1251,7 @@ impl App {
                     self.spine(words, true);
                 }
             }
+            Action::Update => self.run_update_args(rest),
             Action::Clear => {
                 self.items.clear();
                 self.scroll = 0;
@@ -1231,6 +1286,39 @@ impl App {
             return true;
         }
         false
+    }
+
+    fn run_update_args(&mut self, args: &[String]) {
+        let check_only = match args {
+            [] => false,
+            [flag] if flag == "--check" => true,
+            _ => {
+                self.say(Tone::Error, "Usage: /update [--check]");
+                return;
+            }
+        };
+        if self.busy() {
+            return;
+        }
+        let job = self.job();
+        let label = if check_only {
+            "checking for updates".to_string()
+        } else {
+            "updating spine".to_string()
+        };
+        let handle = jobs::run_update(self.settings.clone(), check_only, job, self.tx.clone());
+        self.running = Some(Running {
+            job,
+            label,
+            since: Instant::now(),
+            handle,
+            logout: false,
+            list: None,
+            printed: Vec::new(),
+            words: Vec::new(),
+            asked: None,
+            stderr_items: Vec::new(),
+        });
     }
 
     fn spine(&mut self, mut words: Vec<String>, logout: bool) {
@@ -1982,5 +2070,67 @@ mod tests {
         app.shutdown();
         server.unblock();
         let _ = worker.join();
+    }
+
+    #[test]
+    fn tui_update_command_and_banner_states() {
+        let mut app = signed_out();
+        app.key(press(KeyCode::Esc));
+        assert!(palette::find("update").is_some());
+
+        // Unexpected args show usage cleanly without starting a job.
+        app.run_line("/update --bogus");
+        assert!(app.running.is_none());
+        assert!(app
+            .items
+            .contains(&Item::Line(Tone::Error, "Usage: /update [--check]".into())));
+
+        // Background banner sets monochrome badge state and preserves Installed over None.
+        app.receive(Msg::UpdateBanner(Some(UpdateBanner::Available(
+            "0.10.1".into(),
+        ))));
+        assert_eq!(
+            app.update_banner,
+            Some(UpdateBanner::Available("0.10.1".into()))
+        );
+
+        // Simulate an active /update job completing with an install.
+        app.running = Some(Running {
+            job: 42,
+            label: "updating spine".into(),
+            since: Instant::now(),
+            handle: Handle::default(),
+            logout: false,
+            list: None,
+            printed: Vec::new(),
+            words: Vec::new(),
+            asked: None,
+            stderr_items: Vec::new(),
+        });
+        app.receive(Msg::UpdateFinished {
+            job: 42,
+            result: Ok(UpdateOutcome::Updated {
+                from: crate::update::SemVer {
+                    major: 0,
+                    minor: 10,
+                    patch: 0,
+                },
+                to: crate::update::SemVer {
+                    major: 0,
+                    minor: 10,
+                    patch: 1,
+                },
+                target: "aarch64-apple-darwin".into(),
+            }),
+        });
+        assert!(app.running.is_none());
+        assert_eq!(
+            app.update_banner,
+            Some(UpdateBanner::Installed("0.10.1".into()))
+        );
+        assert!(app.items.iter().any(|item| matches!(
+            item,
+            Item::Line(Tone::Done, text) if text.contains("Updated spine from v0.10.0 to v0.10.1")
+        )));
     }
 }

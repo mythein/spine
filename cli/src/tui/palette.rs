@@ -14,6 +14,7 @@ pub enum Action {
     Login,
     Logout,
     Switch,
+    Update,
     Clear,
     Help,
     Quit,
@@ -194,6 +195,13 @@ pub const COMMANDS: &[Command] = &[
         "Remove this machine's credential",
         Action::Logout,
         true,
+    ),
+    command(
+        "update",
+        "[--check]",
+        "Check for and install spine updates",
+        Action::Update,
+        false,
     ),
     command("clear", "", "Clear the screen", Action::Clear, false),
     command(

@@ -12,6 +12,7 @@ Environment:
   SPINE_BASE_URL          API base URL (default: https://api.mythein.com)
   SPINE_CONSOLE_URL       Web console base URL (default: https://mythein.com)
   SPINE_CREDENTIALS_FILE  Credentials file (default: ~/.spine/credentials.json)
+  SPINE_NO_AUTO_UPDATE    Set to 1 to disable automatic background updates
   LANGFUSE_PUBLIC_KEY     Langfuse public key for 'spine experience import langfuse'
   LANGFUSE_SECRET_KEY     Langfuse secret key for 'spine experience import langfuse'
   LANGFUSE_HOST           Langfuse base URL (default: https://cloud.langfuse.com)
@@ -128,6 +129,17 @@ pub enum Command {
 
     /// Run the stdio Model Context Protocol (MCP) server
     Mcp,
+
+    /// Check for and install updates to spine
+    Update {
+        /// Check for a newer version without modifying the installed binary
+        #[arg(long)]
+        check: bool,
+
+        /// Internal: perform throttled silent background update
+        #[arg(long, hide = true)]
+        background: bool,
+    },
 
     /// Show the version of this tool
     Version,

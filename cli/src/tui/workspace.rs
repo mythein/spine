@@ -24,6 +24,7 @@ use crate::opaque::{
     sanitize_experience_summary, sanitize_experience_update_item, sanitize_project, stage_label,
 };
 use crate::output::cell;
+use crate::update::UpdateBanner;
 
 const PROJECT_EMPTY_PHRASE: &str = "Project ready. Waiting for its first experience.";
 
@@ -611,7 +612,13 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-pub fn draw(frame: &mut Frame, state: &WorkspaceState, theme: &Theme, spinner: &str) {
+pub fn draw(
+    frame: &mut Frame,
+    state: &WorkspaceState,
+    theme: &Theme,
+    spinner: &str,
+    update_banner: Option<&UpdateBanner>,
+) {
     let area = frame.area();
     let pad = Rect {
         x: area.x + 1,
@@ -647,19 +654,23 @@ pub fn draw(frame: &mut Frame, state: &WorkspaceState, theme: &Theme, spinner: &
         Span::styled(format!(" v{}", env!("CARGO_PKG_VERSION")), theme.dim()),
         Span::styled("  ·  Workspace", theme.faint()),
     ]);
-    let header_right = if state.loading || state.busy {
-        Line::from(vec![
-            Span::styled(format!("{spinner} "), theme.accent()),
-            Span::styled("Syncing…", theme.faint()),
-        ])
-        .right_aligned()
+    let mut right_spans = Vec::new();
+    if let Some(banner) = update_banner {
+        if header.width >= 60 {
+            right_spans.push(Span::styled(
+                format!("{}  ·  ", banner.tui_badge()),
+                theme.dim(),
+            ));
+        }
+    }
+    if state.loading || state.busy {
+        right_spans.push(Span::styled(format!("{spinner} "), theme.accent()));
+        right_spans.push(Span::styled("Syncing…", theme.faint()));
     } else {
-        Line::from(vec![
-            Span::styled(format!("{glyph} "), status_style),
-            Span::styled(status_word, theme.faint()),
-        ])
-        .right_aligned()
-    };
+        right_spans.push(Span::styled(format!("{glyph} "), status_style));
+        right_spans.push(Span::styled(status_word, theme.faint()));
+    }
+    let header_right = Line::from(right_spans).right_aligned();
     frame.render_widget(Paragraph::new(header_left), header);
     frame.render_widget(Paragraph::new(header_right), header);
 
@@ -1384,7 +1395,7 @@ mod tests {
     fn render(state: &WorkspaceState, cols: u16, rows: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
         terminal
-            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋"))
+            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋", None))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let mut out = String::new();
@@ -1558,5 +1569,26 @@ mod tests {
             ws.handle_key(press(KeyCode::Enter)),
             WorkspaceAction::WatchExperience("e1".into())
         );
+    }
+
+    #[test]
+    fn header_renders_subtle_update_badge() {
+        let mut ws = WorkspaceState::new();
+        ws.loading = false;
+        let backend = TestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let banner = UpdateBanner::Installed("0.10.1".into());
+        terminal
+            .draw(|frame| draw(frame, &ws, &Theme::indexed(), "⠋", Some(&banner)))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("v0.10.1 ready on restart"), "{text}");
     }
 }

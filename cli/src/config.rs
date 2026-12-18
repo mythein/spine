@@ -16,6 +16,10 @@ pub const ENV_CONSOLE_URL: &str = "SPINE_CONSOLE_URL";
 pub const ENV_CREDENTIALS_FILE: &str = "SPINE_CREDENTIALS_FILE";
 /// Test/headless hook: never try to launch a desktop browser.
 pub const ENV_NO_BROWSER: &str = "SPINE_NO_BROWSER";
+/// Opt out of automatic background update checks and installs.
+pub const ENV_NO_AUTO_UPDATE: &str = "SPINE_NO_AUTO_UPDATE";
+/// Test hook: override the release discovery endpoint URL.
+pub const ENV_UPDATE_URL: &str = "SPINE_UPDATE_URL";
 /// Test hook: how long to wait between polls of a server-side job.
 const ENV_POLL_INTERVAL_MS: &str = "SPINE_POLL_INTERVAL_MS";
 
@@ -40,6 +44,8 @@ pub struct Settings {
     pub console_url: String,
     pub poll_interval: Duration,
     pub no_browser: bool,
+    pub no_auto_update: bool,
+    pub update_url: Option<String>,
     env_api_key: Option<String>,
     credentials_path: Option<PathBuf>,
 }
@@ -71,13 +77,18 @@ impl Settings {
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_POLL_INTERVAL);
         let no_browser = non_empty(ENV_NO_BROWSER)
-            .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        let no_auto_update = non_empty(ENV_NO_AUTO_UPDATE)
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
         Self {
             base_url: url(ENV_BASE_URL, DEFAULT_BASE_URL),
             console_url: url(ENV_CONSOLE_URL, DEFAULT_CONSOLE_URL),
             poll_interval,
             no_browser,
+            no_auto_update,
+            update_url: non_empty(ENV_UPDATE_URL),
             env_api_key: non_empty(ENV_API_KEY),
             credentials_path,
         }
@@ -90,6 +101,14 @@ impl Settings {
                 format!("No home directory was found. Set {ENV_CREDENTIALS_FILE} to a file path."),
             )
         })
+    }
+
+    /// Directory where Spine keeps local state (credentials, update cache, lockfile).
+    pub fn state_dir(&self) -> Option<PathBuf> {
+        self.credentials_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
     }
 
     pub fn credential_store(&self) -> Result<CredentialStore> {

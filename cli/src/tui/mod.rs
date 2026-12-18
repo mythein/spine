@@ -35,6 +35,7 @@ pub(crate) use watch::{
 pub fn run(settings: Settings) -> Result<()> {
     let theme = Theme::detect();
     let mut app = App::new(settings);
+    app.start_auto_update();
     // `init` also restores the terminal if anything panics.
     let mut terminal = ratatui::init();
     let _ = execute!(io::stdout(), EnableBracketedPaste);

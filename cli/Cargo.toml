@@ -15,12 +15,14 @@ path = "src/main.rs"
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
 comfy-table = "8.0.0"
 crossterm = { version = "0.29", default-features = false, features = ["windows"] }
+flate2 = "1.1"
 gethostname = "1.1.0"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 percent-encoding = "2.3.2"
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.10"
 tempfile = "3.27.0"
 time = { version = "0.3.45", features = ["parsing"] }
 unicode-width = "0.2"

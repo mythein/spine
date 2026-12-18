@@ -28,7 +28,13 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     match &app.screen {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
-        Screen::Workspace(state) => workspace::draw(frame, state, theme, spinner(app)),
+        Screen::Workspace(state) => workspace::draw(
+            frame,
+            state,
+            theme,
+            spinner(app),
+            app.update_banner.as_ref(),
+        ),
         Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
     }
 }
@@ -104,7 +110,11 @@ fn sign_in(frame: &mut Frame, app: &App, state: &SignIn, theme: &Theme) {
         head.push(Line::raw(""));
     }
     head.push(Line::styled("Spine", theme.bold()).centered());
-    head.push(Line::styled(format!("v{}", app.version), theme.dim()).centered());
+    let version_line = match &app.update_banner {
+        Some(banner) => format!("v{} · {}", app.version, banner.tui_badge()),
+        None => format!("v{}", app.version),
+    };
+    head.push(Line::styled(version_line, theme.dim()).centered());
     head.push(Line::raw(""));
     head.push(
         Line::styled(
@@ -882,10 +892,16 @@ fn input_box(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         width: area.width.saturating_sub(2),
         ..area
     };
-    let label = vec![Span::styled(
-        format!(" Spine {} ", app.version),
-        theme.faint(),
-    )];
+    let label = match &app.update_banner {
+        Some(banner) => vec![
+            Span::styled(format!(" Spine {} ", app.version), theme.faint()),
+            Span::styled(format!("· {} ", banner.tui_badge()), theme.dim()),
+        ],
+        None => vec![Span::styled(
+            format!(" Spine {} ", app.version),
+            theme.faint(),
+        )],
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme.border())

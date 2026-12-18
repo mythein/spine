@@ -12,6 +12,7 @@ mod output;
 mod prompt;
 mod timeutil;
 mod tui;
+mod update;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -56,7 +57,17 @@ fn run(cli: Cli) -> Result<()> {
             exit_code: 2,
         });
     };
-    match command {
+    let auto_update = update::is_cli_auto_update_allowed(
+        &command,
+        format,
+        &settings,
+        std::io::stdout().is_terminal(),
+    );
+    if auto_update {
+        update::maybe_spawn_background_update(&settings);
+    }
+
+    let result = match command {
         Command::Project(command) => commands::project::run(command, format, &settings),
         Command::Experience(command) => commands::experience::run(command, format, &settings),
         Command::Decide {
@@ -92,6 +103,9 @@ fn run(cli: Cli) -> Result<()> {
         Command::Org(command) => commands::org::run(command, format, &settings),
         Command::Billing(command) => commands::billing::run(command, format, &settings),
         Command::Mcp => commands::mcp::run(&settings),
+        Command::Update { check, background } => {
+            commands::update::run(check, background, format, &settings)
+        }
         Command::Version => {
             let version = env!("CARGO_PKG_VERSION");
             match format {
@@ -100,5 +114,13 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+    };
+
+    if auto_update && result.is_ok() {
+        if let Some(notice) = update::cached_cli_notice(&settings) {
+            note(notice);
+        }
     }
+
+    result
 }

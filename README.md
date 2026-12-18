@@ -113,6 +113,7 @@ spine billing usage STARTING_ON ENDING_BEFORE [--csv PATH]
                                          Hourly GPU usage and cost (max 14 days)
 
 spine mcp                                Start the stdio MCP server (12 core tools)
+spine update [--check]                   Check for and install updates to spine
 spine version                            Show the installed version
 ```
 
@@ -125,7 +126,7 @@ Launching bare `spine` at a terminal opens the full-screen interface:
 - **Sign in:** Choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
 - **Overview and empty workspace:** A top overview card summarizes total projects, total experiences, which experiences are currently live, and the latest activity. When empty, a crisp Mythein aperture header shows quick-start hints.
 - **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline training metrics and learned takeaways, press `w` or `Enter` to open the live Braille training dashboard (`Score` chart, `ep/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to test a live decision, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
-- **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
+- **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/update`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
 
 Keys in the workspace: `Tab` switch pane, `↑/↓` select, `u` update/answer, `t` test decide, `p` pause/resume, `r` refresh, `/` commands, `Ctrl+Q` quit. Piped or scripted, bare `spine` exits with a usage error (code 2).
 

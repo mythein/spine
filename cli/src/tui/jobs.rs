@@ -13,9 +13,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::commands::auth::{store_key_checked, SignedIn, StoreKeyError};
-use crate::config::Settings;
+use crate::config::{Settings, ENV_NO_AUTO_UPDATE};
 use crate::http::{ApiClient, ApiError};
 use crate::output::{cell, format_micros};
+use crate::update::{self, UpdateBanner, UpdateOutcome};
 
 /// Who is signed in and what the account holds, for the bars around the screen.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -92,6 +93,13 @@ pub enum Msg {
     },
     /// Background update for the Projects -> Experiences workspace.
     Workspace(Box<WorkspaceMsg>),
+    /// Result of a quiet startup background update check/install.
+    UpdateBanner(Option<UpdateBanner>),
+    /// Result of an explicit `/update` invocation.
+    UpdateFinished {
+        job: u64,
+        result: Result<UpdateOutcome, String>,
+    },
 }
 
 /// A command started from the screen, so Ctrl-C can stop it.
@@ -258,6 +266,7 @@ pub fn spine(args: Vec<String>, width: u16, job: u64, tx: Sender<Msg>) -> Handle
             .env("SPINE_TABLE_WIDTH", width.to_string())
             .env("NO_COLOR", "1")
             .env("SPINE_TUI_ERRORS", "1")
+            .env(ENV_NO_AUTO_UPDATE, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -638,6 +647,27 @@ pub fn open(url: &str) -> bool {
         .stderr(Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// Quietly check for (and install, if writable) a newer Spine release in the background.
+pub fn auto_update(settings: Settings, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let banner = update::run_background_update(&settings);
+        let _ = tx.send(Msg::UpdateBanner(banner));
+    });
+}
+
+/// Run an explicit `/update` or `/update --check` off the drawing thread.
+pub fn run_update(settings: Settings, check_only: bool, job: u64, tx: Sender<Msg>) -> Handle {
+    let handle = Handle::default();
+    let waiter = handle.clone();
+    thread::spawn(move || {
+        let result = update::run_interactive_update(&settings, check_only).map_err(|e| e.summary());
+        if !waiter.stopped() {
+            let _ = tx.send(Msg::UpdateFinished { job, result });
+        }
+    });
+    handle
 }
 
 #[cfg(test)]
