@@ -1,21 +1,24 @@
-//! The full-screen opaque status watch view for `spine run watch` and TUI `/watch <id>`.
+//! The full-screen live training watch dashboard: high-resolution 2x4 Unicode Braille
+//! metric charts, dual progress bars, Superlearner stats, checkpoints, events, learned
+//! takeaways, interactive pause/cancel, logs/details view, and help overlay.
+//! Zero external chart crates.
 //!
-//! Shows plain-language progress only: stage pill, coarse progress bar (when available),
-//! status sentence, clarifying questions when input is needed, and recent activity/updates.
-//! Never displays raw iteration counts, rounds, episodes, checkpoints, throughput, scores,
-//! Braille curves, or engine internals.
+//! Reads canonical sanitized `training` metrics from `GET /v1/experiences/{id}/status`
+//! (gracefully falling back to plain-language status when `training` is absent/null,
+//! and keeping legacy `/v1/runs/{id}` support on 404).
 
 use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::Theme;
 use crate::commands::format::{
@@ -26,6 +29,213 @@ use crate::opaque::{
     sanitize_experience_update_item, sanitize_text, stage_label as exp_stage_label,
 };
 use crate::output::cell;
+
+const BRAILLE_BITS: [[u8; 4]; 2] = [
+    [0x01, 0x02, 0x04, 0x40], // left column (sub_x = 0): dots 1, 2, 3, 7
+    [0x08, 0x10, 0x20, 0x80], // right column (sub_x = 1): dots 4, 5, 6, 8
+];
+
+const MINI_BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrainingMetrics {
+    pub round: Option<u64>,
+    pub total_rounds: Option<u64>,
+    pub step: Option<u64>,
+    pub total_steps: Option<u64>,
+    pub elapsed_seconds: Option<f64>,
+    pub eta_seconds: Option<f64>,
+    pub gpu_hours_used: Option<f64>,
+    pub cpu_hours_used: Option<f64>,
+    pub actors: Option<u64>,
+    pub rollouts: Option<u64>,
+    pub simulations: Option<u64>,
+    pub episodes_per_sec: Option<f64>,
+    pub best: Option<BestMetric>,
+    pub points: Vec<MetricPoint>,
+    pub checkpoints: Vec<CheckpointRow>,
+    pub events: Vec<EventRow>,
+    pub learned: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BestMetric {
+    pub round: Option<u64>,
+    pub step: Option<u64>,
+    pub score: Option<f64>,
+    pub difference: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricPoint {
+    pub step: Option<u64>,
+    pub round: Option<u64>,
+    pub policy_score: Option<f64>,
+    pub selection_score: Option<f64>,
+    pub baseline_score: Option<f64>,
+    pub difference: Option<f64>,
+    pub episodes_per_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckpointRow {
+    pub name: Option<String>,
+    pub round: Option<u64>,
+    pub step: Option<u64>,
+    pub score: Option<f64>,
+    pub difference: Option<f64>,
+    pub best: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventRow {
+    pub at: Option<String>,
+    pub elapsed_seconds: Option<f64>,
+    pub message: String,
+}
+
+impl TrainingMetrics {
+    pub fn from_experience(exp: &Value) -> Option<Self> {
+        let obj = exp.get("training")?.as_object()?;
+        let best = obj
+            .get("best")
+            .and_then(Value::as_object)
+            .map(|b| BestMetric {
+                round: b.get("round").and_then(Value::as_u64),
+                step: b.get("step").and_then(Value::as_u64),
+                score: finite_f64(b.get("score")),
+                difference: finite_f64(b.get("difference")),
+            })
+            .filter(|b| {
+                b.round.is_some() || b.step.is_some() || b.score.is_some() || b.difference.is_some()
+            });
+
+        let points = obj
+            .get("points")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_object)
+                    .map(|row| MetricPoint {
+                        step: row.get("step").and_then(Value::as_u64),
+                        round: row.get("round").and_then(Value::as_u64),
+                        policy_score: finite_f64(row.get("policy_score")),
+                        selection_score: finite_f64(row.get("selection_score")),
+                        baseline_score: finite_f64(row.get("baseline_score")),
+                        difference: finite_f64(row.get("difference")),
+                        episodes_per_sec: nonneg_f64(row.get("episodes_per_sec")),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let checkpoints = obj
+            .get("checkpoints")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_object)
+                    .map(|row| CheckpointRow {
+                        name: row.get("name").and_then(Value::as_str).map(String::from),
+                        round: row.get("round").and_then(Value::as_u64),
+                        step: row.get("step").and_then(Value::as_u64),
+                        score: finite_f64(row.get("score")),
+                        difference: finite_f64(row.get("difference")),
+                        best: row.get("best").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let events = obj
+            .get("events")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_object)
+                    .filter_map(|row| {
+                        let message = row.get("message")?.as_str()?.to_string();
+                        Some(EventRow {
+                            at: row.get("at").and_then(Value::as_str).map(String::from),
+                            elapsed_seconds: nonneg_f64(row.get("elapsed_seconds")),
+                            message,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let learned = obj
+            .get("learned")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Some(Self {
+            round: obj.get("round").and_then(Value::as_u64),
+            total_rounds: obj.get("total_rounds").and_then(Value::as_u64),
+            step: obj.get("step").and_then(Value::as_u64),
+            total_steps: obj.get("total_steps").and_then(Value::as_u64),
+            elapsed_seconds: nonneg_f64(obj.get("elapsed_seconds")),
+            eta_seconds: nonneg_f64(obj.get("eta_seconds")),
+            gpu_hours_used: nonneg_f64(obj.get("gpu_hours_used")),
+            cpu_hours_used: nonneg_f64(obj.get("cpu_hours_used")),
+            actors: obj.get("actors").and_then(Value::as_u64),
+            rollouts: obj.get("rollouts").and_then(Value::as_u64),
+            simulations: obj.get("simulations").and_then(Value::as_u64),
+            episodes_per_sec: nonneg_f64(obj.get("episodes_per_sec")),
+            best,
+            points,
+            checkpoints,
+            events,
+            learned,
+        })
+    }
+
+    pub fn has_plottable_points(&self) -> bool {
+        self.points.iter().any(|p| {
+            p.policy_score.is_some() || p.selection_score.is_some() || p.baseline_score.is_some()
+        })
+    }
+
+    pub fn has_stats_row(&self, is_finished: bool) -> bool {
+        self.actors.is_some()
+            || self.rollouts.is_some()
+            || self.simulations.is_some()
+            || self.episodes_per_sec.is_some_and(|r| r > 0.0)
+            || (!is_finished && self.eta_seconds.is_some_and(|e| e > 0.0))
+    }
+}
+
+fn finite_f64(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|n| n.is_finite())
+}
+
+fn nonneg_f64(value: Option<&Value>) -> Option<f64> {
+    finite_f64(value).filter(|n| *n >= 0.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchPanelMode {
+    Dashboard,
+    Logs { scroll: usize },
+    Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelPrompt {
+    None,
+    Confirming,
+    Sending,
+    Notice { text: String, error: bool },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchAction {
@@ -40,32 +250,37 @@ pub struct WatchState {
     pub job: u64,
     pub target_id: String,
     pub standalone: bool,
+    pub return_to_workspace: bool,
     pub experience: Option<Value>,
+    pub training: Option<TrainingMetrics>,
     pub updates: Vec<Value>,
     pub run: Option<Value>,
     pub ended: bool,
     pub error: Option<String>,
-    pub cancel_pending: bool,
-    pub confirm_cancel: bool,
-    pub notice: Option<String>,
-    pub started: Instant,
+    pub panel: WatchPanelMode,
+    pub cancel: CancelPrompt,
+    pub opened_at: Instant,
+    pub last_poll_at: Instant,
 }
 
 impl WatchState {
     pub fn new(job: u64, target_id: String, standalone: bool) -> Self {
+        let now = Instant::now();
         Self {
             job,
             target_id,
             standalone,
+            return_to_workspace: false,
             experience: None,
+            training: None,
             updates: Vec::new(),
             run: None,
             ended: false,
             error: None,
-            cancel_pending: false,
-            confirm_cancel: false,
-            notice: None,
-            started: Instant::now(),
+            panel: WatchPanelMode::Dashboard,
+            cancel: CancelPrompt::None,
+            opened_at: now,
+            last_poll_at: now,
         }
     }
 
@@ -74,12 +289,18 @@ impl WatchState {
         if let Some(items) = updates {
             self.updates = items.iter().map(sanitize_experience_update_item).collect();
         }
+        self.training = TrainingMetrics::from_experience(&clean);
         self.experience = Some(clean);
         self.run = None;
         self.error = None;
-        if self.is_finished() {
-            self.cancel_pending = false;
-            self.confirm_cancel = false;
+        self.last_poll_at = Instant::now();
+        if self.is_finished()
+            && matches!(
+                self.cancel,
+                CancelPrompt::Confirming | CancelPrompt::Sending
+            )
+        {
+            self.cancel = CancelPrompt::None;
         }
     }
 
@@ -87,10 +308,16 @@ impl WatchState {
         let clean = sanitize_run(&run);
         self.run = Some(clean);
         self.experience = None;
+        self.training = None;
         self.error = None;
-        if self.is_finished() {
-            self.cancel_pending = false;
-            self.confirm_cancel = false;
+        self.last_poll_at = Instant::now();
+        if self.is_finished()
+            && matches!(
+                self.cancel,
+                CancelPrompt::Confirming | CancelPrompt::Sending
+            )
+        {
+            self.cancel = CancelPrompt::None;
         }
     }
 
@@ -109,25 +336,48 @@ impl WatchState {
     }
 
     pub fn can_cancel(&self) -> bool {
-        !self.ended && !self.is_finished() && !self.cancel_pending
+        !self.ended
+            && !self.is_finished()
+            && !matches!(self.cancel, CancelPrompt::Sending)
+            && !self.cancel_requested()
+    }
+
+    fn cancel_requested(&self) -> bool {
+        self.run
+            .as_ref()
+            .and_then(|r| r.get("cancel_requested"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 
     pub fn apply_cancel_ok(&mut self, value: Value) {
-        self.cancel_pending = false;
-        self.confirm_cancel = false;
         if self.is_experience() || value.get("experience_id").is_some() {
             self.update_experience(value, None);
-            self.notice = Some("Experience paused.".into());
+            self.cancel = CancelPrompt::Notice {
+                text: "Experience paused.".into(),
+                error: false,
+            };
         } else {
+            let status = value
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             self.update_run(value);
-            self.notice = Some("Cancellation requested.".into());
+            let text = if status == "cancelled" {
+                "Run cancelled.".into()
+            } else {
+                "Cancellation requested; the run stops at its next step.".into()
+            };
+            self.cancel = CancelPrompt::Notice { text, error: false };
         }
     }
 
     pub fn apply_cancel_err(&mut self, err: String) {
-        self.cancel_pending = false;
-        self.confirm_cancel = false;
-        self.notice = Some(format!("Could not stop: {err}"));
+        self.cancel = CancelPrompt::Notice {
+            text: format!("Could not stop: {err}"),
+            error: true,
+        };
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> WatchAction {
@@ -135,123 +385,1620 @@ impl WatchState {
         if ctrl && key.code == KeyCode::Char('q') {
             return WatchAction::Quit;
         }
-        if self.confirm_cancel {
+        if ctrl && key.code == KeyCode::Char('c') {
+            return WatchAction::Detach;
+        }
+
+        if matches!(self.cancel, CancelPrompt::Notice { .. }) {
+            self.cancel = CancelPrompt::None;
+            if key.code == KeyCode::Esc {
+                return WatchAction::None;
+            }
+        }
+
+        if matches!(self.cancel, CancelPrompt::Confirming) {
             match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                    self.confirm_cancel = false;
-                    self.cancel_pending = true;
-                    self.notice = Some(if self.is_experience() {
-                        "Pausing experience…".into()
-                    } else {
-                        "Requesting cancellation…".into()
-                    });
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.cancel = CancelPrompt::Sending;
                     return WatchAction::RequestCancel;
                 }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.confirm_cancel = false;
-                    self.notice = None;
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
+                    self.cancel = CancelPrompt::None;
                 }
                 _ => {}
             }
             return WatchAction::None;
         }
-        match key.code {
-            KeyCode::Char('c') if ctrl => WatchAction::Detach,
-            KeyCode::Char('q') | KeyCode::Esc => WatchAction::Detach,
-            KeyCode::Char('c') | KeyCode::Char('p') if self.can_cancel() => {
-                self.confirm_cancel = true;
-                WatchAction::None
+
+        match self.panel {
+            WatchPanelMode::Help => match key.code {
+                KeyCode::Char('?' | 'q') | KeyCode::Esc | KeyCode::Enter => {
+                    self.panel = WatchPanelMode::Dashboard;
+                }
+                _ => {}
+            },
+            WatchPanelMode::Logs { ref mut scroll } => match key.code {
+                KeyCode::Char('l' | 'q') | KeyCode::Esc => {
+                    self.panel = WatchPanelMode::Dashboard;
+                }
+                KeyCode::Char('?') => {
+                    self.panel = WatchPanelMode::Help;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *scroll = scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *scroll = scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    *scroll = scroll.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    *scroll = scroll.saturating_add(10);
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    *scroll = 0;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    *scroll = usize::MAX / 2;
+                }
+                _ => {}
+            },
+            WatchPanelMode::Dashboard => match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return WatchAction::Detach,
+                KeyCode::Enter if self.ended || self.is_finished() => return WatchAction::Detach,
+                KeyCode::Char('l') => {
+                    self.panel = WatchPanelMode::Logs { scroll: 0 };
+                }
+                KeyCode::Char('?') => {
+                    self.panel = WatchPanelMode::Help;
+                }
+                KeyCode::Char('c' | 'p') if self.can_cancel() => {
+                    self.cancel = CancelPrompt::Confirming;
+                }
+                KeyCode::Char('c' | 'p') if self.cancel_requested() => {
+                    self.cancel = CancelPrompt::Notice {
+                        text: "Cancellation already requested; the run stops at its next step."
+                            .into(),
+                        error: false,
+                    };
+                }
+                _ => {}
+            },
+        }
+        WatchAction::None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2x4 Unicode Braille Canvas
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+    Baseline = 0,
+    Selection = 1,
+    Policy = 2,
+    Best = 3,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BrailleCell {
+    masks: [u8; 4],
+}
+
+struct BrailleCanvas {
+    cols: usize,
+    rows: usize,
+    cells: Vec<BrailleCell>,
+}
+
+impl BrailleCanvas {
+    fn new(cols: usize, rows: usize) -> Self {
+        Self {
+            cols,
+            rows,
+            cells: vec![BrailleCell::default(); cols * rows],
+        }
+    }
+
+    fn pixel_w(&self) -> usize {
+        self.cols * 2
+    }
+
+    fn pixel_h(&self) -> usize {
+        self.rows * 4
+    }
+
+    fn set(&mut self, px: usize, py: usize, layer: Layer) {
+        if px >= self.pixel_w() || py >= self.pixel_h() {
+            return;
+        }
+        let cx = px / 2;
+        let cy = py / 4;
+        let sx = px % 2;
+        let sy = py % 4;
+        self.cells[cy * self.cols + cx].masks[layer as usize] |= BRAILLE_BITS[sx][sy];
+    }
+
+    fn mark_best(&mut self, px: usize, py: usize) {
+        if px >= self.pixel_w() || py >= self.pixel_h() {
+            return;
+        }
+        let cx = px / 2;
+        let cy = py / 4;
+        let sy = py % 4;
+        let sy_pair = if sy > 0 { sy - 1 } else { 1 };
+        let cell = &mut self.cells[cy * self.cols + cx];
+        cell.masks[Layer::Best as usize] |= BRAILLE_BITS[0][sy]
+            | BRAILLE_BITS[1][sy]
+            | BRAILLE_BITS[0][sy_pair]
+            | BRAILLE_BITS[1][sy_pair];
+    }
+
+    fn horizontal_dotted(&mut self, py: usize, layer: Layer, stride: usize) {
+        let stride = stride.max(1);
+        for px in (0..self.pixel_w()).step_by(stride) {
+            self.set(px, py, layer);
+        }
+    }
+
+    fn into_lines(self, theme: &Theme) -> Vec<Line<'static>> {
+        let mut out = Vec::with_capacity(self.rows);
+        for cy in 0..self.rows {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut cur_style: Option<Style> = None;
+            let mut buf = String::new();
+            for cx in 0..self.cols {
+                let cell = self.cells[cy * self.cols + cx];
+                let (ch, style) = if cell.masks[Layer::Best as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Best as usize]))
+                            .unwrap_or(' '),
+                        theme.green().add_modifier(Modifier::BOLD),
+                    )
+                } else if cell.masks[Layer::Policy as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Policy as usize]))
+                            .unwrap_or(' '),
+                        theme.accent(),
+                    )
+                } else if cell.masks[Layer::Selection as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Selection as usize]))
+                            .unwrap_or(' '),
+                        theme.orange(),
+                    )
+                } else if cell.masks[Layer::Baseline as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Baseline as usize]))
+                            .unwrap_or(' '),
+                        theme.dim(),
+                    )
+                } else {
+                    (' ', Style::new())
+                };
+                if cur_style == Some(style) {
+                    buf.push(ch);
+                } else {
+                    if !buf.is_empty() {
+                        spans.push(Span::styled(
+                            std::mem::take(&mut buf),
+                            cur_style.unwrap_or_default(),
+                        ));
+                    }
+                    cur_style = Some(style);
+                    buf.push(ch);
+                }
             }
-            _ => WatchAction::None,
+            if !buf.is_empty() {
+                spans.push(Span::styled(buf, cur_style.unwrap_or_default()));
+            }
+            out.push(Line::from(spans));
         }
+        out
     }
 }
 
-fn short_time(raw: &str) -> String {
-    match OffsetDateTime::parse(raw, &Rfc3339) {
-        Ok(at) => {
-            let at = at.to_offset(UtcOffset::UTC);
-            let month = at.month().to_string();
-            format!(
-                "{} {} {:02}:{:02}",
-                at.day(),
-                &month[..3],
-                at.hour(),
-                at.minute()
-            )
-        }
-        Err(_) => raw.to_string(),
-    }
-}
-
-fn format_elapsed(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m {:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
-    }
-}
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
 
 pub fn draw(frame: &mut Frame, state: &WatchState, theme: &Theme, spinner: &str) {
-    let area = frame.area();
-    let pad = Rect {
-        x: area.x + 2,
-        width: area.width.saturating_sub(4),
-        ..area
+    let outer = frame.area();
+    let pad_top = u16::from(outer.height >= 24);
+    let pad_bottom = u16::from(outer.height >= 36);
+    let pad_x = if outer.width >= 24 { 2 } else { 0 };
+    let area = Rect {
+        x: outer.x + pad_x,
+        y: outer.y + pad_top,
+        width: outer.width.saturating_sub(pad_x * 2),
+        height: outer.height.saturating_sub(pad_top + pad_bottom),
     };
-    let [header, _, summary_area, _, body_area, notice_area, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(9),
-        Constraint::Length(1),
-        Constraint::Min(5),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(pad);
+    if area.width < 12 || area.height < 8 {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!("Watching {}…", state.target_id),
+                theme.faint(),
+            )),
+            outer,
+        );
+        return;
+    }
 
-    draw_header(frame, state, header, theme);
-    draw_status_card(frame, state, summary_area, theme, spinner);
-    draw_body(frame, state, body_area, theme);
-    draw_notice(frame, state, notice_area, theme);
-    draw_footer(frame, state, footer, theme);
+    if let WatchPanelMode::Logs { scroll } = state.panel {
+        draw_logs_screen(frame, state, area, theme, spinner, scroll);
+        return;
+    }
+
+    if state.training.is_some() {
+        draw_training_dashboard(frame, state, area, theme, spinner);
+    } else {
+        draw_plain_watch(frame, state, area, theme, spinner);
+    }
+
+    if state.panel == WatchPanelMode::Help {
+        draw_help_overlay(frame, state, outer, theme);
+    }
 }
 
-fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
-    let title = if let Some(exp) = &state.experience {
-        let name = cell(exp.get("name"), "");
-        if name.is_empty() {
-            format!("Experience {}", state.target_id)
+fn draw_training_dashboard(
+    frame: &mut Frame,
+    state: &WatchState,
+    area: Rect,
+    theme: &Theme,
+    spinner: &str,
+) {
+    let show_bar_two = has_budget_bar(state);
+    let bars_h: u16 = if show_bar_two { 2 } else { 1 };
+    let is_finished = state.is_finished();
+    let show_stats = state
+        .training
+        .as_ref()
+        .is_some_and(|t| t.has_stats_row(is_finished));
+    let stats_h: u16 = u16::from(show_stats);
+    let gap_a: u16 = u16::from(area.height >= 32);
+    let gap_b: u16 = u16::from(area.height >= 30);
+
+    let learned_len = state.training.as_ref().map_or(0, |t| t.learned.len());
+    let learned_h: u16 = if learned_len > 0 && area.height >= 26 {
+        let cap = if area.height >= 34 { 3 } else { 2 };
+        (learned_len.min(cap) as u16) + 2
+    } else {
+        0
+    };
+
+    let bottom_h: u16 = if area.height >= 34 {
+        7
+    } else if area.height >= 26 {
+        5
+    } else if area.height >= 21 {
+        4
+    } else {
+        0
+    };
+    let gap_c: u16 = u16::from(bottom_h > 0 && area.height >= 34);
+
+    let [header, _, bars, stats, _, main_area, _, bottom, learned, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(gap_a),
+        Constraint::Length(bars_h),
+        Constraint::Length(stats_h),
+        Constraint::Length(gap_b),
+        Constraint::Min(7),
+        Constraint::Length(gap_c),
+        Constraint::Length(bottom_h),
+        Constraint::Length(learned_h),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    draw_header(frame, state, header, theme, spinner);
+    draw_progress_bars(frame, state, bars, theme, !show_stats);
+    if show_stats {
+        draw_stats_row(frame, state, stats, theme);
+    }
+
+    let questions = clarifying_questions(state);
+    if let Some(training) = state.training.as_ref().filter(|t| t.has_plottable_points()) {
+        if !questions.is_empty() && main_area.height >= 12 {
+            let q_h = (questions.len().min(2) as u16) + 2;
+            let [chart_a, q_a] =
+                Layout::vertical([Constraint::Min(7), Constraint::Length(q_h)]).areas(main_area);
+            draw_score_chart(frame, training, chart_a, theme);
+            draw_questions(frame, state, &questions, q_a, theme);
         } else {
-            format!("{name} · {}", state.target_id)
+            draw_score_chart(frame, training, main_area, theme);
+        }
+    } else if !questions.is_empty() && main_area.height >= 10 {
+        let q_h = (questions.len() as u16 + 4).min(main_area.height / 2);
+        let [q_a, s_a] =
+            Layout::vertical([Constraint::Length(q_h), Constraint::Min(4)]).areas(main_area);
+        draw_questions(frame, state, &questions, q_a, theme);
+        draw_status_card(frame, state, s_a, theme, spinner);
+    } else {
+        draw_status_card(frame, state, main_area, theme, spinner);
+    }
+
+    if bottom_h > 0 {
+        draw_bottom_split(frame, state, bottom, theme);
+    }
+    if learned_h > 0 {
+        draw_learned_box(frame, state, learned, theme);
+    }
+    draw_footer(frame, state, footer, theme, spinner);
+}
+
+fn draw_plain_watch(
+    frame: &mut Frame,
+    state: &WatchState,
+    area: Rect,
+    theme: &Theme,
+    spinner: &str,
+) {
+    let [header, _, summary_area, _, body_area, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(8),
+        Constraint::Length(1),
+        Constraint::Min(4),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    draw_header(frame, state, header, theme, spinner);
+    draw_status_card(frame, state, summary_area, theme, spinner);
+
+    let questions = clarifying_questions(state);
+    if !questions.is_empty() && body_area.height >= 10 {
+        let q_height = (questions.len() as u16 + 4).min(body_area.height / 2);
+        let [q_area, _, journal_area] = Layout::vertical([
+            Constraint::Length(q_height),
+            Constraint::Length(1),
+            Constraint::Min(3),
+        ])
+        .areas(body_area);
+        draw_questions(frame, state, &questions, q_area, theme);
+        draw_journal(frame, state, journal_area, theme);
+    } else if !questions.is_empty() {
+        draw_questions(frame, state, &questions, body_area, theme);
+    } else {
+        draw_journal(frame, state, body_area, theme);
+    }
+    draw_footer(frame, state, footer, theme, spinner);
+}
+
+fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme, spinner: &str) {
+    let [line1, line2] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+
+    let (title, project_slug, started_raw) = if let Some(exp) = &state.experience {
+        let name = cell(exp.get("name"), "");
+        let title = if name.is_empty() {
+            "Experience".to_string()
+        } else {
+            name
+        };
+        let slug = exp.get("project_slug").and_then(Value::as_str);
+        let started = exp
+            .get("started_at")
+            .and_then(Value::as_str)
+            .or_else(|| exp.get("created_at").and_then(Value::as_str));
+        (title, slug, started)
+    } else if let Some(run) = &state.run {
+        let name = cell(run.get("task_name"), "");
+        let title = if name.is_empty() {
+            "Training run".to_string()
+        } else {
+            name
+        };
+        let started = run
+            .get("started_at")
+            .and_then(Value::as_str)
+            .or_else(|| run.get("created_at").and_then(Value::as_str));
+        (title, None, started)
+    } else {
+        (format!("Watching {}", state.target_id), None, None)
+    };
+
+    let right1 = started_raw.map(|ts| {
+        Line::from(vec![
+            Span::styled("started ", theme.dim()),
+            Span::styled(fmt_utc_header(ts), theme.ink()),
+        ])
+        .right_aligned()
+    });
+    let right1_w = right1.as_ref().map_or(0, |l| l.width() + 2);
+    let left1_room = (line1.width as usize).saturating_sub(right1_w);
+
+    let id_w = width(&state.target_id);
+    let slug_w = project_slug.map_or(0, |s| width("  ·  ") + width(s));
+    let show_slug = project_slug.is_some() && width(&title) + id_w + 2 + slug_w <= left1_room;
+    let title_room = left1_room
+        .saturating_sub(id_w + 2 + if show_slug { slug_w } else { 0 })
+        .max(8);
+
+    let mut left1_spans = vec![
+        Span::styled(clip(&title, title_room), theme.bold()),
+        Span::raw("  "),
+        Span::styled(state.target_id.clone(), theme.dim()),
+    ];
+    if show_slug {
+        if let Some(slug) = project_slug {
+            left1_spans.push(Span::styled("  ·  ", theme.dim()));
+            left1_spans.push(Span::styled(slug.to_string(), theme.faint()));
+        }
+    }
+    frame.render_widget(Paragraph::new(Line::from(left1_spans)), line1);
+    if let Some(right1) = right1 {
+        frame.render_widget(Paragraph::new(right1), line1);
+    }
+
+    // Line 2: stage pill + optional serving/verdict | round X/Y  elapsed <dur>
+    let mut right2_spans: Vec<Span<'static>> = Vec::new();
+    if let Some((round, total)) = state
+        .training
+        .as_ref()
+        .and_then(|t| t.round.zip(t.total_rounds))
+        .filter(|(_, total)| *total > 0)
+    {
+        right2_spans.push(Span::styled("round ", theme.dim()));
+        right2_spans.push(Span::styled(format!("{round}/{total}"), theme.ink()));
+        right2_spans.push(Span::raw("   "));
+    }
+    right2_spans.push(Span::styled("elapsed ", theme.dim()));
+    right2_spans.push(Span::styled(
+        fmt_duration_compact(compute_elapsed_seconds(state)),
+        theme.ink(),
+    ));
+    let right2 = Line::from(right2_spans).right_aligned();
+
+    let mut left2_spans: Vec<Span<'static>> = Vec::new();
+    if let Some(exp) = &state.experience {
+        let stage = cell(exp.get("stage"), "setting_up");
+        let label = exp_stage_label(&stage);
+        let active = matches!(stage.as_str(), "setting_up" | "training" | "updating");
+        let pill = stage_style(&stage, theme);
+        left2_spans.push(Span::styled(
+            if active && !state.ended {
+                format!("{spinner} ")
+            } else {
+                "● ".to_string()
+            },
+            pill,
+        ));
+        left2_spans.push(Span::styled(
+            label.to_string(),
+            pill.add_modifier(Modifier::BOLD),
+        ));
+        if exp
+            .pointer("/serving/live")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            left2_spans.push(Span::styled("   ● Serving live", theme.green()));
+        }
+        if let Some(verdict) = exp.pointer("/improvement/verdict").and_then(Value::as_str) {
+            let (v_label, v_style) = match verdict {
+                "improved" => ("● Improved", theme.green()),
+                "no_measurable_gain" => ("● No gain yet", theme.amber()),
+                _ => ("● Inconclusive", theme.faint()),
+            };
+            left2_spans.push(Span::raw("   "));
+            left2_spans.push(Span::styled(v_label, v_style));
         }
     } else if let Some(run) = &state.run {
-        let task = cell(run.get("task_name"), "");
-        if task.is_empty() {
-            format!("Run {}", state.target_id)
+        let status = cell(run.get("status"), "queued");
+        let label = if status == "running" {
+            run_stage_label(&cell(run.get("stage"), "")).to_string()
         } else {
-            format!("{task} · {}", state.target_id)
-        }
+            status_label(&status).to_string()
+        };
+        let active = !finished(run) && !state.ended;
+        let pill = match status.as_str() {
+            "succeeded" => theme.green(),
+            "failed" => theme.red(),
+            "cancelled" => theme.amber(),
+            _ => theme.accent(),
+        };
+        left2_spans.push(Span::styled(
+            if active {
+                format!("{spinner} ")
+            } else {
+                "● ".to_string()
+            },
+            pill,
+        ));
+        left2_spans.push(Span::styled(label, pill.add_modifier(Modifier::BOLD)));
+    } else if let Some(err) = &state.error {
+        left2_spans.push(Span::styled("✗ ", theme.red()));
+        left2_spans.push(Span::styled(
+            clip(err, area.width as usize / 2),
+            theme.red(),
+        ));
     } else {
-        format!("Watching {}", state.target_id)
+        left2_spans.push(Span::styled(format!("{spinner} "), theme.accent()));
+        left2_spans.push(Span::styled("Connecting…", theme.faint()));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(left2_spans)), line2);
+    frame.render_widget(Paragraph::new(right2), line2);
+}
+
+fn has_budget_bar(state: &WatchState) -> bool {
+    let cap = state
+        .experience
+        .as_ref()
+        .and_then(|e| finite_f64(e.pointer("/budget/cap_gpu_hours")))
+        .filter(|h| *h > 0.0);
+    let used = state
+        .experience
+        .as_ref()
+        .and_then(|e| finite_f64(e.pointer("/budget/used_gpu_hours")));
+    let t = state.training.as_ref();
+    cap.is_some()
+        || used.is_some_and(|u| u > 0.0)
+        || t.and_then(|t| t.gpu_hours_used).is_some_and(|u| u > 0.0)
+        || t.and_then(|t| t.cpu_hours_used).is_some_and(|u| u > 0.0)
+}
+
+fn draw_progress_bars(
+    frame: &mut Frame,
+    state: &WatchState,
+    area: Rect,
+    theme: &Theme,
+    include_rate_and_eta: bool,
+) {
+    let total_w = area.width as usize;
+    let training = state.training.as_ref();
+    let stage = state
+        .experience
+        .as_ref()
+        .and_then(|e| e.get("stage"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    // Bar 1: iter X / Y or stage P%
+    let (left1_label, left1_val, frac1, pct1) = match training
+        .and_then(|t| t.step.zip(t.total_steps))
+        .filter(|(_, total)| *total > 0)
+    {
+        Some((step, total)) => {
+            let f = (step as f64 / total as f64).clamp(0.0, 1.0);
+            let p = (f * 100.0).round() as u64;
+            ("iter  ", format!("{step} / {total}"), f, p.min(100))
+        }
+        None => {
+            let p = state
+                .experience
+                .as_ref()
+                .and_then(|e| e.get("progress_percent"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(100);
+            (
+                "stage ",
+                format!("{p}%"),
+                (p as f64 / 100.0).clamp(0.0, 1.0),
+                p,
+            )
+        }
     };
-    let left = Line::from(vec![
-        Span::styled("Spine ", theme.bold()),
-        Span::styled("· ", theme.dim()),
-        Span::styled(title, theme.ink()),
+
+    let mut right1_spans: Vec<Span<'static>> =
+        vec![Span::styled(format!("{pct1:>3}%"), theme.faint())];
+    if include_rate_and_eta {
+        if let Some(rate) = training
+            .and_then(|t| t.episodes_per_sec)
+            .filter(|r| *r > 0.0)
+        {
+            right1_spans.push(Span::raw("   "));
+            right1_spans.push(Span::styled(fmt_rate(rate), theme.ink()));
+            right1_spans.push(Span::styled(" ep/s", theme.faint()));
+        }
+        if !state.is_finished() {
+            if let Some(eta) = training.and_then(|t| t.eta_seconds).filter(|e| *e > 0.0) {
+                right1_spans.push(Span::styled("  ·  ETA ", theme.dim()));
+                right1_spans.push(Span::styled(fmt_duration_compact(eta), theme.ink()));
+            }
+        }
+    }
+
+    // Bar 2: budget X / Y GPU-h
+    let cap_gpu = state
+        .experience
+        .as_ref()
+        .and_then(|e| finite_f64(e.pointer("/budget/cap_gpu_hours")))
+        .filter(|h| *h > 0.0);
+    let used_gpu = state
+        .experience
+        .as_ref()
+        .and_then(|e| finite_f64(e.pointer("/budget/used_gpu_hours")))
+        .filter(|h| *h > 0.0)
+        .or_else(|| training.and_then(|t| t.gpu_hours_used))
+        .or_else(|| {
+            state
+                .experience
+                .as_ref()
+                .and_then(|e| finite_f64(e.pointer("/budget/used_gpu_hours")))
+        });
+    let used_cpu = training.and_then(|t| t.cpu_hours_used);
+
+    enum Row2Kind {
+        GpuBar { val: String, frac: f64, pct: u64 },
+        Info { val: String },
+        None,
+    }
+
+    let row2 = match (cap_gpu, used_gpu, used_cpu) {
+        (Some(cap), Some(used), cpu) if used > 0.0 || cpu.unwrap_or(0.0) == 0.0 => {
+            let frac = (used / cap).clamp(0.0, 1.0);
+            let pct = (frac * 100.0).round() as u64;
+            Row2Kind::GpuBar {
+                val: format!("{} / {} GPU-h", fmt_hours(used), fmt_hours(cap)),
+                frac,
+                pct: pct.min(100),
+            }
+        }
+        (_, _, Some(cpu)) if cpu > 0.0 => Row2Kind::Info {
+            val: format!("{} CPU-h", fmt_hours(cpu)),
+        },
+        (None, Some(used), _) if used > 0.0 => Row2Kind::Info {
+            val: format!("{} GPU-h", fmt_hours(used)),
+        },
+        (Some(cap), None, _) => Row2Kind::Info {
+            val: format!("{} GPU-h cap", fmt_hours(cap)),
+        },
+        _ => Row2Kind::None,
+    };
+
+    let left1_w = width(left1_label) + 1 + width(&left1_val);
+    let left2_w = match &row2 {
+        Row2Kind::GpuBar { val, .. } | Row2Kind::Info { val } => width("budget") + 1 + width(val),
+        Row2Kind::None => 0,
+    };
+    let left_col = left1_w.max(left2_w).min(total_w / 2);
+
+    let right1_w: usize = right1_spans.iter().map(|s| width(&s.content)).sum();
+    let right2_spans: Vec<Span<'static>> = match &row2 {
+        Row2Kind::GpuBar { pct, .. } => vec![Span::styled(format!("{pct:>3}%"), theme.faint())],
+        Row2Kind::Info { .. } | Row2Kind::None => Vec::new(),
+    };
+    let right2_w: usize = right2_spans.iter().map(|s| width(&s.content)).sum();
+    let right_col = right1_w.max(right2_w);
+    let bar_w = total_w.saturating_sub(left_col + right_col + 6);
+
+    let bar1_color = stage_style(stage, theme);
+    let row1_rect = Rect { height: 1, ..area };
+    let mut r1 = vec![
+        Span::styled(left1_label, theme.dim()),
+        Span::raw(" "),
+        Span::styled(left1_val, theme.ink()),
+        Span::raw(" ".repeat(left_col.saturating_sub(left1_w) + 3)),
+    ];
+    if bar_w >= 6 {
+        r1.extend(thin_bar(frac1, bar_w, bar1_color, theme.track()));
+        r1.push(Span::raw("   "));
+    }
+    r1.extend(right1_spans);
+    frame.render_widget(Paragraph::new(Line::from(r1)), row1_rect);
+
+    if area.height >= 2 {
+        let row2_rect = Rect {
+            y: area.y + 1,
+            height: 1,
+            ..area
+        };
+        match row2 {
+            Row2Kind::GpuBar { val, frac, .. } => {
+                let mut r2 = vec![
+                    Span::styled("budget", theme.dim()),
+                    Span::raw(" "),
+                    Span::styled(val, theme.ink()),
+                    Span::raw(" ".repeat(left_col.saturating_sub(left2_w) + 3)),
+                ];
+                if bar_w >= 6 {
+                    r2.extend(thin_bar(frac, bar_w, theme.ink(), theme.track()));
+                    r2.push(Span::raw("   "));
+                }
+                r2.extend(right2_spans);
+                frame.render_widget(Paragraph::new(Line::from(r2)), row2_rect);
+            }
+            Row2Kind::Info { val } => {
+                let line = Line::from(vec![
+                    Span::styled("budget", theme.dim()),
+                    Span::raw(" "),
+                    Span::styled(val, theme.faint()),
+                ]);
+                frame.render_widget(Paragraph::new(line), row2_rect);
+            }
+            Row2Kind::None => {}
+        }
+    }
+}
+
+fn draw_stats_row(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
+    let Some(t) = &state.training else { return };
+    let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
+    if let Some(actors) = t.actors {
+        parts.push(vec![
+            Span::styled("actors ", theme.dim()),
+            Span::styled(fmt_compact_count(actors), theme.ink()),
+        ]);
+    }
+    if let Some(rollouts) = t.rollouts {
+        parts.push(vec![
+            Span::styled("rollouts ", theme.dim()),
+            Span::styled(fmt_compact_count(rollouts), theme.ink()),
+        ]);
+    }
+    if let Some(sims) = t.simulations {
+        parts.push(vec![
+            Span::styled("simulations ", theme.dim()),
+            Span::styled(fmt_compact_count(sims), theme.ink()),
+        ]);
+    }
+    if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
+        parts.push(vec![
+            Span::styled(fmt_rate(rate), theme.ink()),
+            Span::styled(" ep/s", theme.dim()),
+        ]);
+    }
+    if !state.is_finished() {
+        if let Some(eta) = t.eta_seconds.filter(|e| *e > 0.0) {
+            parts.push(vec![
+                Span::styled("ETA ", theme.dim()),
+                Span::styled(fmt_duration_compact(eta), theme.ink()),
+            ]);
+        }
+    }
+    let mut spans = Vec::new();
+    let mut used = 0usize;
+    let room = area.width as usize;
+    for part in parts {
+        let pw: usize = part.iter().map(|s| width(&s.content)).sum();
+        let gap = if spans.is_empty() { 0 } else { 3 };
+        if used + gap + pw > room {
+            break;
+        }
+        if gap > 0 {
+            spans.push(Span::styled(" · ", theme.dim()));
+        }
+        spans.extend(part);
+        used += gap + pw;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn thin_bar(frac: f64, width: usize, fill_style: Style, track_style: Style) -> [Span<'static>; 2] {
+    let filled = ((frac.clamp(0.0, 1.0)) * width as f64).round() as usize;
+    let filled = filled.min(width);
+    [
+        Span::styled("━".repeat(filled), fill_style),
+        Span::styled("─".repeat(width.saturating_sub(filled)), track_style),
+    ]
+}
+
+fn panel_title(name: &str, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("─ ", theme.border()),
+        Span::styled(format!("{name} "), theme.ink()),
+    ])
+}
+
+fn draw_score_chart(frame: &mut Frame, training: &TrainingMetrics, area: Rect, theme: &Theme) {
+    let title_left = panel_title("Score", theme);
+    let legend = build_legend(training, area.width.saturating_sub(18) as usize, theme);
+
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title_top(title_left);
+    if !legend.spans.is_empty() {
+        block = block.title_top(legend.right_aligned());
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width < 12 || inner.height < 4 {
+        return;
+    }
+
+    let mut y_vals: Vec<f64> = Vec::new();
+    for pt in &training.points {
+        if let Some(v) = pt.policy_score {
+            y_vals.push(v);
+        }
+        if let Some(v) = pt.selection_score {
+            y_vals.push(v);
+        }
+        if let Some(v) = pt.baseline_score {
+            y_vals.push(v);
+        }
+    }
+    if let Some(best) = training.best.as_ref().and_then(|b| b.score) {
+        y_vals.push(best);
+    }
+    if y_vals.is_empty() {
+        return;
+    }
+    let raw_min = y_vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let raw_max = y_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (y_min, y_max) = nice_y_bounds(raw_min, raw_max);
+
+    let uses_step =
+        training.points.iter().any(|p| p.step.is_some()) || training.total_steps.is_some();
+    let x_of = |idx: usize, pt: &MetricPoint| -> f64 {
+        if uses_step {
+            pt.step.or(pt.round).unwrap_or(idx as u64) as f64
+        } else {
+            pt.round.unwrap_or(idx as u64) as f64
+        }
+    };
+    let max_pt_x = training
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| x_of(i, p))
+        .fold(0.0_f64, f64::max);
+    let x_min = 0.0_f64;
+    let x_max = if uses_step {
+        training
+            .total_steps
+            .map_or(max_pt_x, |t| (t as f64).max(max_pt_x))
+    } else {
+        training
+            .total_rounds
+            .map_or(max_pt_x, |t| (t as f64).max(max_pt_x))
+    }
+    .max(1.0);
+    let x_axis_name = if uses_step { "iteration" } else { "round" };
+
+    let strip = detect_mini_strip(training, x_of);
+    let strip_h = u16::from(strip.is_some() && inner.height >= 5);
+    let [plot_area, x_axis_area, strip_area] = Layout::vertical([
+        Constraint::Min(2),
+        Constraint::Length(1),
+        Constraint::Length(strip_h),
+    ])
+    .areas(inner);
+
+    let top_tick = fmt_axis(y_max);
+    let mid_tick = fmt_axis((y_min + y_max) / 2.0);
+    let bot_tick = fmt_axis(y_min);
+    let label_w = [top_tick.len(), mid_tick.len(), bot_tick.len(), 4]
+        .into_iter()
+        .max()
+        .unwrap_or(4)
+        .min(8);
+    let gutter = label_w + 2;
+    let plot_cols = (plot_area.width as usize).saturating_sub(gutter + 1);
+    let plot_rows = plot_area.height as usize;
+    if plot_cols < 4 || plot_rows < 2 {
+        return;
+    }
+
+    let mut canvas = BrailleCanvas::new(plot_cols, plot_rows);
+    let pw = canvas.pixel_w();
+    let ph = canvas.pixel_h();
+    let map_x = |x: f64| -> usize {
+        let t = ((x - x_min) / (x_max - x_min)).clamp(0.0, 1.0);
+        (t * (pw - 1) as f64).round() as usize
+    };
+    let map_y = |y: f64| -> usize {
+        let norm = ((y - y_min) / (y_max - y_min)).clamp(0.0, 1.0);
+        ((1.0 - norm) * (ph - 1) as f64).round() as usize
+    };
+
+    if let Some(base) = training.points.iter().rev().find_map(|p| p.baseline_score) {
+        canvas.horizontal_dotted(map_y(base), Layer::Baseline, 2);
+    }
+
+    let selection_pts: Vec<(f64, f64)> = training
+        .points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.selection_score.map(|y| (x_of(i, p), y)))
+        .collect();
+    draw_series_smooth(
+        &mut canvas,
+        &selection_pts,
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+        Layer::Selection,
+    );
+
+    let policy_pts: Vec<(f64, f64)> = training
+        .points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.policy_score.map(|y| (x_of(i, p), y)))
+        .collect();
+    draw_series_smooth(
+        &mut canvas,
+        &policy_pts,
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+        Layer::Policy,
+    );
+
+    if let Some(best) = &training.best {
+        if let Some(score) = best.score {
+            let best_x = if uses_step {
+                best.step.or(best.round)
+            } else {
+                best.round.or(best.step)
+            }
+            .map(|v| v as f64)
+            .or_else(|| {
+                training
+                    .points
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| p.policy_score.map(|s| (x_of(i, p), s)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(x, _)| x)
+            });
+            if let Some(bx) = best_x {
+                canvas.mark_best(map_x(bx), map_y(score));
+            }
+        }
+    }
+
+    let braille_lines = canvas.into_lines(theme);
+    let mid_row = plot_rows / 2;
+    let bot_row = plot_rows - 1;
+    let mut combined: Vec<Line<'static>> = Vec::with_capacity(plot_rows);
+    for (row_idx, braille_line) in braille_lines.into_iter().enumerate() {
+        let tick = if row_idx == 0 {
+            top_tick.as_str()
+        } else if row_idx == bot_row {
+            bot_tick.as_str()
+        } else if plot_rows >= 5 && row_idx == mid_row {
+            mid_tick.as_str()
+        } else {
+            ""
+        };
+        let mut spans = Vec::with_capacity(braille_line.spans.len() + 2);
+        spans.push(Span::styled(format!(" {:>label_w$} ", tick), theme.dim()));
+        spans.extend(braille_line.spans);
+        combined.push(Line::from(spans));
+    }
+    frame.render_widget(Paragraph::new(combined), plot_area);
+
+    let x_row = build_axis_row(gutter, plot_cols, x_min, x_max, x_axis_name, theme);
+    frame.render_widget(Paragraph::new(x_row), x_axis_area);
+
+    if let (Some(strip), true) = (strip, strip_h > 0) {
+        draw_mini_strip(
+            frame, &strip, strip_area, label_w, plot_cols, x_min, x_max, theme,
+        );
+    }
+}
+
+fn nice_step(range: f64, target_steps: f64) -> f64 {
+    let rough = (range / target_steps).max(1e-9);
+    let exp = rough.log10().floor();
+    let base = 10.0_f64.powf(exp);
+    let frac = rough / base;
+    let nice = if frac <= 1.0 {
+        1.0
+    } else if frac <= 2.0 {
+        2.0
+    } else if frac <= 2.5 {
+        2.5
+    } else if frac <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * base
+}
+
+fn nice_y_bounds(raw_min: f64, raw_max: f64) -> (f64, f64) {
+    let span = raw_max - raw_min;
+    if span.abs() < 1e-9 {
+        let pad = raw_max.abs().max(1.0) * 0.1;
+        let step = nice_step(pad * 2.0, 2.0);
+        let lo = ((raw_min - pad) / step).floor() * step;
+        let hi = ((raw_max + pad) / step).ceil() * step;
+        return (lo, hi);
+    }
+    let step = nice_step(span, 7.5);
+    let mut lo = (raw_min / step).floor() * step;
+    let mut hi = (raw_max / step).ceil() * step;
+    if raw_min - lo < step * 0.05 {
+        lo -= step;
+    }
+    if hi - raw_max < step * 0.05 {
+        hi += step;
+    }
+    let steps = ((hi - lo) / step).round().max(0.0) as u64;
+    if !steps.is_multiple_of(2) {
+        hi += step;
+    }
+    (lo, hi)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_series_smooth(
+    canvas: &mut BrailleCanvas,
+    pts: &[(f64, f64)],
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    layer: Layer,
+) {
+    if pts.is_empty() {
+        return;
+    }
+    let pw = canvas.pixel_w();
+    let ph = canvas.pixel_h();
+    if pw == 0 || ph == 0 {
+        return;
+    }
+    let x_span = (x_max - x_min).max(1e-9);
+    let y_span = (y_max - y_min).max(1e-9);
+    let map_x = |x: f64| -> usize {
+        let t = ((x - x_min) / x_span).clamp(0.0, 1.0);
+        (t * pw.saturating_sub(1) as f64).round() as usize
+    };
+    let map_y = |y: f64| -> usize {
+        let norm = ((y - y_min) / y_span).clamp(0.0, 1.0);
+        ((1.0 - norm) * ph.saturating_sub(1) as f64).round() as usize
+    };
+
+    if pts.len() == 1 {
+        canvas.set(map_x(pts[0].0), map_y(pts[0].1), layer);
+        return;
+    }
+
+    let mut sorted: Vec<(f64, f64)> = pts.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let px_start = map_x(sorted[0].0);
+    let px_end = map_x(sorted[sorted.len() - 1].0);
+    if px_start == px_end {
+        for &(_, y) in &sorted {
+            canvas.set(px_start, map_y(y), layer);
+        }
+        return;
+    }
+
+    let denom = pw.saturating_sub(1).max(1) as f64;
+    let mut seg = 0usize;
+    let mut prev_py: Option<usize> = None;
+
+    for px in px_start..=px_end {
+        let x = if px == px_start {
+            sorted[0].0
+        } else if px == px_end {
+            sorted[sorted.len() - 1].0
+        } else {
+            x_min + (px as f64 / denom) * x_span
+        };
+        while seg + 1 < sorted.len() - 1 && sorted[seg + 1].0 < x {
+            seg += 1;
+        }
+        let (x0, y0) = sorted[seg];
+        let (x1, y1) = sorted[seg + 1];
+        let y = if (x1 - x0).abs() < 1e-12 {
+            y1
+        } else {
+            let alpha = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            y0 + alpha * (y1 - y0)
+        };
+        let py = map_y(y);
+
+        if let Some(p0) = prev_py.filter(|p0| p0.abs_diff(py) > 1) {
+            let mid = (p0 + py) / 2;
+            let (lo1, hi1) = if p0 < mid { (p0, mid) } else { (mid, p0) };
+            for yy in lo1..=hi1 {
+                canvas.set(px.saturating_sub(1), yy, layer);
+            }
+            let (lo2, hi2) = if mid < py { (mid, py) } else { (py, mid) };
+            for yy in lo2..=hi2 {
+                canvas.set(px, yy, layer);
+            }
+        }
+        canvas.set(px, py, layer);
+        prev_py = Some(py);
+    }
+}
+
+fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> Line<'static> {
+    let policy = training.points.iter().rev().find_map(|p| p.policy_score);
+    let selection = training.points.iter().rev().find_map(|p| p.selection_score);
+    let base = training.points.iter().rev().find_map(|p| p.baseline_score);
+    let best = training
+        .best
+        .as_ref()
+        .and_then(|b| b.score.map(|score| (score, b.step.or(b.round))));
+
+    struct Item {
+        priority: u8,
+        spans: Vec<Span<'static>>,
+        w: usize,
+    }
+    let mut items = Vec::new();
+    if let Some(val) = policy {
+        let spans = vec![
+            Span::styled("─ ", theme.accent()),
+            Span::styled("policy ", theme.faint()),
+            Span::styled(fmt_score(val), theme.ink()),
+        ];
+        let w = spans.iter().map(|s| width(&s.content)).sum();
+        items.push(Item {
+            priority: 3,
+            spans,
+            w,
+        });
+    }
+    if let Some(val) = selection {
+        let spans = vec![
+            Span::styled("─ ", theme.orange()),
+            Span::styled("selection ", theme.faint()),
+            Span::styled(fmt_score(val), theme.ink()),
+        ];
+        let w = spans.iter().map(|s| width(&s.content)).sum();
+        items.push(Item {
+            priority: 1,
+            spans,
+            w,
+        });
+    }
+    if let Some(val) = base {
+        let spans = vec![
+            Span::styled("┄ ", theme.dim()),
+            Span::styled("base ", theme.faint()),
+            Span::styled(fmt_score(val), theme.faint()),
+        ];
+        let w = spans.iter().map(|s| width(&s.content)).sum();
+        items.push(Item {
+            priority: 0,
+            spans,
+            w,
+        });
+    }
+    if let Some((val, at)) = best {
+        let mut spans = vec![
+            Span::styled("● ", theme.green()),
+            Span::styled("best ", theme.faint()),
+            Span::styled(fmt_score(val), theme.ink()),
+        ];
+        if let Some(at) = at {
+            spans.push(Span::styled(format!(" @ {at}"), theme.dim()));
+        }
+        let w = spans.iter().map(|s| width(&s.content)).sum();
+        items.push(Item {
+            priority: 2,
+            spans,
+            w,
+        });
+    }
+
+    let mut active = vec![true; items.len()];
+    let total_width = |active: &[bool]| -> usize {
+        let count = active.iter().filter(|a| **a).count();
+        if count == 0 {
+            return 0;
+        }
+        let body: usize = items
+            .iter()
+            .zip(active)
+            .filter(|(_, a)| **a)
+            .map(|(it, _)| it.w)
+            .sum();
+        body + (count - 1) * 3 + 2
+    };
+
+    for drop_prio in 0..=3u8 {
+        if total_width(&active) <= max_width {
+            break;
+        }
+        for (idx, it) in items.iter().enumerate() {
+            if it.priority == drop_prio {
+                active[idx] = false;
+            }
+        }
+    }
+
+    let mut spans = Vec::new();
+    for (it, on) in items.into_iter().zip(active) {
+        if !on {
+            continue;
+        }
+        if spans.is_empty() {
+            spans.push(Span::raw(" "));
+        } else {
+            spans.push(Span::raw("   "));
+        }
+        spans.extend(it.spans);
+    }
+    if !spans.is_empty() {
+        spans.push(Span::styled(" ─", theme.border()));
+    }
+    Line::from(spans)
+}
+
+fn build_axis_row(
+    gutter: usize,
+    plot_cols: usize,
+    x_min: f64,
+    x_max: f64,
+    center_label: &str,
+    theme: &Theme,
+) -> Line<'static> {
+    let left = format!("{}", x_min.round() as u64);
+    let right = format!("{}", x_max.round() as u64);
+    let mut row = vec![' '; plot_cols];
+
+    let place = |buf: &mut [char], start: usize, text: &str| {
+        for (i, ch) in text.chars().enumerate() {
+            if let Some(slot) = buf.get_mut(start + i) {
+                *slot = ch;
+            }
+        }
+    };
+
+    let left_w = left.chars().count();
+    let right_w = right.chars().count();
+    let center_w = center_label.chars().count();
+
+    place(&mut row, 0, &left);
+    if right_w <= plot_cols {
+        place(&mut row, plot_cols.saturating_sub(right_w), &right);
+    }
+
+    if left_w + center_w + right_w + 4 <= plot_cols {
+        let center_start = plot_cols.saturating_sub(center_w) / 2;
+        place(&mut row, center_start, center_label);
+
+        let total = x_max.round() as u64;
+        if plot_cols >= 56 && x_min == 0.0 && total >= 8 {
+            let q1 = format!("{}", (x_max * 0.25).round() as u64);
+            let q3 = format!("{}", (x_max * 0.75).round() as u64);
+            let q1_w = q1.chars().count();
+            let q3_w = q3.chars().count();
+            let q1_pos = (plot_cols / 4).saturating_sub(q1_w / 2);
+            let q3_pos = (plot_cols * 3 / 4).saturating_sub(q3_w / 2);
+            if q1_pos > left_w + 2 && q1_pos + q1_w + 2 < center_start {
+                place(&mut row, q1_pos, &q1);
+            }
+            if q3_pos > center_start + center_w + 2
+                && q3_pos + q3_w + 2 < plot_cols.saturating_sub(right_w)
+            {
+                place(&mut row, q3_pos, &q3);
+            }
+        }
+    }
+
+    let axis_text: String = row.into_iter().collect();
+    Line::from(vec![
+        Span::raw(" ".repeat(gutter)),
+        Span::styled(axis_text, theme.dim()),
+    ])
+}
+
+struct MiniStrip {
+    label: &'static str,
+    points: Vec<(f64, f64)>,
+    right_label: String,
+    floor: f64,
+}
+
+fn detect_mini_strip(
+    training: &TrainingMetrics,
+    x_of: impl Fn(usize, &MetricPoint) -> f64,
+) -> Option<MiniStrip> {
+    let eps_pts: Vec<(f64, f64)> = training
+        .points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.episodes_per_sec.map(|v| (x_of(i, p), v)))
+        .collect();
+    if eps_pts.iter().any(|(_, v)| *v > 0.0) {
+        let latest = training
+            .episodes_per_sec
+            .filter(|v| *v > 0.0)
+            .or_else(|| {
+                eps_pts
+                    .iter()
+                    .rev()
+                    .find(|(_, v)| *v > 0.0)
+                    .map(|(_, v)| *v)
+            })
+            .unwrap_or(0.0);
+        let min_pos = eps_pts
+            .iter()
+            .filter_map(|(_, v)| (*v > 0.0).then_some(*v))
+            .fold(f64::INFINITY, f64::min);
+        let max_pos = eps_pts.iter().map(|(_, v)| *v).fold(0.0_f64, f64::max);
+        let floor = if min_pos.is_finite() && max_pos > min_pos * 1.02 {
+            (min_pos * 0.80).floor()
+        } else {
+            0.0
+        };
+        return Some(MiniStrip {
+            label: "ep/s",
+            points: eps_pts,
+            right_label: format!("{} ep/s", fmt_rate(latest)),
+            floor,
+        });
+    }
+
+    let diff_pts: Vec<(f64, f64)> = training
+        .points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.difference.map(|v| (x_of(i, p), v)))
+        .collect();
+    if !diff_pts.is_empty() {
+        let latest = diff_pts.last().map_or(0.0, |(_, v)| *v);
+        let min_v = diff_pts.iter().map(|(_, v)| *v).fold(0.0_f64, f64::min);
+        return Some(MiniStrip {
+            label: "gain",
+            points: diff_pts,
+            right_label: fmt_signed(latest),
+            floor: min_v,
+        });
+    }
+
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mini_strip(
+    frame: &mut Frame,
+    strip: &MiniStrip,
+    area: Rect,
+    label_w: usize,
+    plot_cols: usize,
+    x_min: f64,
+    x_max: f64,
+    theme: &Theme,
+) {
+    let right_w = width(&strip.right_label);
+    let bar_cols = plot_cols.saturating_sub(right_w + 2);
+    if bar_cols < 4 {
+        return;
+    }
+    let max_val = strip
+        .points
+        .iter()
+        .map(|(_, v)| *v)
+        .fold(strip.floor, f64::max);
+    let span = (max_val - strip.floor).max(1e-9);
+    let last_x = strip.points.last().map_or(x_min, |(x, _)| *x);
+
+    let mut bars = String::with_capacity(bar_cols);
+    for col in 0..bar_cols {
+        let frac = if bar_cols > 1 {
+            col as f64 / (bar_cols - 1) as f64
+        } else {
+            0.0
+        };
+        let target_x = x_min + frac * (x_max - x_min);
+        if target_x > last_x + 1e-6 {
+            bars.push(' ');
+            continue;
+        }
+        let val = strip
+            .points
+            .iter()
+            .min_by(|a, b| (a.0 - target_x).abs().total_cmp(&(b.0 - target_x).abs()))
+            .map_or(strip.floor, |(_, v)| *v);
+        let norm = ((val - strip.floor) / span).clamp(0.0, 1.0);
+        if norm <= 0.0 && strip.floor == 0.0 && val == 0.0 {
+            bars.push('▁');
+        } else {
+            let idx = (norm * (MINI_BARS.len() - 1) as f64).round() as usize;
+            bars.push(MINI_BARS[idx.min(MINI_BARS.len() - 1)]);
+        }
+    }
+
+    let line = Line::from(vec![
+        Span::styled(format!(" {:>label_w$} ", strip.label), theme.dim()),
+        Span::styled(bars, theme.border()),
+        Span::raw("  "),
+        Span::styled(strip.right_label.clone(), theme.faint()),
     ]);
-    let right = Line::styled(
-        format!(
-            "elapsed {}",
-            format_elapsed(state.started.elapsed().as_secs())
-        ),
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_bottom_split(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
+    let ckpt_w = (area.width * 34 / 100)
+        .clamp(26, 38)
+        .min(area.width.saturating_sub(24));
+    let [left, _, right] = Layout::horizontal([
+        Constraint::Length(ckpt_w),
+        Constraint::Length(1),
+        Constraint::Min(18),
+    ])
+    .areas(area);
+
+    draw_checkpoints_box(frame, state, left, theme);
+    draw_events_box(frame, state, right, theme);
+}
+
+fn draw_checkpoints_box(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title_top(panel_title("Checkpoints", theme));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 || inner.width < 10 {
+        return;
+    }
+
+    let ckpts = state
+        .training
+        .as_ref()
+        .map_or(&[][..], |t| t.checkpoints.as_slice());
+    if ckpts.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("No checkpoints yet", theme.dim()),
+            ])),
+            inner,
+        );
+        return;
+    }
+
+    let show_diff = inner.width >= 26 && ckpts.iter().any(|c| c.difference.is_some());
+    let mut lines = Vec::new();
+    let header = if show_diff {
+        format!(" {:>5}  {:>8}  {:>8}", "iter", "score", "vs base")
+    } else {
+        format!(" {:>6}  {:>9}", "iter", "score")
+    };
+    lines.push(Line::styled(
+        clip(&header, inner.width as usize),
         theme.dim(),
-    )
-    .right_aligned();
-    frame.render_widget(Paragraph::new(left), area);
-    frame.render_widget(Paragraph::new(right), area);
+    ));
+
+    let use_fixed_tenths = ckpts
+        .iter()
+        .any(|c| c.score.is_some_and(|s| s.abs() >= 10.0 && s.abs() < 1000.0));
+    let max_rows = inner.height.saturating_sub(1) as usize;
+    let start = ckpts.len().saturating_sub(max_rows);
+    for row in &ckpts[start..] {
+        let id = row
+            .step
+            .map(|s| s.to_string())
+            .or_else(|| row.round.map(|r| format!("r{r}")))
+            .or_else(|| row.name.clone())
+            .unwrap_or_else(|| "-".to_string());
+        let score = row.score.map(fmt_score).unwrap_or_else(|| "-".to_string());
+        let mut spans = if show_diff {
+            let diff_str = row
+                .difference
+                .map(|d| {
+                    if use_fixed_tenths && d.abs() < 1000.0 {
+                        if d > 0.0 {
+                            format!("+{d:.1}")
+                        } else if d < 0.0 {
+                            format!("{d:.1}")
+                        } else {
+                            "0.0".to_string()
+                        }
+                    } else {
+                        fmt_signed(d)
+                    }
+                })
+                .unwrap_or_else(|| "-".to_string());
+            let diff_style = if row.best {
+                theme.green()
+            } else if row.difference.is_some_and(|d| d > 0.0) {
+                theme.ink()
+            } else {
+                theme.faint()
+            };
+            vec![
+                Span::styled(format!(" {:>5}  ", clip(&id, 5)), theme.faint()),
+                Span::styled(
+                    format!("{:>8}  ", clip(&score, 8)),
+                    if row.best { theme.bold() } else { theme.ink() },
+                ),
+                Span::styled(format!("{:>8}", clip(&diff_str, 8)), diff_style),
+            ]
+        } else {
+            vec![
+                Span::styled(format!(" {:>6}  ", clip(&id, 6)), theme.faint()),
+                Span::styled(
+                    format!("{:>9}", clip(&score, 9)),
+                    if row.best { theme.bold() } else { theme.ink() },
+                ),
+            ]
+        };
+        if row.best {
+            spans.push(Span::styled(" ●", theme.green()));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_events_box(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title_top(panel_title("Events", theme));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 || inner.width < 10 {
+        return;
+    }
+
+    let entries = collect_event_lines(state);
+    if entries.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("Waiting for events…", theme.dim()),
+            ])),
+            inner,
+        );
+        return;
+    }
+
+    let max_rows = inner.height as usize;
+    let start = entries.len().saturating_sub(max_rows);
+    let mut lines = Vec::new();
+    for (ts, msg) in &entries[start..] {
+        let prefix_w = 1 + width(ts) + 2;
+        let msg_room = (inner.width as usize).saturating_sub(prefix_w + 1);
+        lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(ts.clone(), theme.dim()),
+            Span::raw("  "),
+            Span::styled(clip(msg, msg_room), theme.ink()),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_learned_box(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
+    let Some(items) = state
+        .training
+        .as_ref()
+        .map(|t| t.learned.as_slice())
+        .filter(|l| !l.is_empty())
+    else {
+        return;
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title_top(panel_title("Learned", theme));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 || inner.width < 10 {
+        return;
+    }
+    let room = (inner.width as usize).saturating_sub(4);
+    let lines: Vec<Line<'static>> = items
+        .iter()
+        .take(inner.height as usize)
+        .map(|item| {
+            Line::from(vec![
+                Span::styled(" • ", theme.green()),
+                Span::styled(clip(item, room), theme.ink()),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_status_card(
@@ -264,7 +2011,7 @@ fn draw_status_card(
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme.border())
-        .title(Span::styled(" Status ", theme.faint()));
+        .title_top(panel_title("Status", theme));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -273,45 +2020,28 @@ fn draw_status_card(
         let stage = cell(exp.get("stage"), "setting_up");
         let label = exp_stage_label(&stage);
         let active = matches!(stage.as_str(), "setting_up" | "training" | "updating");
-        let pill_style = match stage.as_str() {
-            "ready" => theme.green(),
-            "needs_input" => theme.amber(),
-            "error" => theme.red(),
-            "paused" | "archived" => theme.faint(),
-            _ => theme.accent(),
-        };
-        let mut head = vec![
+        let pill = stage_style(&stage, theme);
+        lines.push(Line::from(vec![
             Span::styled(
                 if active && !state.ended {
                     format!("{spinner} ")
                 } else {
                     "● ".to_string()
                 },
-                pill_style,
+                pill,
             ),
-            Span::styled(label.to_string(), pill_style.add_modifier(Modifier::BOLD)),
-        ];
-        if exp
-            .pointer("/serving/live")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            head.push(Span::styled("   ", theme.dim()));
-            head.push(Span::styled("● Serving live", theme.green()));
-        }
-        lines.push(Line::from(head));
-
+            Span::styled(label.to_string(), pill.add_modifier(Modifier::BOLD)),
+        ]));
         if let Some(pct) = exp.get("progress_percent").and_then(Value::as_u64) {
             let pct = pct.min(100) as usize;
             let bar_w = (inner.width as usize).saturating_sub(10).clamp(10, 44);
             let filled = pct * bar_w / 100;
             lines.push(Line::from(vec![
-                Span::styled("━".repeat(filled), pill_style),
+                Span::styled("━".repeat(filled), pill),
                 Span::styled("─".repeat(bar_w - filled), theme.track()),
                 Span::styled(format!(" {pct:>3}%"), theme.ink()),
             ]));
         }
-
         let summary = exp
             .get("summary")
             .and_then(Value::as_str)
@@ -339,7 +2069,7 @@ fn draw_status_card(
             status_label(&status).to_string()
         };
         let active = !finished(run) && !state.ended;
-        let pill_style = match status.as_str() {
+        let pill = match status.as_str() {
             "succeeded" => theme.green(),
             "failed" => theme.red(),
             "cancelled" => theme.amber(),
@@ -352,15 +2082,15 @@ fn draw_status_card(
                 } else {
                     "● ".to_string()
                 },
-                pill_style,
+                pill,
             ),
-            Span::styled(label, pill_style.add_modifier(Modifier::BOLD)),
+            Span::styled(label, pill.add_modifier(Modifier::BOLD)),
         ]));
         let pct = percent(run) as usize;
         let bar_w = (inner.width as usize).saturating_sub(10).clamp(10, 44);
         let filled = pct * bar_w / 100;
         lines.push(Line::from(vec![
-            Span::styled("━".repeat(filled), pill_style),
+            Span::styled("━".repeat(filled), pill),
             Span::styled("─".repeat(bar_w - filled), theme.track()),
             Span::styled(format!(" {pct:>3}%"), theme.ink()),
         ]));
@@ -391,25 +2121,6 @@ fn draw_status_card(
     }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-}
-
-fn draw_body(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
-    let questions = clarifying_questions(state);
-    if !questions.is_empty() && area.height >= 10 {
-        let q_height = (questions.len() as u16 + 4).min(area.height / 2);
-        let [q_area, _, journal_area] = Layout::vertical([
-            Constraint::Length(q_height),
-            Constraint::Length(1),
-            Constraint::Min(3),
-        ])
-        .areas(area);
-        draw_questions(frame, state, &questions, q_area, theme);
-        draw_journal(frame, state, journal_area, theme);
-    } else if !questions.is_empty() {
-        draw_questions(frame, state, &questions, area, theme);
-    } else {
-        draw_journal(frame, state, area, theme);
-    }
 }
 
 fn clarifying_questions(state: &WatchState) -> Vec<String> {
@@ -453,7 +2164,10 @@ fn draw_questions(
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme.amber())
-        .title(Span::styled(" Needs your input ", theme.amber()));
+        .title_top(Line::from(vec![
+            Span::styled("─ ", theme.amber()),
+            Span::styled("Needs your input ", theme.amber()),
+        ]));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -462,16 +2176,16 @@ fn draw_questions(
         .enumerate()
         .map(|(i, q)| {
             Line::from(vec![
-                Span::styled(format!("{}. ", i + 1), theme.amber()),
+                Span::styled(format!(" {}. ", i + 1), theme.amber()),
                 Span::styled(q.clone(), theme.ink()),
             ])
         })
         .collect();
-    if state.is_experience() {
+    if state.is_experience() && inner.height > lines.len() as u16 + 1 {
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             format!(
-                "Answer with: spine experience update {} --kind answer -m \"...\"",
+                " Answer with: spine experience update {} --kind answer -m \"...\"",
                 state.target_id
             ),
             theme.faint(),
@@ -484,10 +2198,26 @@ fn draw_journal(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme.border())
-        .title(Span::styled(" Update journal ", theme.faint()));
+        .title_top(panel_title("Update journal", theme));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let lines = build_journal_lines(state, theme);
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                " Updates and milestones will appear here in plain language.",
+                theme.dim(),
+            ))
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    }
+}
+
+fn build_journal_lines(state: &WatchState, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     if !state.updates.is_empty() {
         for item in &state.updates {
@@ -498,7 +2228,7 @@ fn draw_journal(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme
                 continue;
             }
             lines.push(Line::from(vec![
-                Span::styled(format!("{when}  "), theme.dim()),
+                Span::styled(format!(" {when}  "), theme.dim()),
                 Span::styled(format!("[{kind}] "), theme.accent()),
                 Span::styled(msg, theme.ink()),
             ]));
@@ -512,7 +2242,7 @@ fn draw_journal(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme
                     continue;
                 }
                 lines.push(Line::from(vec![
-                    Span::styled(format!("{when}  "), theme.dim()),
+                    Span::styled(format!(" {when}  "), theme.dim()),
                     Span::styled(summary, theme.ink()),
                 ]));
             }
@@ -520,84 +2250,653 @@ fn draw_journal(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme
     } else if let Some(run) = &state.run {
         if let Some(stages) = run.get("stages").and_then(Value::as_array) {
             for stage in stages {
-                let raw_name = cell(stage.get("name"), "");
+                let raw_name = cell(stage.get("stage").or_else(|| stage.get("name")), "");
                 let name = run_stage_label(&raw_name);
-                let st = cell(stage.get("status"), "");
                 let when = short_time(&cell(
-                    stage.get("finished_at").or_else(|| stage.get("started_at")),
+                    stage
+                        .get("at")
+                        .or_else(|| stage.get("finished_at"))
+                        .or_else(|| stage.get("started_at")),
                     "",
                 ));
                 if !name.is_empty() {
-                    let text = if st.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{name} ({st})")
-                    };
                     lines.push(Line::from(vec![
-                        Span::styled(format!("{when}  "), theme.dim()),
-                        Span::styled(text, theme.ink()),
+                        Span::styled(format!(" {when}  "), theme.dim()),
+                        Span::styled(name.to_string(), theme.ink()),
                     ]));
                 }
             }
         }
     }
+    lines
+}
+
+fn draw_footer(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme, spinner: &str) {
+    let right = if state.error.is_some() {
+        Line::from(vec![
+            Span::styled("● ", theme.red()),
+            Span::styled("disconnected", theme.faint()),
+        ])
+        .right_aligned()
+    } else if let Some(exp) = &state.experience {
+        let stage = cell(exp.get("stage"), "training");
+        let serving_live = exp
+            .pointer("/serving/live")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (style, label) = if serving_live && stage == "ready" {
+            (theme.green(), "serving")
+        } else {
+            match stage.as_str() {
+                "ready" => (theme.green(), "ready"),
+                "needs_input" => (theme.amber(), "needs input"),
+                "paused" => (theme.faint(), "paused"),
+                "archived" => (theme.faint(), "archived"),
+                "error" => (theme.red(), "error"),
+                _ => (theme.green(), "live"),
+            }
+        };
+        Line::from(vec![
+            Span::styled("● ", style),
+            Span::styled(label, theme.faint()),
+        ])
+        .right_aligned()
+    } else {
+        let status = state
+            .run
+            .as_ref()
+            .and_then(|r| r.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (style, label) = match status {
+            "succeeded" => (theme.green(), "finished"),
+            "failed" => (theme.red(), "failed"),
+            "cancelled" => (theme.amber(), "cancelled"),
+            _ => (theme.green(), "live"),
+        };
+        Line::from(vec![
+            Span::styled("● ", style),
+            Span::styled(label, theme.faint()),
+        ])
+        .right_aligned()
+    };
+
+    let left = match &state.cancel {
+        CancelPrompt::Confirming => {
+            let prompt = if state.is_experience() {
+                format!("Pause {}?  ", state.target_id)
+            } else {
+                format!("Cancel {}?  ", state.target_id)
+            };
+            Line::from(vec![
+                Span::styled(prompt, theme.amber()),
+                Span::styled("y", theme.bold()),
+                Span::styled(" confirm   ", theme.faint()),
+                Span::styled("n", theme.bold()),
+                Span::styled(" keep running", theme.faint()),
+            ])
+        }
+        CancelPrompt::Sending => Line::from(vec![
+            Span::styled(format!("{spinner} "), theme.accent()),
+            Span::styled(
+                if state.is_experience() {
+                    "Pausing experience…"
+                } else {
+                    "Requesting cancellation…"
+                },
+                theme.faint(),
+            ),
+        ]),
+        CancelPrompt::Notice { text, error } => Line::from(vec![
+            Span::styled(
+                text.clone(),
+                if *error { theme.red() } else { theme.amber() },
+            ),
+            Span::styled("  · any key", theme.dim()),
+        ]),
+        CancelPrompt::None => {
+            let keys: Vec<(&str, &str)> = if state.is_finished() {
+                if state.standalone {
+                    vec![("q / Enter", "close"), ("l", "details"), ("?", "help")]
+                } else {
+                    vec![("q", "back"), ("l", "details"), ("?", "help")]
+                }
+            } else {
+                vec![
+                    ("q", "detach"),
+                    ("c", "cancel"),
+                    ("l", "logs"),
+                    ("?", "help"),
+                ]
+            };
+            let mut spans = Vec::new();
+            for (idx, (k, label)) in keys.into_iter().enumerate() {
+                if idx > 0 {
+                    spans.push(Span::raw("  "));
+                }
+                spans.push(Span::styled(k, theme.bold()));
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(label, theme.dim()));
+            }
+            Line::from(spans)
+        }
+    };
+
+    frame.render_widget(Paragraph::new(left), area);
+    frame.render_widget(Paragraph::new(right), area);
+}
+
+fn draw_logs_screen(
+    frame: &mut Frame,
+    state: &WatchState,
+    area: Rect,
+    theme: &Theme,
+    spinner: &str,
+    scroll: usize,
+) {
+    let [header, _, body, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Min(5),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    draw_header(frame, state, header, theme, spinner);
+
+    let title = if state.is_experience() {
+        "Logs & Details"
+    } else {
+        "Run Logs & Details"
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title_top(panel_title(title, theme));
+    let inner = block.inner(body);
+    frame.render_widget(block, body);
+
+    let lines = build_logs_lines(state, inner.width.saturating_sub(2) as usize, theme);
+    let visible = inner.height as usize;
+    let max_scroll = lines.len().saturating_sub(visible);
+    let clamped = scroll.min(max_scroll);
+    let end = (clamped + visible).min(lines.len());
+    if inner.height > 0 {
+        frame.render_widget(Paragraph::new(lines[clamped..end].to_vec()), inner);
+    }
+
+    let left = Line::from(vec![
+        Span::styled("↑/↓", theme.bold()),
+        Span::styled(" scroll  ", theme.dim()),
+        Span::styled("l / Esc", theme.bold()),
+        Span::styled(" dashboard  ", theme.dim()),
+        Span::styled("?", theme.bold()),
+        Span::styled(" help", theme.dim()),
+    ]);
+    let right = Line::styled(
+        format!("{}-{}/{}", clamped + 1, end.max(1), lines.len().max(1)),
+        theme.dim(),
+    )
+    .right_aligned();
+    frame.render_widget(Paragraph::new(left), footer);
+    frame.render_widget(Paragraph::new(right), footer);
+}
+
+fn build_logs_lines(state: &WatchState, room: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let room = room.max(16);
+
+    if let Some(exp) = &state.experience {
+        if let Some(summary) = exp
+            .get("summary")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(section_heading("Summary", theme));
+            for part in wrap_text(summary, room) {
+                lines.push(Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(part, theme.ink()),
+                ]));
+            }
+            lines.push(Line::raw(""));
+        }
+        if let Some(headline) = exp
+            .pointer("/improvement/headline")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(section_heading("Improvement", theme));
+            for part in wrap_text(headline, room) {
+                lines.push(Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(part, theme.green()),
+                ]));
+            }
+            lines.push(Line::raw(""));
+        }
+    }
+
+    let questions = clarifying_questions(state);
+    if !questions.is_empty() {
+        lines.push(section_heading("Needs your input", theme));
+        for (i, q) in questions.iter().enumerate() {
+            for part in wrap_text(&format!("{}. {q}", i + 1), room) {
+                lines.push(Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(part, theme.amber()),
+                ]));
+            }
+        }
+        lines.push(Line::raw(""));
+    }
+
+    if let Some(training) = &state.training {
+        if !training.learned.is_empty() {
+            lines.push(section_heading("Learned", theme));
+            for item in &training.learned {
+                for part in wrap_text(&format!("• {item}"), room) {
+                    lines.push(Line::from(vec![
+                        Span::raw("   "),
+                        Span::styled(part, theme.ink()),
+                    ]));
+                }
+            }
+            lines.push(Line::raw(""));
+        }
+        if !training.checkpoints.is_empty() {
+            lines.push(section_heading("Checkpoints", theme));
+            for c in &training.checkpoints {
+                let name = c
+                    .name
+                    .clone()
+                    .or_else(|| c.round.map(|r| format!("round-{r}")))
+                    .or_else(|| c.step.map(|s| format!("step-{s}")))
+                    .unwrap_or_else(|| "-".into());
+                let score = c.score.map(fmt_score).unwrap_or_else(|| "-".into());
+                let diff = c
+                    .difference
+                    .map(|d| format!(" ({} vs base)", fmt_signed(d)))
+                    .unwrap_or_default();
+                let mut spans = vec![
+                    Span::raw("   "),
+                    Span::styled(format!("{name:<12}"), theme.faint()),
+                    Span::styled(score, if c.best { theme.bold() } else { theme.ink() }),
+                    Span::styled(diff, if c.best { theme.green() } else { theme.faint() }),
+                ];
+                if c.best {
+                    spans.push(Span::styled(" ● best", theme.green()));
+                }
+                lines.push(Line::from(spans));
+            }
+            lines.push(Line::raw(""));
+        }
+        if !training.events.is_empty() {
+            lines.push(section_heading("Events", theme));
+            for (ts, msg) in collect_event_lines(state) {
+                lines.push(Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(ts, theme.dim()),
+                    Span::raw("  "),
+                    Span::styled(msg, theme.ink()),
+                ]));
+            }
+            lines.push(Line::raw(""));
+        }
+    }
+
+    let journal = build_journal_lines(state, theme);
+    if !journal.is_empty() {
+        lines.push(section_heading("Update journal", theme));
+        for line in journal {
+            lines.push(line);
+        }
+        lines.push(Line::raw(""));
+    }
 
     if lines.is_empty() {
-        lines.push(Line::styled(
-            "Updates and milestones will appear here in plain language.",
-            theme.dim(),
-        ));
+        lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("No logs or details yet.", theme.dim()),
+        ]));
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    lines
 }
 
-fn draw_notice(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
-    if state.confirm_cancel {
-        let prompt = if state.is_experience() {
-            "Pause this experience? Press y to pause, n or Esc to keep running."
-        } else {
-            "Cancel this run? Press y to cancel, n or Esc to keep running."
-        };
-        frame.render_widget(Paragraph::new(Line::styled(prompt, theme.amber())), area);
-    } else if let Some(err) = &state.error {
-        frame.render_widget(Paragraph::new(Line::styled(err.clone(), theme.red())), area);
-    } else if let Some(notice) = &state.notice {
-        frame.render_widget(
-            Paragraph::new(Line::styled(notice.clone(), theme.faint())),
-            area,
-        );
-    } else if state.ended && state.is_finished() {
-        let done = if state.is_experience() {
-            "Settled. Press q or Esc to go back."
-        } else {
-            "Finished. Press q or Esc to go back."
-        };
-        frame.render_widget(Paragraph::new(Line::styled(done, theme.green())), area);
+fn section_heading(title: &str, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(title.to_string(), theme.bold()),
+    ])
+}
+
+fn draw_help_overlay(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
+    let w = 54u16.min(area.width.saturating_sub(4));
+    let h = 13u16.min(area.height.saturating_sub(2));
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.accent())
+        .title_top(Line::styled(" Watch Shortcuts ", theme.bold()));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let stop_desc = if state.is_experience() {
+        "Pause the active experience (confirms first)"
+    } else {
+        "Cancel the active run (confirms first)"
+    };
+    let rows = [
+        ("q / Esc", "Detach (continues running on server)"),
+        ("c / p", stop_desc),
+        ("l", "Toggle Logs, Events, Learned & Journal"),
+        ("↑ / ↓", "Scroll inside Logs & Details"),
+        ("?", "Toggle this help card"),
+        ("Ctrl+C", "Detach cleanly"),
+        ("Ctrl+Q", "Quit Spine"),
+    ];
+    let mut lines = vec![Line::raw("")];
+    for (k, desc) in rows {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{k:<10}"), theme.bold()),
+            Span::styled(desc, theme.faint()),
+        ]));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled("  Press ? or Esc to close", theme.dim()));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+// ---------------------------------------------------------------------------
+// Helpers: timing, events, number formatting
+// ---------------------------------------------------------------------------
+
+fn stage_style(stage: &str, theme: &Theme) -> Style {
+    match stage {
+        "ready" => theme.green(),
+        "needs_input" => theme.amber(),
+        "error" => theme.red(),
+        "paused" | "archived" => theme.faint(),
+        _ => theme.accent(),
     }
 }
 
-fn draw_footer(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
-    let mut pairs: Vec<(&str, &str)> = Vec::new();
-    if state.can_cancel() {
-        if state.is_experience() {
-            pairs.push(("Pause", "p"));
-        } else {
-            pairs.push(("Cancel", "c"));
+fn compute_elapsed_seconds(state: &WatchState) -> f64 {
+    let done = state.is_finished();
+    if let Some(wall) = state.training.as_ref().and_then(|t| t.elapsed_seconds) {
+        if done || state.ended {
+            return wall;
+        }
+        return wall + state.last_poll_at.elapsed().as_secs_f64();
+    }
+    let source = state.experience.as_ref().or(state.run.as_ref());
+    if let Some(obj) = source {
+        let start = obj
+            .get("started_at")
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("created_at").and_then(Value::as_str))
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok());
+        if done {
+            let end = obj
+                .get("finished_at")
+                .and_then(Value::as_str)
+                .or_else(|| obj.get("updated_at").and_then(Value::as_str))
+                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok());
+            if let (Some(s), Some(e)) = (start, end) {
+                if e >= s {
+                    return (e - s).as_seconds_f64();
+                }
+            }
+        }
+        if let Some(s) = start {
+            let now = OffsetDateTime::now_utc();
+            if now >= s {
+                let diff = (now - s).as_seconds_f64();
+                if diff < 30.0 * 86_400.0 {
+                    return diff;
+                }
+            }
         }
     }
-    pairs.push((if state.standalone { "Detach" } else { "Back" }, "q / Esc"));
-    pairs.push(("Quit", "Ctrl+Q"));
+    state.opened_at.elapsed().as_secs_f64()
+}
 
-    let mut spans = Vec::new();
-    for (i, (label, key)) in pairs.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled("  |  ", theme.dim()));
+fn collect_event_lines(state: &WatchState) -> Vec<(String, String)> {
+    if let Some(training) = &state.training {
+        if !training.events.is_empty() {
+            return training
+                .events
+                .iter()
+                .map(|ev| {
+                    let ts = if let Some(el) = ev.elapsed_seconds {
+                        fmt_mm_ss(el)
+                    } else if let Some(at) = ev
+                        .at
+                        .as_deref()
+                        .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())
+                    {
+                        let u = at.to_offset(UtcOffset::UTC);
+                        format!("{:02}:{:02}", u.hour(), u.minute())
+                    } else {
+                        "--:--".to_string()
+                    };
+                    (ts, ev.message.clone())
+                })
+                .collect();
         }
-        spans.push(Span::styled(*label, theme.ink()));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(*key, theme.dim()));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    if let Some(exp) = &state.experience {
+        if let Some(activity) = exp.get("recent_activity").and_then(Value::as_array) {
+            return activity
+                .iter()
+                .filter_map(|item| {
+                    let text = item.get("text")?.as_str()?;
+                    let at = item.get("at").and_then(Value::as_str).unwrap_or("");
+                    let ts = OffsetDateTime::parse(at, &Rfc3339)
+                        .ok()
+                        .map(|d| {
+                            let u = d.to_offset(UtcOffset::UTC);
+                            format!("{:02}:{:02}", u.hour(), u.minute())
+                        })
+                        .unwrap_or_else(|| "--:--".to_string());
+                    Some((ts, text.to_string()))
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn short_time(raw: &str) -> String {
+    match OffsetDateTime::parse(raw, &Rfc3339) {
+        Ok(at) => {
+            let at = at.to_offset(UtcOffset::UTC);
+            let month = at.month().to_string();
+            format!(
+                "{} {} {:02}:{:02}",
+                at.day(),
+                &month[..3],
+                at.hour(),
+                at.minute()
+            )
+        }
+        Err(_) => raw.to_string(),
+    }
+}
+
+fn fmt_utc_header(raw: &str) -> String {
+    match OffsetDateTime::parse(raw, &Rfc3339) {
+        Ok(at) => {
+            let u = at.to_offset(UtcOffset::UTC);
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+                u.year(),
+                u8::from(u.month()),
+                u.day(),
+                u.hour(),
+                u.minute()
+            )
+        }
+        Err(_) => raw.to_string(),
+    }
+}
+
+pub fn fmt_duration_compact(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs:02}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn fmt_mm_ss(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let minutes = total / 60;
+    let secs = total % 60;
+    format!("{minutes:02}:{secs:02}")
+}
+
+pub fn fmt_score(val: f64) -> String {
+    let abs = val.abs();
+    if abs >= 1000.0 {
+        format!("{val:.0}")
+    } else if abs >= 10.0 {
+        format!("{val:.1}")
+    } else {
+        fmt_trim(val, 4)
+    }
+}
+
+pub fn fmt_signed(val: f64) -> String {
+    if val > 0.0 {
+        format!("+{}", fmt_score(val))
+    } else {
+        fmt_score(val)
+    }
+}
+
+fn fmt_axis(val: f64) -> String {
+    let abs = val.abs();
+    if abs >= 10_000.0 {
+        format!("{:.1}k", val / 1000.0)
+    } else if abs >= 100.0 {
+        format!("{val:.0}")
+    } else if abs >= 10.0 {
+        format!("{val:.1}")
+    } else {
+        fmt_trim(val, 3)
+    }
+}
+
+pub fn fmt_rate(val: f64) -> String {
+    if val >= 1000.0 {
+        format!("{:.1}k", val / 1000.0)
+    } else if val >= 10.0 {
+        format!("{val:.0}")
+    } else {
+        fmt_trim(val, 1)
+    }
+}
+
+pub fn fmt_compact_count(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn fmt_hours(val: f64) -> String {
+    let trimmed = fmt_trim(val, 2);
+    if !trimmed.contains('.') {
+        format!("{trimmed}.0")
+    } else {
+        trimmed
+    }
+}
+
+fn fmt_trim(val: f64, decimals: usize) -> String {
+    let raw = format!("{val:.decimals$}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+fn clip(text: &str, room: usize) -> String {
+    if width(text) <= room {
+        return text.to_string();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > room {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+fn wrap_text(text: &str, room: usize) -> Vec<String> {
+    let room = room.max(8);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    let mut space: Option<(usize, usize)> = None;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > room && !line.is_empty() {
+            if let Some((byte, _)) = space.filter(|(_, sw)| *sw * 2 >= room) {
+                let tail = line[byte + 1..].to_string();
+                line.truncate(byte);
+                lines.push(line);
+                used = width(&tail);
+                line = tail;
+            } else {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            space = None;
+            if c == ' ' {
+                continue;
+            }
+        }
+        if c == ' ' {
+            space = Some((line.len(), used));
+        }
+        line.push(c);
+        used += w;
+    }
+    lines.push(line);
+    lines
 }
 
 #[cfg(test)]
@@ -633,8 +2932,148 @@ mod tests {
         out
     }
 
+    fn sample_training_experience() -> Value {
+        json!({
+            "experience_id": "exp-lean",
+            "project_slug": "formal-math",
+            "name": "Lean4 Proof Search",
+            "stage": "training",
+            "progress_percent": 56,
+            "summary": "Training in progress.",
+            "started_at": "2026-12-18T11:00:00Z",
+            "budget": {"used_gpu_hours": 1.08, "cap_gpu_hours": 4.0, "cap_reached": false},
+            "training": {
+                "round": 4,
+                "total_rounds": 8,
+                "step": 36,
+                "total_steps": 64,
+                "elapsed_seconds": 220.0,
+                "eta_seconds": 168.0,
+                "gpu_hours_used": 1.08,
+                "cpu_hours_used": 0.0,
+                "actors": 64,
+                "rollouts": 12480,
+                "simulations": 54000,
+                "episodes_per_sec": 252.0,
+                "best": {"round": 4, "step": 36, "score": -844.0, "difference": 68.0},
+                "points": [
+                    {"step": 1, "round": 1, "elapsed_seconds": 6.0, "policy_score": -942.0, "selection_score": -955.0, "baseline_score": -912.0, "difference": -30.0, "episodes_per_sec": 248.0},
+                    {"step": 16, "round": 2, "elapsed_seconds": 96.0, "policy_score": -887.7, "selection_score": -900.0, "baseline_score": -912.0, "difference": 24.3, "episodes_per_sec": 250.0},
+                    {"step": 36, "round": 4, "elapsed_seconds": 220.0, "policy_score": -844.0, "selection_score": -856.0, "baseline_score": -912.0, "difference": 68.0, "episodes_per_sec": 252.0}
+                ],
+                "checkpoints": [
+                    {"name": "round-002", "round": 2, "step": 16, "score": -887.7, "difference": 24.3, "best": false},
+                    {"name": "round-004", "round": 4, "step": 36, "score": -844.0, "difference": 68.0, "best": true}
+                ],
+                "events": [
+                    {"at": "2026-12-18T11:00:52Z", "elapsed_seconds": 52.0, "kind": "eval", "message": "Eval round 1: -916.5 (-4.5 vs base) - best"}
+                ],
+                "learned": [
+                    "Decomposing multi-step algebraic goals into intermediate lemmas improved proof closure rate."
+                ]
+            }
+        })
+    }
+
     #[test]
-    fn renders_opaque_experience_needs_input_and_journal() {
+    fn renders_rich_braille_training_dashboard_and_learned_panel() {
+        let mut state = WatchState::new(1, "exp-lean".into(), false);
+        state.update_experience(sample_training_experience(), None);
+
+        let frame = render(&state, 120, 30);
+        for want in [
+            "Lean4 Proof Search",
+            "formal-math",
+            "2026-12-18 11:00 UTC",
+            "round 4/8",
+            "36 / 64",
+            "1.08 / 4.0 GPU-h",
+            "actors 64",
+            "rollouts 12.5k",
+            "simulations 54.0k",
+            "252 ep/s",
+            "ETA 2m 48s",
+            "Score",
+            "policy -844.0",
+            "best -844.0 @ 36",
+            "Checkpoints",
+            "Events",
+            "00:52",
+            "Learned",
+            "Decomposing multi-step algebraic goals",
+            "q detach",
+            "c cancel",
+            "l logs",
+            "? help",
+            "● live",
+        ] {
+            assert!(frame.contains(want), "missing {want:?}:\n{frame}");
+        }
+        assert!(
+            frame
+                .chars()
+                .any(|c| ('\u{2800}'..='\u{28ff}').contains(&c) && c != '⠋'),
+            "expected Braille chart characters:\n{frame}"
+        );
+    }
+
+    #[test]
+    fn logs_help_and_pause_confirmation_work() {
+        let mut state = WatchState::new(1, "exp-lean".into(), false);
+        state.update_experience(sample_training_experience(), None);
+
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('?'))),
+            WatchAction::None
+        );
+        assert_eq!(state.panel, WatchPanelMode::Help);
+        let help = render(&state, 100, 28);
+        assert!(help.contains("Watch Shortcuts"), "{help}");
+        assert_eq!(state.handle_key(press(KeyCode::Esc)), WatchAction::None);
+        assert_eq!(state.panel, WatchPanelMode::Dashboard);
+
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('l'))),
+            WatchAction::None
+        );
+        assert_eq!(state.panel, WatchPanelMode::Logs { scroll: 0 });
+        let logs = render(&state, 100, 28);
+        assert!(logs.contains("Logs & Details"), "{logs}");
+        assert!(logs.contains("Decomposing multi-step"), "{logs}");
+        assert_eq!(state.handle_key(press(KeyCode::Down)), WatchAction::None);
+        assert_eq!(state.panel, WatchPanelMode::Logs { scroll: 1 });
+        assert_eq!(state.handle_key(press(KeyCode::Esc)), WatchAction::None);
+
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('c'))),
+            WatchAction::None
+        );
+        assert_eq!(state.cancel, CancelPrompt::Confirming);
+        let confirm = render(&state, 100, 28);
+        assert!(confirm.contains("Pause exp-lean?"), "{confirm}");
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('n'))),
+            WatchAction::None
+        );
+        assert_eq!(state.cancel, CancelPrompt::None);
+
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('c'))),
+            WatchAction::None
+        );
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('y'))),
+            WatchAction::RequestCancel
+        );
+        assert_eq!(state.cancel, CancelPrompt::Sending);
+        assert_eq!(
+            state.handle_key(press(KeyCode::Char('q'))),
+            WatchAction::Detach
+        );
+    }
+
+    #[test]
+    fn renders_opaque_experience_needs_input_without_training() {
         let mut state = WatchState::new(1, "exp-1".into(), false);
         state.update_experience(
             json!({
@@ -654,7 +3093,7 @@ mod tests {
             Some(vec![json!({
                 "update_id": "upd-1",
                 "seq": 1,
-                "kind": "brief",
+                "kind": "progress",
                 "message": "Initial brief submitted.",
                 "created_at": "2026-12-18T08:50:00Z"
             })]),
@@ -703,28 +3142,6 @@ mod tests {
                 .chars()
                 .any(|c| ('\u{2800}'..='\u{28ff}').contains(&c) && c != '⠋'),
             "unexpected Braille chart character:\n{text}"
-        );
-    }
-
-    #[test]
-    fn cancel_confirmation_and_detach_keys_work() {
-        let mut state = WatchState::new(3, "run-1".into(), false);
-        state.update_run(
-            json!({"id": "run-1", "status": "running", "stage": "training", "progress": 20}),
-        );
-        assert_eq!(
-            state.handle_key(press(KeyCode::Char('c'))),
-            WatchAction::None
-        );
-        assert!(state.confirm_cancel);
-        assert_eq!(
-            state.handle_key(press(KeyCode::Char('y'))),
-            WatchAction::RequestCancel
-        );
-        assert!(state.cancel_pending);
-        assert_eq!(
-            state.handle_key(press(KeyCode::Char('q'))),
-            WatchAction::Detach
         );
     }
 }

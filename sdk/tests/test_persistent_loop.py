@@ -119,8 +119,29 @@ def server() -> Iterator[Tuple[str, List[Tuple[str, str, Any]], Dict[str, Any]]]
                 {"at": "2026-12-18T08:21:00Z", "actor": "system", "kind": "debug", "text": "Loaded /tmp/lanes.so on experience_runtime"},
             ],
             "files_count": len(state["exp_files"]),
+            "started_at": "2026-12-18T08:06:00Z",
             "created_at": "2026-12-18T08:05:00Z",
             "updated_at": "2026-12-18T08:30:00Z",
+            "training": {
+                "round": 4,
+                "total_rounds": 8,
+                "step": 36,
+                "total_steps": 64,
+                "actors": 64,
+                "rollouts": 12480,
+                "simulations": 54000,
+                "episodes_per_sec": 252.0,
+                "secret_lr": 0.0003,
+                "best": {"round": 4, "step": 36, "score": -844.0, "difference": 68.0},
+                "events": [
+                    {"elapsed_seconds": 52.0, "kind": "eval", "message": "Eval round 1: -916.5"},
+                    {"elapsed_seconds": 60.0, "kind": "debug", "message": "Set lr=3e-4 on grpo"},
+                ],
+                "learned": [
+                    "Grouping nearby stops reduced late deliveries.",
+                    "Adjusted lr=1e-4 for experience_runtime.",
+                ],
+            },
             "capabilities": {"runtime": "experience_runtime"},
             "bundle_version": 1,
             "project_memory": "hidden",
@@ -546,8 +567,24 @@ def test_sdk_always_on_projects_and_experiences_fluent_flow(
     # Zero-leak defense-in-depth on ExperienceStatus
     st_dict = exp.last_status.to_dict()
     serialized = json.dumps(st_dict)
-    for forbidden in ("experience_runtime", "bundle_version", "project_memory", "lanes.so", "capabilities"):
+    for forbidden in (
+        "experience_runtime",
+        "bundle_version",
+        "project_memory",
+        "lanes.so",
+        "capabilities",
+        "secret_lr",
+        "lr=3e-4",
+        "lr=1e-4",
+    ):
         assert forbidden not in serialized
+    assert exp.last_status.started_at == "2026-12-18T08:06:00Z"
+    assert exp.last_status.training is not None
+    assert exp.last_status.training["actors"] == 64
+    assert exp.last_status.training["rollouts"] == 12480
+    assert exp.last_status.training["simulations"] == 54000
+    assert len(exp.last_status.training["events"]) == 1
+    assert exp.last_status.training["learned"] == ["Grouping nearby stops reduced late deliveries."]
 
     # 3. wait_ready polls training -> ready
     seen_stages: List[str] = []

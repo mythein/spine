@@ -12,7 +12,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
 use super::lists::{self, Table};
 use super::logo;
-use super::mascot::MascotSize;
 use super::palette::COMMANDS;
 use super::theme::Theme;
 use super::watch;
@@ -29,7 +28,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     match &app.screen {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
-        Screen::Workspace(state) => workspace::draw(frame, state, &app.mascot, theme, spinner(app)),
+        Screen::Workspace(state) => workspace::draw(frame, state, theme, spinner(app)),
         Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
     }
 }
@@ -406,23 +405,10 @@ fn notice(app: &App, theme: &Theme) -> Option<Line<'static>> {
 /// The welcome card: the mark on the left, who is signed in and the shortcuts on the right.
 /// It is the first thing in the transcript, so it scrolls away as work comes in.
 pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let card = room.min(96);
+    let card = room.min(92);
     let inner = card.saturating_sub(2);
-    let (mascot_w, mascot_lines): (usize, Vec<Line<'static>>) = if inner >= 70 {
-        (
-            MascotSize::Hero.dims().0,
-            app.mascot.render(MascotSize::Hero, theme),
-        )
-    } else if inner >= 54 {
-        (
-            MascotSize::Compact.dims().0,
-            app.mascot.render(MascotSize::Compact, theme),
-        )
-    } else {
-        (0, Vec::new())
-    };
-    let show_mark = !mascot_lines.is_empty();
-    let (left, gap) = if show_mark { (2 + mascot_w, 3) } else { (2, 0) };
+    let show_mark = inner >= 64;
+    let (left, gap) = if show_mark { (2 + 16, 4) } else { (2, 0) };
     let text_w = inner.saturating_sub(left + gap + 2);
 
     let (greeting, under) = match &app.profile {
@@ -485,19 +471,16 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
     let mut lines = vec![Line::styled(format!("╭{}╮", "─".repeat(inner)), border)];
     let rows = text
         .len()
-        .max(if show_mark { mascot_lines.len() + 2 } else { 0 });
-    let mark_top = rows.saturating_sub(mascot_lines.len()) / 2;
+        .max(if show_mark { logo::SMALL.len() + 2 } else { 0 });
+    let mark_top = rows.saturating_sub(logo::SMALL.len()) / 2;
     for row in 0..rows {
         let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
         if show_mark {
-            if let Some(mline) = row
+            let mark = row
                 .checked_sub(mark_top)
-                .and_then(|at| mascot_lines.get(at))
-            {
-                spans.extend(mline.spans.iter().cloned());
-            } else {
-                spans.push(Span::raw(" ".repeat(mascot_w)));
-            }
+                .and_then(|at| logo::SMALL.get(at))
+                .map_or_else(|| " ".repeat(16), |line| (*line).to_string());
+            spans.push(Span::styled(mark, theme.faint()));
             spans.push(Span::raw(" ".repeat(gap)));
         }
         spans.extend(fill(text.get(row).cloned().unwrap_or_default(), text_w));
@@ -1009,6 +992,20 @@ fn summary(app: &App, theme: &Theme) -> Vec<Span<'static>> {
             format!(" {}", if count == 1 { one } else { many }),
             theme.faint(),
         ));
+    }
+    if let Some(n) = profile.experiences_learning.filter(|n| *n > 0) {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", theme.dim()));
+        }
+        spans.push(Span::styled(n.to_string(), theme.accent()));
+        spans.push(Span::styled(" training", theme.faint()));
+    }
+    if let Some(n) = profile.experiences_needs_input.filter(|n| *n > 0) {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", theme.dim()));
+        }
+        spans.push(Span::styled(n.to_string(), theme.amber()));
+        spans.push(Span::styled(" needs input", theme.faint()));
     }
     spans
 }

@@ -34,6 +34,9 @@ use crate::opaque::{
 use crate::output::{
     cell, format_size, format_time, note, object_rows, out, print_json, Format, TableView,
 };
+use crate::tui::{
+    fmt_compact_count, fmt_duration_compact, fmt_rate, fmt_score, fmt_signed, TrainingMetrics,
+};
 
 pub fn run(command: ExperienceCommand, format: Format, settings: &Settings) -> Result<()> {
     if let ExperienceCommand::Import(import_cmd) = command {
@@ -1183,9 +1186,23 @@ fn watch_status(
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let line = match progress {
-            Some(pct) => format!("{} ({pct}%) — {summary}", stage_label(&stage)),
-            None => format!("{} — {summary}", stage_label(&stage)),
+        let mut detail_parts = Vec::new();
+        if let Some(t) = TrainingMetrics::from_experience(&status) {
+            if let Some((s, ts)) = t.step.zip(t.total_steps) {
+                detail_parts.push(format!("step {s}/{ts}"));
+            }
+            if let Some(score) = t.best.as_ref().and_then(|b| b.score) {
+                detail_parts.push(format!("best {}", fmt_score(score)));
+            }
+        }
+        let stage_head = match progress {
+            Some(pct) => format!("{} ({pct}%)", stage_label(&stage)),
+            None => stage_label(&stage).to_string(),
+        };
+        let line = if detail_parts.is_empty() {
+            format!("{stage_head} — {summary}")
+        } else {
+            format!("{stage_head} — {} — {summary}", detail_parts.join(" · "))
         };
 
         if format == Format::Table {
@@ -1346,8 +1363,71 @@ fn show_status(status: &Value, format: Format) {
     {
         view.property("Files", files.to_string());
     }
+    if let Some(started) = status.get("started_at").and_then(Value::as_str) {
+        view.property("Started", format_time(started));
+    }
     view.property("Updated", format_time(&cell(status.get("updated_at"), "")));
     view.print();
+
+    if let Some(training) = TrainingMetrics::from_experience(status) {
+        let mut tview = TableView::properties("Training");
+        if let Some((r, tr)) = training.round.zip(training.total_rounds) {
+            tview.property("Round", format!("{r} / {tr}"));
+        } else if let Some(r) = training.round {
+            tview.property("Round", r.to_string());
+        }
+        if let Some((s, ts)) = training.step.zip(training.total_steps) {
+            tview.property("Step", format!("{s} / {ts}"));
+        } else if let Some(s) = training.step {
+            tview.property("Step", s.to_string());
+        }
+        if let Some(actors) = training.actors {
+            tview.property("Actors", fmt_compact_count(actors));
+        }
+        if let Some(rollouts) = training.rollouts {
+            tview.property("Rollouts", fmt_compact_count(rollouts));
+        }
+        if let Some(sims) = training.simulations {
+            tview.property("Simulations", fmt_compact_count(sims));
+        }
+        if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
+            tview.property("Throughput", format!("{} ep/s", fmt_rate(rate)));
+        }
+        if let Some(elapsed) = training.elapsed_seconds {
+            tview.property("Elapsed", fmt_duration_compact(elapsed));
+        }
+        let active = matches!(stage.as_str(), "setting_up" | "training" | "updating");
+        if active {
+            if let Some(eta) = training.eta_seconds.filter(|e| *e > 0.0) {
+                tview.property("ETA", fmt_duration_compact(eta));
+            }
+        }
+        if let Some(best) = training.best.as_ref().filter(|b| b.score.is_some()) {
+            let score = best.score.unwrap_or(0.0);
+            let mut text = fmt_score(score);
+            if let Some(diff) = best.difference {
+                text.push_str(&format!(" ({} vs base)", fmt_signed(diff)));
+            }
+            if let Some(step) = best.step {
+                text.push_str(&format!(" @ step {step}"));
+            } else if let Some(round) = best.round {
+                text.push_str(&format!(" @ round {round}"));
+            }
+            tview.property("Best score", text);
+        }
+        if !training.checkpoints.is_empty() {
+            tview.property("Checkpoints", training.checkpoints.len().to_string());
+        }
+        out("");
+        tview.print();
+
+        if !training.learned.is_empty() {
+            out("\nLearned:");
+            for item in &training.learned {
+                out(format!("  - {item}"));
+            }
+        }
+    }
 
     if let Some(questions) = status
         .get("questions")

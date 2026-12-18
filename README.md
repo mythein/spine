@@ -9,13 +9,13 @@ Spine is Mythein's always-on platform for creating **Projects** and **Experience
 
 Guides and examples live in the [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
-<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.10.0 full-screen terminal interface framed on a pastel art-gray backdrop: the sign-in screen, the empty workspace with the animated Braille Mythein mascot and speech bubble, creating a project and experience, the interactive Projects and Experiences master-detail workspace with plain-language status, clarifying questions, live serving, and test decisions.">
+<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.10.0 terminal interface framed on a limestone-grey backdrop: workspace overview showing projects, experiences, and live serving status; importing a math formalization dataset from Hugging Face; the live Braille training dashboard with actors, rollouts, simulations, score curves, checkpoints, events, and learned takeaways; and querying the live served experience.">
 
 ## What is in 0.10.0
 
 - **Project -> Experience workflow:** Organize durable shared context in `spine project`, and create always-on learners in `spine experience` (`exp`). Experiences start automatically by default, absorb conversational updates and files, and promote improved versions to live serving seamlessly.
 - **Direct inference & outcomes:** Query any live experience with `spine decide` (including stateful `--session-id`, `--reset-session`, and `--feedback`), ask plain-language questions with `spine ask`, and report real-world outcomes with `spine outcome`.
-- **Full-screen TUI with animated Mythein mascot:** Launch bare `spine` in a terminal for a calm, interactive Projects -> Experiences workspace featuring an original pure-Rust Unicode Braille mascot that morphs smoothly between real session states (`AwakeEmpty`, `AwakeIdle`, `Loading`, `Creating`, `Learning`, `NeedsInput`, `Serving`, `Paused`, `Celebrate`, `Error`) using damped spring physics, respecting `NO_COLOR` and `REDUCED_MOTION`.
+- **Full-screen TUI with live training dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with an overview bar (project/experience counts, live serving list, latest activity) and a rich Unicode Braille live training dashboard (`iter`/`budget` bars, actors, rollouts, simulations, `ep/s`, score curves, checkpoints, events, and learned takeaways), respecting `NO_COLOR`.
 - **Built-in MCP server (`spine mcp`):** Exposes strictly the 12 core `Project -> Experience` tools over stdio so Claude, Codex, and Antigravity can manage projects, send updates, answer clarifying questions, upload local files safely, and call `decide`/`ask_experience`/`report_outcome`.
 - **External data & trace imports:** Pull traces from Langfuse or LangSmith (with raw I/O redacted by default) or dataset splits from Hugging Face directly into an experience with `spine experience import`, or export locally with `-o`.
 
@@ -123,8 +123,8 @@ spine version                            Show the installed version
 Launching bare `spine` at a terminal opens the full-screen interface:
 
 - **Sign in:** Choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
-- **Empty workspace:** When you have no projects yet, the hero Braille Mythein mascot greets you with a calm, rotating speech bubble and quick-start hints.
-- **Projects -> Experiences workspace:** Browse projects and experiences side by side, read plain-language stage summaries and clarifying questions, inspect the update journal, and press `u` to send an update/answer, `t` to test a live decision, `p` to pause/resume, `r` to refresh, or `/` to open the command palette. A compact animated mascot in the header mirrors real workspace state (and hides gracefully on small terminals).
+- **Overview and empty workspace:** A top overview card summarizes total projects, total experiences, which experiences are currently live, and the latest activity. When empty, a crisp Mythein aperture header shows quick-start hints.
+- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline training metrics and learned takeaways, press `w` or `Enter` to open the live Braille training dashboard (`Score` chart, `ep/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to test a live decision, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
 - **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
 
 Keys in the workspace: `Tab` switch pane, `↑/↓` select, `u` update/answer, `t` test decide, `p` pause/resume, `r` refresh, `/` commands, `Ctrl+Q` quit. Piped or scripted, bare `spine` exits with a usage error (code 2).
@@ -194,7 +194,6 @@ It exposes 12 core tools: `list_projects`, `create_project`, `get_project`, `upd
 | `SPINE_CONSOLE_URL` | `https://mythein.com` | Base URL of the web console. |
 | `SPINE_CREDENTIALS_FILE` | `~/.spine/credentials.json` | Where stored keys live. |
 | `NO_COLOR` | unset | Render monochrome output in the CLI and TUI. |
-| `REDUCED_MOTION` | unset | Render a calm static mascot frame in the TUI. |
 
 An empty variable counts as unset. Plain `http://` is refused unless pointing at localhost.
 

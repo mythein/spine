@@ -2,13 +2,12 @@
 //!
 //! It signs in, opens the interactive Projects -> Experiences workspace, lists slash
 //! commands as they are typed, runs `spine` commands with their output in a transcript,
-//! and animates the Braille Mythein mascot from real session state.
+//! and opens the live Braille training dashboard for active experiences.
 
 mod app;
 mod jobs;
 mod lists;
 mod logo;
-mod mascot;
 mod palette;
 mod theme;
 mod view;
@@ -16,7 +15,7 @@ mod watch;
 mod workspace;
 
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
@@ -29,6 +28,9 @@ use crate::error::{CliError, Result};
 
 pub use app::App;
 pub use theme::Theme;
+pub(crate) use watch::{
+    fmt_compact_count, fmt_duration_compact, fmt_rate, fmt_score, fmt_signed, TrainingMetrics,
+};
 
 pub fn run(settings: Settings) -> Result<()> {
     let theme = Theme::detect();
@@ -44,21 +46,12 @@ pub fn run(settings: Settings) -> Result<()> {
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, theme: &Theme) -> io::Result<()> {
-    let mut last_tick = Instant::now();
     while !app.quit {
         app.pump();
         let size = terminal.size()?;
         app.width = size.width;
-        let now = Instant::now();
-        let dt = (now - last_tick).as_secs_f32();
-        last_tick = now;
-        app.tick_mascot(dt);
         terminal.draw(|frame| view::draw(frame, app, theme))?;
-        let poll_ms = if app.mascot.reduced_motion || size.width < 50 {
-            220
-        } else {
-            66
-        };
+        let poll_ms = app.poll_interval_ms();
         if event::poll(Duration::from_millis(poll_ms))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),

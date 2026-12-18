@@ -371,6 +371,14 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
         else None
     )
 
+    raw_started = raw.get("started_at")
+    started_at = (
+        raw_started
+        if isinstance(raw_started, str) and is_safe_public_text(raw_started, limit=64)
+        else None
+    )
+    training = _sanitize_training_dict(raw.get("training"))
+
     return {
         "experience_id": str(raw.get("experience_id") or ""),
         "project_id": raw.get("project_id") if isinstance(raw.get("project_id"), str) else None,
@@ -392,7 +400,161 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
         "files_count": max(0, int(raw.get("files_count") or 0)),
         "created_at": str(raw.get("created_at") or ""),
         "updated_at": str(raw.get("updated_at") or ""),
+        "started_at": started_at,
+        "training": training,
     }
+
+
+_TRAINING_INTERNAL_TOKEN = re.compile(r"(?<![a-z0-9])(?:lr|grpo)(?![a-z0-9])", re.I)
+
+
+def _clean_training_text(raw: Any, limit: int = 300) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    candidate = " ".join(raw.replace("\r\n", "\n").split())
+    if is_safe_public_text(candidate, limit=limit) and not _TRAINING_INTERNAL_TOKEN.search(
+        unicodedata.normalize("NFKC", candidate)
+    ):
+        return candidate
+    return None
+
+
+def _clean_training_name(raw: Any) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    candidate = raw.strip()
+    if not candidate or len(candidate) > 100 or "/" in candidate or "\\" in candidate:
+        return None
+    return _clean_training_text(candidate, limit=100)
+
+
+def _nonneg_int(val: Any) -> Optional[int]:
+    return val if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else None
+
+
+def _finite_float(val: Any, *, nonneg: bool = False) -> Optional[float]:
+    if type(val) not in (int, float):
+        return None
+    fval = float(val)
+    if not math.isfinite(fval) or (nonneg and fval < 0.0):
+        return None
+    return fval
+
+
+def _sanitize_training_dict(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    clean: Dict[str, Any] = {}
+    for key in ("round", "total_rounds", "step", "total_steps", "actors", "rollouts", "simulations"):
+        n = _nonneg_int(raw.get(key))
+        if n is not None:
+            clean[key] = n
+    for key in ("elapsed_seconds", "eta_seconds", "gpu_hours_used", "cpu_hours_used", "episodes_per_sec"):
+        fval = _finite_float(raw.get(key), nonneg=True)
+        if fval is not None:
+            clean[key] = fval
+
+    raw_best = raw.get("best")
+    if isinstance(raw_best, dict):
+        best: Dict[str, Any] = {}
+        for key in ("round", "step"):
+            n = _nonneg_int(raw_best.get(key))
+            if n is not None:
+                best[key] = n
+        for key in ("score", "difference"):
+            fval = _finite_float(raw_best.get(key))
+            if fval is not None:
+                best[key] = fval
+        if best:
+            clean["best"] = best
+
+    raw_points = raw.get("points")
+    if isinstance(raw_points, list):
+        points: List[Dict[str, Any]] = []
+        for item in raw_points[-2000:]:
+            if not isinstance(item, dict):
+                continue
+            pt: Dict[str, Any] = {}
+            for key in ("step", "round", "episodes"):
+                n = _nonneg_int(item.get(key))
+                if n is not None:
+                    pt[key] = n
+            for key in ("elapsed_seconds", "margin", "episodes_per_sec"):
+                fval = _finite_float(item.get(key), nonneg=True)
+                if fval is not None:
+                    pt[key] = fval
+            for key in ("policy_score", "selection_score", "baseline_score", "difference"):
+                fval = _finite_float(item.get(key))
+                if fval is not None:
+                    pt[key] = fval
+            if pt:
+                points.append(pt)
+        if points:
+            clean["points"] = points
+
+    raw_ckpts = raw.get("checkpoints")
+    if isinstance(raw_ckpts, list):
+        ckpts: List[Dict[str, Any]] = []
+        for item in raw_ckpts[-200:]:
+            if not isinstance(item, dict):
+                continue
+            ckpt: Dict[str, Any] = {}
+            name = _clean_training_name(item.get("name"))
+            if name is not None:
+                ckpt["name"] = name
+            for key in ("round", "step"):
+                n = _nonneg_int(item.get(key))
+                if n is not None:
+                    ckpt[key] = n
+            for key in ("score", "difference"):
+                fval = _finite_float(item.get(key))
+                if fval is not None:
+                    ckpt[key] = fval
+            if isinstance(item.get("best"), bool):
+                ckpt["best"] = item["best"]
+            at = item.get("at")
+            if isinstance(at, str) and is_safe_public_text(at, limit=64):
+                ckpt["at"] = at
+            if ckpt:
+                ckpts.append(ckpt)
+        if ckpts:
+            clean["checkpoints"] = ckpts
+
+    raw_events = raw.get("events")
+    if isinstance(raw_events, list):
+        events: List[Dict[str, Any]] = []
+        for item in raw_events[-200:]:
+            if not isinstance(item, dict):
+                continue
+            msg = _clean_training_text(item.get("message"), limit=300)
+            if msg is None:
+                continue
+            ev: Dict[str, Any] = {}
+            at = item.get("at")
+            if isinstance(at, str) and is_safe_public_text(at, limit=64):
+                ev["at"] = at
+            elapsed = _finite_float(item.get("elapsed_seconds"), nonneg=True)
+            if elapsed is not None:
+                ev["elapsed_seconds"] = elapsed
+            kind = item.get("kind")
+            if isinstance(kind, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", kind):
+                ev["kind"] = kind
+            ev["message"] = msg
+            events.append(ev)
+        if events:
+            clean["events"] = events
+
+    raw_learned = raw.get("learned")
+    if isinstance(raw_learned, list):
+        learned = [
+            text
+            for item in raw_learned[:50]
+            if (text := _clean_training_text(item, limit=300)) is not None
+        ]
+        if learned:
+            clean["learned"] = learned
+
+    return clean or None
 
 
 def _sanitize_update_response_dict(raw: Any) -> Dict[str, Any]:
@@ -629,6 +791,8 @@ class ExperienceStatus:
     files_count: int
     created_at: str
     updated_at: str
+    started_at: Optional[str] = None
+    training: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Any]) -> "ExperienceStatus":
@@ -654,6 +818,8 @@ class ExperienceStatus:
             files_count=d["files_count"],
             created_at=d["created_at"],
             updated_at=d["updated_at"],
+            started_at=d["started_at"],
+            training=d["training"],
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -678,6 +844,8 @@ class ExperienceStatus:
             "files_count": self.files_count,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "started_at": self.started_at,
+            "training": self.training,
         }
 
 

@@ -618,6 +618,13 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
             clean.insert(key.into(), v.clone());
         }
     }
+    if let Some(v) = obj.get("started_at") {
+        if let Some(s) = v.as_str().filter(|s| is_safe_public_text(s, 64, false)) {
+            clean.insert("started_at".into(), json!(s));
+        } else if v.is_null() {
+            clean.insert("started_at".into(), Value::Null);
+        }
+    }
     for key in ["project_id", "project_slug"] {
         if let Some(v) = obj.get(key) {
             if v.is_string() || v.is_null() {
@@ -879,8 +886,240 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
         "files_count".into(),
         json!(obj.get("files_count").and_then(Value::as_u64).unwrap_or(0)),
     );
+    if let Some(raw_training) = obj.get("training") {
+        if raw_training.is_null() {
+            clean.insert("training".into(), Value::Null);
+        } else if let Some(clean_training) = raw_training.as_object().and_then(sanitize_training) {
+            clean.insert("training".into(), Value::Object(clean_training));
+        }
+    }
 
     Value::Object(clean)
+}
+
+fn has_training_internal_token(text: &str) -> bool {
+    let normalized = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
+    normalized
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "lr" | "grpo"))
+}
+
+fn clean_training_text(raw: &str, limit: usize) -> Option<String> {
+    let candidate = raw
+        .replace("\r\n", "\n")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if is_safe_public_text(&candidate, limit, false) && !has_training_internal_token(&candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn clean_training_name(raw: &str) -> Option<String> {
+    let candidate = raw.trim();
+    if candidate.is_empty() || candidate.chars().count() > 100 {
+        return None;
+    }
+    if crate::http::public_text(candidate)
+        && !contains_forbidden(candidate)
+        && !has_training_internal_token(candidate)
+    {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+fn insert_finite_f64(dst: &mut Map<String, Value>, src: &Map<String, Value>, key: &str) {
+    if let Some(n) = src
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+    {
+        dst.insert(key.into(), json!(n));
+    }
+}
+
+fn insert_nonneg_f64(dst: &mut Map<String, Value>, src: &Map<String, Value>, key: &str) {
+    if let Some(n) = src
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 0.0)
+    {
+        dst.insert(key.into(), json!(n));
+    }
+}
+
+fn sanitize_training(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut clean = Map::new();
+    for key in [
+        "round",
+        "total_rounds",
+        "step",
+        "total_steps",
+        "actors",
+        "rollouts",
+        "simulations",
+    ] {
+        if let Some(n) = obj.get(key).and_then(Value::as_u64) {
+            clean.insert(key.into(), json!(n));
+        }
+    }
+    for key in [
+        "elapsed_seconds",
+        "eta_seconds",
+        "gpu_hours_used",
+        "cpu_hours_used",
+        "episodes_per_sec",
+    ] {
+        insert_nonneg_f64(&mut clean, obj, key);
+    }
+
+    if let Some(best) = obj.get("best").and_then(Value::as_object) {
+        let mut clean_best = Map::new();
+        for key in ["round", "step"] {
+            if let Some(n) = best.get(key).and_then(Value::as_u64) {
+                clean_best.insert(key.into(), json!(n));
+            }
+        }
+        for key in ["score", "difference"] {
+            insert_finite_f64(&mut clean_best, best, key);
+        }
+        if !clean_best.is_empty() {
+            clean.insert("best".into(), Value::Object(clean_best));
+        }
+    }
+
+    if let Some(points) = obj.get("points").and_then(Value::as_array) {
+        let start = points.len().saturating_sub(2000);
+        let mut out = Vec::with_capacity(points.len() - start);
+        for item in &points[start..] {
+            let Some(pt) = item.as_object() else {
+                continue;
+            };
+            let mut clean_pt = Map::new();
+            for key in ["step", "round", "episodes"] {
+                if let Some(n) = pt.get(key).and_then(Value::as_u64) {
+                    clean_pt.insert(key.into(), json!(n));
+                }
+            }
+            for key in ["elapsed_seconds", "margin", "episodes_per_sec"] {
+                insert_nonneg_f64(&mut clean_pt, pt, key);
+            }
+            for key in [
+                "policy_score",
+                "selection_score",
+                "baseline_score",
+                "difference",
+            ] {
+                insert_finite_f64(&mut clean_pt, pt, key);
+            }
+            if !clean_pt.is_empty() {
+                out.push(Value::Object(clean_pt));
+            }
+        }
+        if !out.is_empty() {
+            clean.insert("points".into(), Value::Array(out));
+        }
+    }
+
+    if let Some(ckpts) = obj.get("checkpoints").and_then(Value::as_array) {
+        let start = ckpts.len().saturating_sub(200);
+        let mut out = Vec::with_capacity(ckpts.len() - start);
+        for item in &ckpts[start..] {
+            let Some(ckpt) = item.as_object() else {
+                continue;
+            };
+            let mut clean_ckpt = Map::new();
+            if let Some(name) = ckpt
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(clean_training_name)
+            {
+                clean_ckpt.insert("name".into(), json!(name));
+            }
+            for key in ["round", "step"] {
+                if let Some(n) = ckpt.get(key).and_then(Value::as_u64) {
+                    clean_ckpt.insert(key.into(), json!(n));
+                }
+            }
+            for key in ["score", "difference"] {
+                insert_finite_f64(&mut clean_ckpt, ckpt, key);
+            }
+            if let Some(is_best) = ckpt.get("best").and_then(Value::as_bool) {
+                clean_ckpt.insert("best".into(), json!(is_best));
+            }
+            if let Some(at) = ckpt
+                .get("at")
+                .and_then(Value::as_str)
+                .filter(|s| is_safe_public_text(s, 64, false))
+            {
+                clean_ckpt.insert("at".into(), json!(at));
+            }
+            if !clean_ckpt.is_empty() {
+                out.push(Value::Object(clean_ckpt));
+            }
+        }
+        if !out.is_empty() {
+            clean.insert("checkpoints".into(), Value::Array(out));
+        }
+    }
+
+    if let Some(events) = obj.get("events").and_then(Value::as_array) {
+        let start = events.len().saturating_sub(200);
+        let mut out = Vec::with_capacity(events.len() - start);
+        for item in &events[start..] {
+            let Some(ev) = item.as_object() else {
+                continue;
+            };
+            let Some(message) = ev
+                .get("message")
+                .and_then(Value::as_str)
+                .and_then(|s| clean_training_text(s, 300))
+            else {
+                continue;
+            };
+            let mut clean_ev = Map::new();
+            if let Some(at) = ev
+                .get("at")
+                .and_then(Value::as_str)
+                .filter(|s| is_safe_public_text(s, 64, false))
+            {
+                clean_ev.insert("at".into(), json!(at));
+            }
+            insert_nonneg_f64(&mut clean_ev, ev, "elapsed_seconds");
+            if let Some(kind) = ev.get("kind").and_then(Value::as_str).filter(|k| {
+                !k.is_empty()
+                    && k.len() <= 40
+                    && k.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            }) {
+                clean_ev.insert("kind".into(), json!(kind));
+            }
+            clean_ev.insert("message".into(), json!(message));
+            out.push(Value::Object(clean_ev));
+        }
+        if !out.is_empty() {
+            clean.insert("events".into(), Value::Array(out));
+        }
+    }
+
+    if let Some(learned) = obj.get("learned").and_then(Value::as_array) {
+        let mut out = Vec::new();
+        for item in learned.iter().take(50) {
+            if let Some(text) = item.as_str().and_then(|s| clean_training_text(s, 300)) {
+                out.push(json!(text));
+            }
+        }
+        if !out.is_empty() {
+            clean.insert("learned".into(), Value::Array(out));
+        }
+    }
+
+    (!clean.is_empty()).then_some(clean)
 }
 
 pub(crate) fn sanitize_experience_file(raw: &Value) -> Value {
@@ -1510,6 +1749,87 @@ mod tests {
         assert!(clean["interface"]["input_schema"].is_object());
         assert!(clean["interface"]["output_schema"].is_null());
         assert_eq!(clean["recent_activity"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sanitize_experience_status_sanitizes_training_and_blocks_leaks() {
+        let raw = json!({
+            "experience_id": "exp-2",
+            "name": "Lean4 Proof Search",
+            "stage": "training",
+            "started_at": "2026-12-18T11:00:00Z",
+            "training": {
+                "round": 4,
+                "total_rounds": 8,
+                "step": 36,
+                "total_steps": 64,
+                "elapsed_seconds": 220.0,
+                "eta_seconds": 168.0,
+                "gpu_hours_used": 1.08,
+                "cpu_hours_used": 0.0,
+                "actors": 64,
+                "rollouts": 12480,
+                "simulations": 54000,
+                "episodes_per_sec": 252.0,
+                "secret_lr": 0.0003,
+                "algorithm": "grpo",
+                "best": { "round": 4, "step": 36, "score": -844.0, "difference": 68.0, "path": "/tmp/x" },
+                "points": [
+                    {
+                        "step": 1, "round": 1, "elapsed_seconds": 6.0,
+                        "policy_score": -942.0, "selection_score": -955.0,
+                        "baseline_score": -912.0, "difference": -30.0,
+                        "margin": 8.2, "episodes": 1500, "episodes_per_sec": 248.0,
+                        "entropy": 0.42
+                    },
+                    { "step": 2, "policy_score": -900.0, "elapsed_seconds": -5.0 }
+                ],
+                "checkpoints": [
+                    { "name": "round-002", "round": 2, "step": 16, "score": -887.7, "difference": 24.3, "best": false, "at": "2026-12-18T11:02:00Z" },
+                    { "name": "/tmp/secret.safetensors", "round": 4, "step": 36, "score": -844.0, "best": true }
+                ],
+                "events": [
+                    { "at": "2026-12-18T11:00:52Z", "elapsed_seconds": 52.0, "kind": "eval", "message": "Eval round 1: -916.5 (-4.5 vs base) - best" },
+                    { "elapsed_seconds": 60.0, "kind": "debug", "message": "Set lr=3e-4 with PPO on cuda" }
+                ],
+                "learned": [
+                    "Decomposing multi-step algebraic goals into intermediate lemmas improved proof closure rate.",
+                    "Adjusted lr=1e-4 for grpo stability."
+                ]
+            }
+        });
+        let clean = sanitize_experience_status(&raw);
+        let serialized = clean.to_string();
+        for forbidden in [
+            "secret_lr",
+            "algorithm",
+            "grpo",
+            "entropy",
+            "safetensors",
+            "lr=3e-4",
+            "lr=1e-4",
+            "PPO",
+            "cuda",
+            "/tmp/x",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "leaked {forbidden}:\n{serialized}"
+            );
+        }
+        assert_eq!(clean["started_at"], "2026-12-18T11:00:00Z");
+        let t = clean["training"].as_object().unwrap();
+        assert_eq!(t["round"], 4);
+        assert_eq!(t["actors"], 64);
+        assert_eq!(t["rollouts"], 12480);
+        assert_eq!(t["simulations"], 54000);
+        assert_eq!(t["best"]["score"], -844.0);
+        assert!(t["points"][1].get("elapsed_seconds").is_none());
+        assert_eq!(t["checkpoints"][0]["name"], "round-002");
+        assert!(t["checkpoints"][1].get("name").is_none());
+        assert_eq!(t["checkpoints"][1]["best"], true);
+        assert_eq!(t["events"].as_array().unwrap().len(), 1);
+        assert_eq!(t["learned"].as_array().unwrap().len(), 1);
     }
 
     #[test]

@@ -1,17 +1,16 @@
 //! The state of the screen and what each key does to it. Nothing here draws; `view` does.
 
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 
 use super::jobs::{self, Handle, Msg, Profile, WorkspaceMsg};
 use super::lists::{self, Kind, Table};
-use super::mascot::{resolve_mascot_state, Mascot, MascotSignals};
 use super::palette::{self, Action, Command, Page};
 use super::watch::{WatchAction, WatchState};
-use super::workspace::{WorkspaceAction, WorkspaceMode, WorkspaceState};
+use super::workspace::{WorkspaceAction, WorkspaceState};
 use crate::commands::auth::{api_key_name, machine_name};
 use crate::config::Settings;
 
@@ -287,8 +286,6 @@ pub struct App {
     pub cwd: String,
     pub version: &'static str,
     pub born: Instant,
-    pub mascot: Mascot,
-    celebrate_until: Option<Instant>,
     pub quit: bool,
     next_job: u64,
     tx: Sender<Msg>,
@@ -330,8 +327,6 @@ impl App {
             cwd: current_dir(),
             version: env!("CARGO_PKG_VERSION"),
             born: Instant::now(),
-            mascot: Mascot::new(),
-            celebrate_until: None,
             quit: false,
             next_job: 0,
             tx,
@@ -375,122 +370,34 @@ impl App {
         }
     }
 
-    /// Advance the animated Braille mascot from real application state.
-    pub fn tick_mascot(&mut self, dt: f32) {
-        let signals = self.mascot_signals();
-        self.mascot.set_state(resolve_mascot_state(signals));
-        self.mascot.tick(dt);
-    }
-
-    pub fn mascot_signals(&self) -> MascotSignals {
-        let celebrating = self
-            .celebrate_until
-            .is_some_and(|until| Instant::now() < until);
-        let cmd_creating = self.running.as_ref().is_some_and(|r| {
-            matches!(
-                r.words.get(1).map(String::as_str),
-                Some("create" | "upload" | "import" | "update")
+    /// Event-loop poll interval: brisk while a spinner or live watch is active, calm at rest.
+    pub fn poll_interval_ms(&self) -> u64 {
+        let animating = self.running.is_some()
+            || matches!(self.screen, Screen::Watch(_))
+            || matches!(
+                self.screen,
+                Screen::SignIn(SignIn {
+                    stage: Stage::Paste { checking: true, .. },
+                    ..
+                })
             )
-        });
-        match &self.screen {
-            Screen::Workspace(ws) => {
-                let has_error =
-                    matches!(ws.notice, Some((Tone::Error, _))) || self.profile_error.is_some();
-                let needs_input = ws.experiences.iter().any(|e| {
-                    e.get("needs_input").and_then(Value::as_bool) == Some(true)
-                        || e.get("stage").and_then(Value::as_str) == Some("needs_input")
-                });
-                let creating = !matches!(ws.mode, WorkspaceMode::Browse) || cmd_creating;
-                let loading = ws.loading || ws.busy;
-                let learning = ws.experiences.iter().any(|e| {
-                    matches!(
-                        e.get("stage").and_then(Value::as_str),
-                        Some("setting_up" | "training" | "updating")
-                    )
-                });
-                let serving = ws.experiences.iter().any(|e| {
-                    e.get("served")
-                        .and_then(Value::as_bool)
-                        .or_else(|| e.pointer("/serving/live").and_then(Value::as_bool))
-                        .unwrap_or(false)
-                });
-                let all_paused_or_archived = !ws.experiences.is_empty()
-                    && ws.experiences.iter().all(|e| {
-                        matches!(
-                            e.get("stage").and_then(Value::as_str),
-                            Some("paused" | "archived")
-                        )
-                    });
-                MascotSignals {
-                    has_error,
-                    needs_input,
-                    creating,
-                    loading,
-                    celebrating,
-                    learning,
-                    serving,
-                    project_count: ws.projects.len(),
-                    experience_count: ws.experiences.len(),
-                    all_paused_or_archived,
-                }
-            }
-            Screen::Watch(w) => {
-                let stage = w
-                    .experience
-                    .as_ref()
-                    .and_then(|e| e.get("stage").and_then(Value::as_str))
-                    .unwrap_or("");
-                let learning = matches!(stage, "setting_up" | "training" | "updating")
-                    || w.run
-                        .as_ref()
-                        .is_some_and(|r| !crate::commands::format::finished(r));
-                let serving = w
-                    .experience
-                    .as_ref()
-                    .and_then(|e| e.pointer("/serving/live").and_then(Value::as_bool))
-                    .unwrap_or(false);
-                let needs_input = w
-                    .experience
-                    .as_ref()
-                    .and_then(|e| e.get("needs_input").and_then(Value::as_bool))
-                    == Some(true)
-                    || stage == "needs_input";
-                MascotSignals {
-                    has_error: w.error.is_some() || stage == "error",
-                    needs_input,
-                    creating: false,
-                    loading: w.experience.is_none() && w.run.is_none() && !w.ended,
-                    celebrating,
-                    learning,
-                    serving,
-                    project_count: 1,
-                    experience_count: 1,
-                    all_paused_or_archived: matches!(stage, "paused" | "archived"),
-                }
-            }
-            Screen::Home | Screen::SignIn(_) => {
-                let p = self.profile.as_ref();
-                MascotSignals {
-                    has_error: self.profile_error.is_some(),
-                    needs_input: p.and_then(|p| p.experiences_needs_input).unwrap_or(0) > 0,
-                    creating: cmd_creating,
-                    loading: (self.signed_in()
-                        && self.profile.is_none()
-                        && self.profile_error.is_none())
-                        || (self.running.is_some() && !cmd_creating),
-                    celebrating,
-                    learning: p.and_then(|p| p.experiences_learning).unwrap_or(0) > 0,
-                    serving: p.and_then(|p| p.experiences_live).unwrap_or(0) > 0,
-                    project_count: p.and_then(|p| p.projects).unwrap_or(0),
-                    experience_count: p.and_then(|p| p.experiences).unwrap_or(0),
-                    all_paused_or_archived: false,
-                }
-            }
+            || matches!(
+                &self.screen,
+                Screen::Workspace(ws)
+                    if ws.loading
+                        || ws.busy
+                        || ws.experiences.iter().any(|e| {
+                            matches!(
+                                e.get("stage").and_then(Value::as_str),
+                                Some("setting_up" | "training" | "updating")
+                            )
+                        })
+            );
+        if animating {
+            80
+        } else {
+            200
         }
-    }
-
-    fn trigger_celebrate(&mut self) {
-        self.celebrate_until = Some(Instant::now() + Duration::from_millis(1500));
     }
 
     /// Take in what the work off this thread has sent.
@@ -573,14 +480,6 @@ impl App {
                             *tone = Tone::Error;
                         }
                     }
-                }
-                if code == 0
-                    && matches!(
-                        running.words.get(1).map(String::as_str),
-                        Some("create" | "upload" | "import" | "update")
-                    )
-                {
-                    self.trigger_celebrate();
                 }
                 self.refresh_profile();
                 if code == 130 {
@@ -751,7 +650,6 @@ impl App {
                         }
                     }
                     if ok {
-                        self.trigger_celebrate();
                         if let Some(key) = self.key.clone() {
                             jobs::workspace_load_experience(
                                 self.settings.clone(),
@@ -819,7 +717,6 @@ impl App {
     }
 
     pub fn key(&mut self, key: KeyEvent) {
-        self.mascot.note_interaction();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('q') {
             self.quit = true;
@@ -922,6 +819,13 @@ impl App {
                     );
                 }
             }
+            WorkspaceAction::WatchExperience(experience_id) => {
+                let (seed_detail, seed_updates) = match &self.screen {
+                    Screen::Workspace(ws) => (ws.active_detail().cloned(), ws.updates.clone()),
+                    _ => (None, Vec::new()),
+                };
+                self.follow_with_origin(experience_id, true, seed_detail, seed_updates);
+            }
             WorkspaceAction::TestDecide {
                 experience_id,
                 state,
@@ -940,13 +844,21 @@ impl App {
     }
 
     fn detach_watch(&mut self, job: u64) {
+        let back_to_workspace = matches!(
+            &self.screen,
+            Screen::Watch(state) if state.return_to_workspace
+        );
         if let Some(running) = self.running.take_if(|running| running.job == job) {
             running.handle.stop();
         }
         if let Some(Item::Follow { ended, .. }) = self.follow_item(job) {
             *ended = true;
         }
-        self.screen = Screen::Home;
+        if back_to_workspace && self.key.is_some() {
+            self.open_workspace();
+        } else {
+            self.screen = Screen::Home;
+        }
     }
 
     fn sign_in_key(&mut self, mut state: SignIn, key: KeyEvent, ctrl: bool) {
@@ -1328,6 +1240,16 @@ impl App {
     }
 
     fn follow(&mut self, target_id: String) {
+        self.follow_with_origin(target_id, false, None, Vec::new());
+    }
+
+    fn follow_with_origin(
+        &mut self,
+        target_id: String,
+        return_to_workspace: bool,
+        seed_detail: Option<Value>,
+        seed_updates: Vec<Value>,
+    ) {
         if self.busy() {
             return;
         }
@@ -1343,7 +1265,7 @@ impl App {
         self.items.push(Item::Follow {
             job,
             target_id: target_id.clone(),
-            experience: None,
+            experience: seed_detail.clone(),
             run: None,
             ended: false,
             error: None,
@@ -1360,7 +1282,12 @@ impl App {
             asked: None,
             stderr_items: Vec::new(),
         });
-        self.screen = Screen::Watch(Box::new(WatchState::new(job, target_id, false)));
+        let mut watch = WatchState::new(job, target_id, false);
+        watch.return_to_workspace = return_to_workspace;
+        if let Some(detail) = seed_detail {
+            watch.update_experience(detail, Some(seed_updates));
+        }
+        self.screen = Screen::Watch(Box::new(watch));
     }
 
     fn open_workspace(&mut self) {
@@ -2005,7 +1932,17 @@ mod tests {
             assert!(dec.get("search_stats").is_none());
         }
 
-        // 4. Press 'p' to pause.
+        // 4. Press 'w' to watch from workspace, then 'q' to return to workspace.
+        app.key(press(KeyCode::Char('w')));
+        assert!(matches!(app.screen, Screen::Watch(_)));
+        app.key(press(KeyCode::Char('q')));
+        assert!(matches!(app.screen, Screen::Workspace(_)));
+        wait_until(
+            &mut app,
+            &|a| matches!(&a.screen, Screen::Workspace(s) if !s.loading && s.detail.is_some()),
+        );
+
+        // 5. Press 'p' to pause.
         app.key(press(KeyCode::Char('p')));
         wait_until(
             &mut app,

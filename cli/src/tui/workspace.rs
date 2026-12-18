@@ -1,8 +1,8 @@
 //! Interactive Always-On `Projects -> Experiences` master-detail workspace.
 //!
-//! Default TUI screen when signed in. Displays opaque plain-language status, clarifying
-//! questions when `needs_input`, an update journal, and inline Update / Test Decide
-//! composers without exposing internal RL metrics or engine fields.
+//! Default TUI screen when signed in. Displays a workspace overview, plain-language status,
+//! compact live training telemetry, clarifying questions when `needs_input`, an update
+//! journal, and inline Update / Test Decide composers.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -13,15 +13,19 @@ use ratatui::Frame;
 use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{Input, Tone};
-use super::mascot::{speech_bubble, Mascot, MascotSize, MascotState, PROJECT_EMPTY_PHRASE};
+use super::logo;
 use super::theme::Theme;
+use super::watch::{fmt_compact_count, fmt_rate, fmt_score, fmt_signed, TrainingMetrics};
 use crate::opaque::{
     default_summary_for_stage, sanitize_experience_decision, sanitize_experience_status,
     sanitize_experience_summary, sanitize_experience_update_item, sanitize_project, stage_label,
 };
 use crate::output::cell;
+
+const PROJECT_EMPTY_PHRASE: &str = "Project ready. Waiting for its first experience.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -45,6 +49,7 @@ pub enum WorkspaceAction {
     },
     Reload,
     LoadExperience(String),
+    WatchExperience(String),
     SendUpdate {
         experience_id: String,
         message: String,
@@ -380,6 +385,22 @@ impl WorkspaceState {
                 self.notice = Some((Tone::Note, "Refreshing workspace…".into()));
                 WorkspaceAction::Reload
             }
+            KeyCode::Char('w') => {
+                if let Some(id) = self.current_experience_id() {
+                    return WorkspaceAction::WatchExperience(id);
+                }
+                WorkspaceAction::None
+            }
+            KeyCode::Enter => {
+                if self.focus == Focus::Experiences {
+                    if let Some(id) = self.current_experience_id() {
+                        return WorkspaceAction::WatchExperience(id);
+                    }
+                } else if !self.visible_experiences().is_empty() {
+                    self.focus = Focus::Experiences;
+                }
+                WorkspaceAction::None
+            }
             KeyCode::Char('u') => {
                 if self.current_experience_id().is_some() {
                     self.notice = None;
@@ -496,13 +517,101 @@ fn stage_style(stage: &str, theme: &Theme) -> Style {
     }
 }
 
-pub fn draw(
-    frame: &mut Frame,
-    state: &WorkspaceState,
-    mascot: &Mascot,
-    theme: &Theme,
-    spinner: &str,
-) {
+fn width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+fn clip(text: &str, room: usize) -> String {
+    if width(text) <= room {
+        return text.to_string();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > room {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+fn is_experience_live(exp: &Value) -> bool {
+    exp.pointer("/serving/live")
+        .and_then(Value::as_bool)
+        .or_else(|| exp.get("served").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn workspace_status(state: &WorkspaceState, theme: &Theme) -> (&'static str, &'static str, Style) {
+    if state.loading || state.busy {
+        return ("◎", "Syncing", theme.accent());
+    }
+    if matches!(state.notice, Some((Tone::Error, _))) {
+        return ("●", "Attention", theme.red());
+    }
+    if state.experiences.iter().any(|e| {
+        e.get("needs_input").and_then(Value::as_bool) == Some(true)
+            || e.get("stage").and_then(Value::as_str) == Some("needs_input")
+    }) {
+        return ("●", "Needs input", theme.amber());
+    }
+    if state.experiences.iter().any(|e| {
+        matches!(
+            e.get("stage").and_then(Value::as_str),
+            Some("setting_up" | "training" | "updating")
+        )
+    }) {
+        return ("◎", "Training", theme.accent());
+    }
+    if state.experiences.iter().any(is_experience_live) {
+        return ("●", "Live", theme.green());
+    }
+    if !state.experiences.is_empty()
+        && state.experiences.iter().all(|e| {
+            matches!(
+                e.get("stage").and_then(Value::as_str),
+                Some("paused" | "archived")
+            )
+        })
+    {
+        return ("◌", "Paused", theme.faint());
+    }
+    ("◌", "Ready", theme.faint())
+}
+
+fn latest_activity_entry(state: &WorkspaceState) -> Option<(String, String, String)> {
+    state
+        .experiences
+        .iter()
+        .filter_map(|exp| {
+            let raw_ts = exp.get("updated_at").and_then(Value::as_str)?;
+            let parsed = OffsetDateTime::parse(raw_ts, &Rfc3339).ok();
+            let name = cell(exp.get("name"), &cell(exp.get("experience_id"), ""));
+            let summary = cell(exp.get("summary"), "");
+            if name.is_empty() && summary.is_empty() {
+                return None;
+            }
+            Some((parsed, raw_ts, name, summary))
+        })
+        .max_by(|a, b| match (a.0, b.0) {
+            (Some(ta), Some(tb)) => ta.cmp(&tb),
+            _ => a.1.cmp(b.1),
+        })
+        .map(|(_, raw_ts, name, summary)| (short_time(raw_ts), name, summary))
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+pub fn draw(frame: &mut Frame, state: &WorkspaceState, theme: &Theme, spinner: &str) {
     let area = frame.area();
     let pad = Rect {
         x: area.x + 1,
@@ -514,14 +623,16 @@ pub fn draw(
         _ => 3,
     };
     let is_empty = !state.loading && state.projects.is_empty() && state.experiences.is_empty();
-    let show_compact_mascot = !is_empty && !state.loading && pad.width >= 90 && pad.height >= 24;
-    let header_h = if show_compact_mascot {
-        MascotSize::Compact.height_u16()
+    let overview_h: u16 = if is_empty || state.loading {
+        0
+    } else if pad.height >= 18 {
+        4
     } else {
         1
     };
-    let [header, main, composer, notice_area, footer] = Layout::vertical([
-        Constraint::Length(header_h),
+    let [header, overview, main, composer, notice_area, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(overview_h),
         Constraint::Min(8),
         Constraint::Length(composer_h),
         Constraint::Length(1),
@@ -529,90 +640,71 @@ pub fn draw(
     ])
     .areas(pad);
 
-    if show_compact_mascot {
-        let mw = MascotSize::Compact.width_u16();
-        let [m_area, h_area] =
-            Layout::horizontal([Constraint::Length(mw + 2), Constraint::Min(20)]).areas(header);
-        frame.render_widget(
-            Paragraph::new(mascot.render(MascotSize::Compact, theme)),
-            Rect {
-                x: m_area.x,
-                y: m_area.y,
-                width: mw,
-                height: header_h,
-            },
-        );
-        let status_word = match mascot.state {
-            MascotState::Learning => ("Learning", theme.accent()),
-            MascotState::Serving => ("Live", theme.green()),
-            MascotState::NeedsInput => ("Needs input", theme.amber()),
-            MascotState::Error => ("Attention", theme.amber()),
-            MascotState::Paused => ("Paused", theme.faint()),
-            MascotState::Creating => ("Working", theme.accent()),
-            MascotState::Celebrate => ("Updated", theme.green()),
-            MascotState::Loading => ("Syncing", theme.accent()),
-            MascotState::AwakeIdle | MascotState::AwakeEmpty => ("Ready", theme.faint()),
-        };
-        let left_lines = vec![
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled("Spine ", theme.bold()),
-                Span::styled(format!("v{} ", env!("CARGO_PKG_VERSION")), theme.dim()),
-                Span::styled("· Workspace", theme.accent()),
-            ]),
-            Line::from(vec![
-                Span::styled("● ", status_word.1),
-                Span::styled(status_word.0, theme.faint()),
-                Span::styled(
-                    format!(
-                        "  ·  {} project(s)  ·  {} experience(s)",
-                        state.projects.len(),
-                        state.experiences.len()
-                    ),
-                    theme.dim(),
-                ),
-            ]),
-        ];
-        frame.render_widget(Paragraph::new(left_lines), h_area);
+    let (glyph, status_word, status_style) = workspace_status(state, theme);
+    let header_left = Line::from(vec![
+        Span::styled(format!("{glyph} "), status_style),
+        Span::styled("SPINE", theme.bold()),
+        Span::styled(format!(" v{}", env!("CARGO_PKG_VERSION")), theme.dim()),
+        Span::styled("  ·  Workspace", theme.faint()),
+    ]);
+    let header_right = if state.loading || state.busy {
+        Line::from(vec![
+            Span::styled(format!("{spinner} "), theme.accent()),
+            Span::styled("Syncing…", theme.faint()),
+        ])
+        .right_aligned()
     } else {
-        let header_left = Line::from(vec![
-            Span::styled("Spine ", theme.bold()),
-            Span::styled("· Workspace", theme.accent()),
-        ]);
-        let header_right = if state.loading || state.busy {
-            Line::from(vec![
-                Span::styled(format!("{spinner} "), theme.accent()),
-                Span::styled("Syncing…", theme.faint()),
-            ])
-            .right_aligned()
-        } else {
-            Line::styled(
-                format!(
-                    "{} project(s) · {} experience(s)",
-                    state.projects.len(),
-                    state.experiences.len()
-                ),
-                theme.dim(),
-            )
-            .right_aligned()
-        };
-        frame.render_widget(Paragraph::new(header_left), header);
-        frame.render_widget(Paragraph::new(header_right), header);
+        Line::from(vec![
+            Span::styled(format!("{glyph} "), status_style),
+            Span::styled(status_word, theme.faint()),
+        ])
+        .right_aligned()
+    };
+    frame.render_widget(Paragraph::new(header_left), header);
+    frame.render_widget(Paragraph::new(header_right), header);
+
+    if overview_h > 0 {
+        draw_overview(frame, state, overview, theme);
     }
 
     let has_error = matches!(state.notice, Some((Tone::Error, _)));
-    if is_empty && has_error && main.height >= 14 {
-        draw_centered_mascot(
+    if is_empty && has_error && main.height >= 8 {
+        draw_centered_aperture(
             frame,
-            mascot,
             main,
-            "Unable to load your workspace right now. Press r to retry.",
+            "Unable to load workspace",
+            "Check your connection and press r to retry.",
+            None,
             theme,
         );
-    } else if is_empty && main.width >= 60 && main.height >= 15 {
-        draw_empty_home(frame, mascot, main, theme);
-    } else if state.loading && state.projects.is_empty() && main.height >= 14 {
-        draw_centered_mascot(frame, mascot, main, "Syncing your workspace…", theme);
+    } else if is_empty && main.width >= 44 && main.height >= 8 {
+        let hint = Line::from(vec![
+            Span::styled("Press ", theme.dim()),
+            Span::styled("/", theme.bold()),
+            Span::styled(
+                " and run project create, or connect your agent with ",
+                theme.dim(),
+            ),
+            Span::styled("spine mcp", theme.ink()),
+        ])
+        .centered();
+        draw_centered_aperture(
+            frame,
+            main,
+            "MYTHEIN · SPINE",
+            "No projects yet. Create a project to start an always-on experience.",
+            Some(hint),
+            theme,
+        );
+    } else if state.loading && state.projects.is_empty() && main.height >= 8 {
+        draw_centered_aperture(
+            frame,
+            main,
+            "MYTHEIN · SPINE",
+            &format!("{spinner} Syncing your workspace…"),
+            None,
+            theme,
+        );
     } else if main.width >= 72 {
         let [left, right] =
             Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(64)])
@@ -636,85 +728,198 @@ pub fn draw(
     draw_footer(frame, state, footer, theme);
 }
 
-fn draw_centered_mascot(
+fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
+    let live_names: Vec<String> = state
+        .experiences
+        .iter()
+        .filter(|e| is_experience_live(e))
+        .map(|e| cell(e.get("name"), &cell(e.get("experience_id"), "")))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let training_count = state
+        .experiences
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.get("stage").and_then(Value::as_str),
+                Some("setting_up" | "training" | "updating")
+            )
+        })
+        .count();
+    let needs_input_count = state
+        .experiences
+        .iter()
+        .filter(|e| {
+            e.get("needs_input").and_then(Value::as_bool) == Some(true)
+                || e.get("stage").and_then(Value::as_str) == Some("needs_input")
+        })
+        .count();
+
+    let mut counts = vec![
+        Span::styled(
+            format!(" {}", plural(state.projects.len(), "project", "projects")),
+            theme.ink(),
+        ),
+        Span::styled("  ·  ", theme.dim()),
+        Span::styled(
+            plural(state.experiences.len(), "experience", "experiences"),
+            theme.ink(),
+        ),
+        Span::styled("  ·  ", theme.dim()),
+    ];
+    if live_names.is_empty() {
+        counts.push(Span::styled("0 live", theme.dim()));
+    } else {
+        counts.push(Span::styled("● ", theme.green()));
+        counts.push(Span::styled(
+            format!("{} live", live_names.len()),
+            theme.green(),
+        ));
+    }
+    if training_count > 0 {
+        counts.push(Span::styled("  ·  ", theme.dim()));
+        counts.push(Span::styled(
+            format!("{training_count} training"),
+            theme.accent(),
+        ));
+    }
+    if needs_input_count > 0 {
+        counts.push(Span::styled("  ·  ", theme.dim()));
+        counts.push(Span::styled(
+            format!("{needs_input_count} needs input"),
+            theme.amber(),
+        ));
+    }
+
+    let inner_w = if area.height >= 3 {
+        area.width.saturating_sub(2) as usize
+    } else {
+        area.width as usize
+    };
+    if !live_names.is_empty() {
+        let used: usize = counts.iter().map(|s| width(&s.content)).sum();
+        let room = inner_w.saturating_sub(used + 6);
+        if room >= 6 {
+            counts.push(Span::styled("  ·  ", theme.dim()));
+            counts.push(Span::styled(
+                clip(&live_names.join(", "), room),
+                theme.faint(),
+            ));
+        }
+    }
+
+    if area.height < 3 {
+        frame.render_widget(Paragraph::new(Line::from(counts)), area);
+        return;
+    }
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title(Span::styled(" Overview ", theme.faint()));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let latest_line = match latest_activity_entry(state) {
+        Some((when, name, summary)) => {
+            let prefix = format!(" Latest  {when}  ");
+            let room = (inner.width as usize).saturating_sub(width(&prefix) + 1);
+            let text = if summary.is_empty() {
+                name
+            } else if name.is_empty() {
+                summary
+            } else {
+                format!("{name} — {summary}")
+            };
+            Line::from(vec![
+                Span::styled(" Latest  ", theme.dim()),
+                Span::styled(format!("{when}  "), theme.faint()),
+                Span::styled(clip(&text, room), theme.ink()),
+            ])
+        }
+        None => Line::styled(" Latest  No recent updates yet.", theme.dim()),
+    };
+
+    frame.render_widget(Paragraph::new(vec![Line::from(counts), latest_line]), inner);
+}
+
+fn draw_centered_aperture(
     frame: &mut Frame,
-    mascot: &Mascot,
     area: Rect,
+    heading: &str,
     caption: &str,
+    hint: Option<Line<'static>>,
     theme: &Theme,
 ) {
-    let (mw, mh) = MascotSize::Hero.dims();
-    let total_h = mh as u16 + 3;
-    let y = area.y + area.height.saturating_sub(total_h) / 2;
-    let mx = area.x + area.width.saturating_sub(mw as u16) / 2;
+    let show_mark = area.height >= 16 && area.width >= 24;
+    let mark_h = if show_mark {
+        logo::SMALL.len() as u16 + 1
+    } else {
+        2
+    };
+    let hint_h = if hint.is_some() { 2 } else { 0 };
+    let total_h = mark_h + 3 + hint_h;
+    let mut y = area.y + area.height.saturating_sub(total_h) / 2;
+
+    if show_mark {
+        let mark_lines: Vec<Line<'static>> = logo::SMALL
+            .iter()
+            .map(|row| Line::styled((*row).to_string(), theme.faint()).centered())
+            .collect();
+        let h = logo::SMALL.len() as u16;
+        frame.render_widget(
+            Paragraph::new(mark_lines),
+            Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height: h,
+            },
+        );
+        y += h + 1;
+    } else {
+        frame.render_widget(
+            Paragraph::new(Line::styled("◎", theme.faint()).centered()),
+            Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height: 1,
+            },
+        );
+        y += 2;
+    }
+
     frame.render_widget(
-        Paragraph::new(mascot.render(MascotSize::Hero, theme)),
+        Paragraph::new(Line::styled(heading.to_string(), theme.bold()).centered()),
         Rect {
-            x: mx,
+            x: area.x,
             y,
-            width: mw as u16,
-            height: mh as u16,
+            width: area.width,
+            height: 1,
         },
     );
+    y += 1;
     frame.render_widget(
         Paragraph::new(Line::styled(caption.to_string(), theme.faint()).centered()),
         Rect {
             x: area.x,
-            y: y + mh as u16 + 1,
-            width: area.width,
-            height: 1,
-        },
-    );
-}
-
-fn draw_empty_home(frame: &mut Frame, mascot: &Mascot, area: Rect, theme: &Theme) {
-    let (mw, mh) = MascotSize::Hero.dims();
-    let bubble_max = (area.width as usize).saturating_sub(mw + 8).min(46);
-    let bubble = speech_bubble(mascot.current_phrase(), bubble_max, theme);
-    let bubble_w = bubble.iter().map(|l| l.width()).max().unwrap_or(0);
-    let total_w = (mw + 2 + bubble_w) as u16;
-    let total_h = mh as u16 + 4;
-    let y = area.y + area.height.saturating_sub(total_h) / 2;
-    let x = area.x + area.width.saturating_sub(total_w) / 2;
-
-    frame.render_widget(
-        Paragraph::new(mascot.render(MascotSize::Hero, theme)),
-        Rect {
-            x,
             y,
-            width: mw as u16,
-            height: mh as u16,
-        },
-    );
-    let by = y + (mh as u16).saturating_sub(bubble.len() as u16) / 2;
-    frame.render_widget(
-        Paragraph::new(bubble),
-        Rect {
-            x: x + mw as u16 + 2,
-            y: by,
-            width: (bubble_w as u16).min(area.right().saturating_sub(x + mw as u16 + 2)),
-            height: bubble_max.min(8) as u16,
-        },
-    );
-    let hint = Line::from(vec![
-        Span::styled("Press ", theme.dim()),
-        Span::styled("/", theme.bold()),
-        Span::styled(
-            " and run project create, or connect your agent with ",
-            theme.dim(),
-        ),
-        Span::styled("spine mcp", theme.ink()),
-    ])
-    .centered();
-    frame.render_widget(
-        Paragraph::new(hint),
-        Rect {
-            x: area.x,
-            y: y + mh as u16 + 2,
             width: area.width,
             height: 1,
         },
     );
+    if let Some(hint) = hint {
+        frame.render_widget(
+            Paragraph::new(hint),
+            Rect {
+                x: area.x,
+                y: y + 2,
+                width: area.width,
+                height: 1,
+            },
+        );
+    }
 }
 
 fn draw_projects(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
@@ -931,6 +1136,79 @@ fn draw_detail(
         ]));
     }
 
+    if let Some(training) = TrainingMetrics::from_experience(exp) {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Training:", theme.faint()));
+        let mut progress_parts = Vec::new();
+        if let Some((r, tr)) = training.round.zip(training.total_rounds) {
+            progress_parts.push(format!("round {r}/{tr}"));
+        } else if let Some(r) = training.round {
+            progress_parts.push(format!("round {r}"));
+        }
+        if let Some((s, ts)) = training.step.zip(training.total_steps) {
+            progress_parts.push(format!("step {s}/{ts}"));
+        } else if let Some(s) = training.step {
+            progress_parts.push(format!("step {s}"));
+        }
+        if !progress_parts.is_empty() {
+            lines.push(Line::styled(
+                format!("  {}", progress_parts.join(" · ")),
+                theme.ink(),
+            ));
+        }
+
+        let mut stat_parts = Vec::new();
+        if let Some(a) = training.actors {
+            stat_parts.push(format!("actors {}", fmt_compact_count(a)));
+        }
+        if let Some(r) = training.rollouts {
+            stat_parts.push(format!("rollouts {}", fmt_compact_count(r)));
+        }
+        if let Some(s) = training.simulations {
+            stat_parts.push(format!("simulations {}", fmt_compact_count(s)));
+        }
+        if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
+            stat_parts.push(format!("{} ep/s", fmt_rate(rate)));
+        }
+        if !stat_parts.is_empty() {
+            lines.push(Line::styled(
+                format!("  {}", stat_parts.join(" · ")),
+                theme.faint(),
+            ));
+        }
+
+        if let Some(best) = training.best.as_ref().filter(|b| b.score.is_some()) {
+            let score = best.score.unwrap_or(0.0);
+            let mut text = format!("best {}", fmt_score(score));
+            if let Some(diff) = best.difference {
+                text.push_str(&format!(" ({} vs base)", fmt_signed(diff)));
+            }
+            if let Some(at) = best.step.or(best.round) {
+                text.push_str(&format!(" @ {at}"));
+            }
+            lines.push(Line::from(vec![
+                Span::styled("  ● ", theme.green()),
+                Span::styled(text, theme.green()),
+            ]));
+        }
+
+        if let Some(first_learned) = training.learned.first() {
+            lines.push(Line::from(vec![
+                Span::styled("  • ", theme.accent()),
+                Span::styled(first_learned.clone(), theme.ink()),
+            ]));
+        }
+        lines.push(Line::from(vec![
+            Span::styled("  w / Enter ", theme.bold()),
+            Span::styled("watch live dashboard", theme.dim()),
+        ]));
+    } else if active {
+        lines.push(Line::from(vec![
+            Span::styled("w / Enter ", theme.bold()),
+            Span::styled("watch live dashboard", theme.dim()),
+        ]));
+    }
+
     if let Some(questions) = exp
         .get("questions")
         .and_then(Value::as_array)
@@ -1063,6 +1341,7 @@ fn draw_footer(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Th
         WorkspaceMode::Browse => &[
             ("Pane", "Tab"),
             ("Select", "↑/↓"),
+            ("Watch", "w/Enter"),
             ("Update", "u"),
             ("Decide", "t"),
             ("Pause/Resume", "p"),
@@ -1104,9 +1383,8 @@ mod tests {
 
     fn render(state: &WorkspaceState, cols: u16, rows: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
-        let mascot = Mascot::new();
         terminal
-            .draw(|frame| draw(frame, state, &mascot, &Theme::indexed(), "⠋"))
+            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋"))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let mut out = String::new();
@@ -1199,6 +1477,86 @@ mod tests {
                 experience_id: "exp-1".into(),
                 state: json!({}),
             }
+        );
+    }
+
+    #[test]
+    fn workspace_overview_shows_counts_live_names_latest_and_training_summary() {
+        let mut ws = WorkspaceState::new();
+        ws.apply_loaded(
+            vec![
+                json!({"project_id": "p1", "slug": "math", "name": "Math", "experience_count": 2}),
+                json!({"project_id": "p2", "slug": "ops", "name": "Ops", "experience_count": 1}),
+            ],
+            vec![
+                json!({
+                    "experience_id": "e1", "project_id": "p1", "name": "Lean4 Proof Search",
+                    "stage": "ready", "served": true, "summary": "Serving live.",
+                    "updated_at": "2026-12-18T10:00:00Z"
+                }),
+                json!({
+                    "experience_id": "e2", "project_id": "p1", "name": "Order Routing",
+                    "stage": "training", "served": true, "summary": "Round 4 improving.",
+                    "updated_at": "2026-12-18T11:30:00Z"
+                }),
+                json!({
+                    "experience_id": "e3", "project_id": "p2", "name": "Inventory",
+                    "stage": "paused", "served": false, "summary": "Paused by user.",
+                    "updated_at": "2026-12-17T09:00:00Z"
+                }),
+            ],
+        );
+        ws.apply_experience_loaded(
+            "e1",
+            json!({
+                "experience_id": "e1",
+                "project_id": "p1",
+                "name": "Lean4 Proof Search",
+                "stage": "training",
+                "summary": "Training in progress.",
+                "serving": {"live": true, "status": "live"},
+                "training": {
+                    "round": 4, "total_rounds": 8, "step": 36, "total_steps": 64,
+                    "actors": 64, "rollouts": 12480, "simulations": 54000,
+                    "episodes_per_sec": 252.0,
+                    "best": {"step": 36, "score": -844.0, "difference": 68.0},
+                    "learned": ["Decomposing algebraic goals improved closure rate."]
+                }
+            }),
+            vec![],
+        );
+
+        let text = render(&ws, 120, 32);
+        for want in [
+            "Overview",
+            "2 projects",
+            "3 experiences",
+            "2 live",
+            "Lean4 Proof Search, Order Routing",
+            "Order Routing — Round 4 improving.",
+            "Training:",
+            "round 4/8 · step 36/64",
+            "actors 64",
+            "rollouts 12.5k",
+            "simulations 54.0k",
+            "best -844.0 (+68.0 vs base) @ 36",
+            "Decomposing algebraic goals improved closure rate.",
+            "watch live dashboard",
+        ] {
+            assert!(text.contains(want), "missing {want:?}:\n{text}");
+        }
+
+        // 'w' opens watch from Projects focus; Enter switches to Experiences then opens watch.
+        assert_eq!(ws.focus, Focus::Projects);
+        assert_eq!(
+            ws.handle_key(press(KeyCode::Char('w'))),
+            WorkspaceAction::WatchExperience("e1".into())
+        );
+        assert_eq!(ws.handle_key(press(KeyCode::Enter)), WorkspaceAction::None);
+        assert_eq!(ws.focus, Focus::Experiences);
+        assert_eq!(
+            ws.handle_key(press(KeyCode::Enter)),
+            WorkspaceAction::WatchExperience("e1".into())
         );
     }
 }

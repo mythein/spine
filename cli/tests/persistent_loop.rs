@@ -1,6 +1,8 @@
 //! End-to-end tests for Always-On `Project -> Experience` CLI commands,
 //! 12-tool `spine mcp`, hidden legacy aliases, stateful `decide`, and zero-leak defense.
 
+#![recursion_limit = "256"]
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -191,8 +193,34 @@ impl StubServer {
                             {"at": "2026-12-18T08:21:00Z", "actor": "system", "kind": "debug", "text": "Loaded /tmp/lanes.so on experience_runtime"}
                         ],
                         "files_count": st.exp_files.len(),
+                        "started_at": "2026-12-18T08:06:00Z",
                         "created_at": "2026-12-18T08:05:00Z",
                         "updated_at": "2026-12-18T08:30:00Z",
+                        "training": {
+                            "round": 4,
+                            "total_rounds": 8,
+                            "step": 36,
+                            "total_steps": 64,
+                            "elapsed_seconds": 220.0,
+                            "eta_seconds": 168.0,
+                            "actors": 64,
+                            "rollouts": 12480,
+                            "simulations": 54000,
+                            "episodes_per_sec": 252.0,
+                            "secret_lr": 0.0003,
+                            "best": {"round": 4, "step": 36, "score": -844.0, "difference": 68.0},
+                            "checkpoints": [
+                                {"name": "round-004", "round": 4, "step": 36, "score": -844.0, "difference": 68.0, "best": true}
+                            ],
+                            "events": [
+                                {"elapsed_seconds": 52.0, "kind": "eval", "message": "Eval round 1: -916.5 (-4.5 vs base) - best"},
+                                {"elapsed_seconds": 60.0, "kind": "debug", "message": "Adjusted lr=3e-4 with grpo"}
+                            ],
+                            "learned": [
+                                "Grouping nearby stops reduced late deliveries.",
+                                "Used lr=1e-4 on experience_runtime."
+                            ]
+                        },
                         // Injected forbidden fields to verify zero-leak stripping:
                         "capabilities": {"runtime": "experience_runtime", "encoder": "entity_transformer"},
                         "resolved_capabilities": {"runtime": "experience_runtime"},
@@ -958,6 +986,33 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     let watched: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(watched["stage"], "ready");
     assert_eq!(watched["serving"]["live"], true);
+    assert_eq!(watched["started_at"], "2026-12-18T08:06:00Z");
+    assert_eq!(watched["training"]["actors"], 64);
+    assert_eq!(watched["training"]["rollouts"], 12480);
+    assert_eq!(watched["training"]["simulations"], 54000);
+    assert_eq!(watched["training"]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(watched["training"]["learned"].as_array().unwrap().len(), 1);
+    assert!(!stdout.contains("secret_lr"), "leaked secret_lr:\n{stdout}");
+    assert!(!stdout.contains("lr=3e-4"), "leaked lr:\n{stdout}");
+
+    // Human-readable `exp status` prints Training & Learned without leaks.
+    let (code, table_out, stderr) =
+        run_spine_in(ws.path(), &stub.url, &["exp", "status", EXPERIENCE_ID], "");
+    assert_eq!(code, 0, "stderr: {stderr}");
+    for want in [
+        "Training",
+        "4 / 8",
+        "36 / 64",
+        "12.5k",
+        "54.0k",
+        "252 ep/s",
+        "-844.0 (+68.0 vs base)",
+        "Learned:",
+        "Grouping nearby stops reduced late deliveries.",
+    ] {
+        assert!(table_out.contains(want), "missing {want:?}:\n{table_out}");
+    }
+    assert!(!table_out.contains("lr=1e-4"), "{table_out}");
 
     // 4. Experience needs_input sanitizes clarifying questions (drops forbidden terms)
     stub.state.lock().unwrap().exp_stage = "needs_input".into();
