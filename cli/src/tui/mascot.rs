@@ -409,7 +409,7 @@ impl Mascot {
             // Occasional brief drowsy blink after prolonged idle.
             if self.idle_time > 18.0
                 && self.drowsy_until <= self.time
-                && (self.time as u32) % 13 == 0
+                && (self.time as u32).is_multiple_of(13)
             {
                 self.drowsy_until = self.time + 1.6;
             }

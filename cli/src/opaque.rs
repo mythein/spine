@@ -315,18 +315,13 @@ pub(crate) fn contains_forbidden(text: &str) -> bool {
             }
         }
     }
-    if lower
+    lower
         .replace('-', "_")
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|tok| {
             tok.strip_prefix("abi_")
                 .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
         })
-    {
-        return true;
-    }
-
-    false
 }
 
 fn has_localhost_port(lower: &str) -> bool {

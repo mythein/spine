@@ -1266,14 +1266,14 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
     }
 
     // 3. All 12 tool calls succeed with zero forbidden leaks
-    for idx in 2..=13 {
+    for line in &lines[2..=13] {
         assert!(
-            lines[idx]["result"].get("isError").is_none(),
+            line["result"].get("isError").is_none(),
             "tool call id={} failed: {}",
-            lines[idx]["id"],
-            lines[idx]
+            line["id"],
+            line
         );
-        let text = lines[idx]["result"]["content"][0]["text"].as_str().unwrap();
+        let text = line["result"]["content"][0]["text"].as_str().unwrap();
         for forbidden in [
             "experience_runtime",
             "entity_transformer",
@@ -1286,7 +1286,7 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
             assert!(
                 !text.contains(forbidden),
                 "tool call id={} leaked {forbidden}: {text}",
-                lines[idx]["id"]
+                line["id"]
             );
         }
     }
@@ -1295,11 +1295,11 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
     assert_eq!(stub.state.lock().unwrap().uploaded_blobs.len(), 2);
 
     // 4. Guardrails rejected secret files, unknown args (`capabilities`), and removed PR tool
-    for idx in 14..=17 {
+    for line in &lines[14..=17] {
         assert_eq!(
-            lines[idx]["result"]["isError"], true,
+            line["result"]["isError"], true,
             "expected error for id={}: {}",
-            lines[idx]["id"], lines[idx]
+            line["id"], line
         );
     }
 }
