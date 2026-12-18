@@ -10,13 +10,17 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
-use super::github;
 use super::lists::{self, Table};
 use super::logo;
+use super::mascot::MascotSize;
 use super::palette::COMMANDS;
 use super::theme::Theme;
 use super::watch;
-use crate::commands::run::{finished, percent, stage_label, status_label};
+use super::workspace;
+use crate::commands::format::{finished, percent, stage_label, status_label};
+use crate::opaque::{
+    default_summary_for_stage, is_safe_public_text, stage_label as exp_stage_label,
+};
 use crate::output::cell;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -25,8 +29,8 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     match &app.screen {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
+        Screen::Workspace(state) => workspace::draw(frame, state, &app.mascot, theme, spinner(app)),
         Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
-        Screen::Github(state) => github::draw(frame, state, theme, spinner(app)),
     }
 }
 
@@ -393,17 +397,7 @@ fn notice(app: &App, theme: &Theme) -> Option<Line<'static>> {
     if let Some(error) = &app.profile_error {
         return Some(Line::from(vec![
             Span::styled("● ", theme.amber()),
-            Span::styled(format!("Couldn't reach Spine: {error}"), theme.amber()),
-        ]));
-    }
-    if app.profile.as_ref().and_then(|p| p.training_open) == Some(false) {
-        return Some(Line::from(vec![
-            Span::styled("● ", theme.accent()),
-            Span::styled("Training is coming soon. ", theme.ink()),
-            Span::styled(
-                "Set up your tasks now; they'll be ready to train the day it opens.",
-                theme.faint(),
-            ),
+            Span::styled(error.clone(), theme.amber()),
         ]));
     }
     None
@@ -412,10 +406,23 @@ fn notice(app: &App, theme: &Theme) -> Option<Line<'static>> {
 /// The welcome card: the mark on the left, who is signed in and the shortcuts on the right.
 /// It is the first thing in the transcript, so it scrolls away as work comes in.
 pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let card = room.min(92);
+    let card = room.min(96);
     let inner = card.saturating_sub(2);
-    let show_mark = inner >= 64;
-    let (left, gap) = if show_mark { (2 + 16, 4) } else { (2, 0) };
+    let (mascot_w, mascot_lines): (usize, Vec<Line<'static>>) = if inner >= 70 {
+        (
+            MascotSize::Hero.dims().0,
+            app.mascot.render(MascotSize::Hero, theme),
+        )
+    } else if inner >= 54 {
+        (
+            MascotSize::Compact.dims().0,
+            app.mascot.render(MascotSize::Compact, theme),
+        )
+    } else {
+        (0, Vec::new())
+    };
+    let show_mark = !mascot_lines.is_empty();
+    let (left, gap) = if show_mark { (2 + mascot_w, 3) } else { (2, 0) };
     let text_w = inner.saturating_sub(left + gap + 2);
 
     let (greeting, under) = match &app.profile {
@@ -434,11 +441,10 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
     };
     let shortcuts: &[(&str, &str)] = if app.signed_in() {
         &[
-            ("Tasks", "/tasks"),
-            ("Runs", "/runs"),
-            ("Follow a run", "/watch <id>"),
-            ("Models", "/models"),
-            ("GitHub", "/github"),
+            ("Workspace", "/workspace"),
+            ("Projects", "/projects"),
+            ("Experiences", "/experiences"),
+            ("Follow status", "/watch <id>"),
             ("All commands", "/"),
         ]
     } else {
@@ -479,16 +485,19 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
     let mut lines = vec![Line::styled(format!("╭{}╮", "─".repeat(inner)), border)];
     let rows = text
         .len()
-        .max(if show_mark { logo::SMALL.len() + 2 } else { 0 });
-    let mark_top = (rows - logo::SMALL.len()) / 2;
+        .max(if show_mark { mascot_lines.len() + 2 } else { 0 });
+    let mark_top = rows.saturating_sub(mascot_lines.len()) / 2;
     for row in 0..rows {
         let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
         if show_mark {
-            let mark = row
+            if let Some(mline) = row
                 .checked_sub(mark_top)
-                .and_then(|at| logo::SMALL.get(at))
-                .map_or(" ".repeat(16), |line| line.to_string());
-            spans.push(Span::styled(mark, theme.faint()));
+                .and_then(|at| mascot_lines.get(at))
+            {
+                spans.extend(mline.spans.iter().cloned());
+            } else {
+                spans.push(Span::raw(" ".repeat(mascot_w)));
+            }
             spans.push(Span::raw(" ".repeat(gap)));
         }
         spans.extend(fill(text.get(row).cloned().unwrap_or_default(), text_w));
@@ -593,14 +602,16 @@ pub fn transcript_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'stat
                 }
             }
             Item::Follow {
-                run_id,
+                target_id,
+                experience,
                 run,
                 ended,
                 error,
                 ..
             } => follow_lines(
                 &mut lines,
-                run_id,
+                target_id,
+                experience.as_ref(),
                 run.as_ref(),
                 *ended,
                 error.as_deref(),
@@ -614,20 +625,72 @@ pub fn transcript_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'stat
     lines
 }
 
+#[allow(clippy::too_many_arguments)]
 fn follow_lines(
     lines: &mut Vec<Line<'static>>,
-    run_id: &str,
+    target_id: &str,
+    experience: Option<&Value>,
     run: Option<&Value>,
     ended: bool,
     error: Option<&str>,
     room: usize,
     theme: &Theme,
 ) {
+    if let Some(exp) = experience {
+        let stage = cell(exp.get("stage"), "setting_up");
+        let label = exp_stage_label(&stage);
+        let name = cell(exp.get("name"), "");
+        let title = if name.is_empty() {
+            format!("Experience {target_id}")
+        } else {
+            format!("{name} · {target_id}")
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(title, theme.faint()),
+        ]));
+        let colour = match stage.as_str() {
+            "ready" => theme.green(),
+            "needs_input" => theme.amber(),
+            "error" => theme.red(),
+            "paused" | "archived" => theme.faint(),
+            _ => theme.accent(),
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("● ", colour),
+            Span::styled(label.to_string(), theme.bold()),
+        ]));
+        let summary = exp
+            .get("summary")
+            .and_then(Value::as_str)
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| default_summary_for_stage(&stage).to_string());
+        for part in wrap(&summary, room) {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(part, theme.faint()),
+            ]));
+        }
+        if ended {
+            if let Some(err) = error {
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(format!("Stopped following: {err}"), theme.red()),
+                ]));
+            }
+        }
+        return;
+    }
     let Some(run) = run else {
         if let Some(error) = error {
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(format!("Could not follow the run: {error}"), theme.red()),
+                Span::styled(
+                    format!("Could not follow {target_id}: {error}"),
+                    theme.red(),
+                ),
             ]));
         } else if ended {
             lines.push(Line::from(vec![
@@ -637,7 +700,7 @@ fn follow_lines(
         } else {
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(format!("Reading run {run_id}…"), theme.faint()),
+                Span::styled(format!("Reading {target_id}…"), theme.faint()),
             ]));
         }
         return;
@@ -650,9 +713,9 @@ fn follow_lines(
     };
     let task = cell(run.get("task_name"), "");
     let title = if task.is_empty() {
-        format!("Run {run_id}")
+        format!("Run {target_id}")
     } else {
-        format!("{task} · {run_id}")
+        format!("{task} · {target_id}")
     };
     lines.push(Line::from(vec![
         Span::raw("  "),
@@ -675,16 +738,10 @@ fn follow_lines(
         Span::styled("─".repeat(bar_w - filled), theme.track()),
         Span::styled(format!(" {pct:>3}%"), theme.ink()),
     ]));
-    if let Some(summary) = watch::compact_metrics_summary(run) {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(clip(&summary, room), theme.faint()),
-        ]));
-    }
     if let Some(message) = run
         .get("message")
         .and_then(Value::as_str)
-        .filter(|m| !m.is_empty())
+        .filter(|m| is_safe_public_text(m, 300, false))
     {
         for part in wrap(message, room) {
             lines.push(Line::from(vec![
@@ -696,14 +753,15 @@ fn follow_lines(
     if ended {
         let (text, style) = match (status.as_str(), error) {
             ("succeeded", _) => (
-                format!("✓ Finished. /run {run_id} shows the result."),
+                format!("✓ Finished. /experience {target_id} shows the status."),
                 theme.green(),
             ),
             ("failed", _) => ("✗ The run failed.".to_string(), theme.red()),
             ("cancelled", _) => ("The run was cancelled.".to_string(), theme.amber()),
             (_, Some(error)) => (format!("Stopped following: {error}"), theme.red()),
             _ if !finished(run) => (
-                "Stopped following. The run goes on; /watch picks it up again.".to_string(),
+                "Stopped following. Work continues on the server; /watch picks it up again."
+                    .to_string(),
                 theme.faint(),
             ),
             _ => (String::new(), theme.faint()),
@@ -769,7 +827,7 @@ fn help_lines(lines: &mut Vec<Line<'static>>, room: usize, theme: &Theme) {
         ]));
     }
     lines.push(Line::raw(""));
-    for part in wrap("A line without a slash runs as spine itself, for example task list, run info <id> or model use <id>.", room) {
+    for part in wrap("A line without a slash runs as spine itself, for example project list, experience status <id> or decide <id> --state '{}'.", room) {
         lines.push(Line::from(vec![Span::raw("  "), Span::styled(part, theme.faint())]));
     }
 }
@@ -836,30 +894,10 @@ fn input_box(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         width: area.width.saturating_sub(2),
         ..area
     };
-    let mut label = Vec::new();
-    match &app.profile {
-        Some(profile) => {
-            label.push(Span::styled(
-                format!(" Spine {} ", app.version),
-                theme.faint(),
-            ));
-            match profile.training_open {
-                Some(true) => {
-                    label.push(Span::styled("· ", theme.dim()));
-                    label.push(Span::styled("training open ", theme.accent()));
-                }
-                Some(false) => {
-                    label.push(Span::styled("· ", theme.dim()));
-                    label.push(Span::styled("training soon ", theme.accent()));
-                }
-                None => {}
-            }
-        }
-        None => label.push(Span::styled(
-            format!(" Spine {} ", app.version),
-            theme.faint(),
-        )),
-    }
+    let label = vec![Span::styled(
+        format!(" Spine {} ", app.version),
+        theme.faint(),
+    )];
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme.border())
@@ -881,7 +919,7 @@ fn input_box(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         } else if app.pending.is_some() {
             "y to go ahead, Enter or Esc to keep it"
         } else {
-            "Type / for commands, or a spine command such as task list"
+            "Type / for commands, or a spine command such as project list"
         };
         Line::from(vec![
             Span::styled("❯ ", theme.bold()),
@@ -950,16 +988,16 @@ fn footer_bar(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     );
 }
 
-/// `3 tasks · 1 run under way · 1 model served`, when the account could be read.
+/// `2 projects · 3 experiences · 1 live`, when the account could be read.
 fn summary(app: &App, theme: &Theme) -> Vec<Span<'static>> {
     let Some(profile) = &app.profile else {
         return Vec::new();
     };
     let mut spans = Vec::new();
     let parts = [
-        (profile.tasks, "task", "tasks"),
-        (profile.runs_under_way, "run under way", "runs under way"),
-        (profile.models_served, "model served", "models served"),
+        (profile.projects, "project", "projects"),
+        (profile.experiences, "experience", "experiences"),
+        (profile.experiences_live, "live", "live"),
     ];
     for (count, one, many) in parts {
         let Some(count) = count else { continue };
@@ -972,20 +1010,8 @@ fn summary(app: &App, theme: &Theme) -> Vec<Span<'static>> {
             theme.faint(),
         ));
     }
-    if let Some(org) = &profile.github_org {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", theme.dim()));
-        }
-        spans.push(Span::styled(format!("GitHub @{org}"), theme.green()));
-        spans.push(Span::styled(
-            format!(" ({} selected)", profile.github_selected_repos),
-            theme.faint(),
-        ));
-    }
     spans
 }
-
-const BAR: usize = 18;
 
 fn tone_style(tone: lists::Tone, theme: &Theme) -> Style {
     match tone {
@@ -1002,7 +1028,6 @@ fn cell_width(cell: &lists::Cell) -> usize {
     match cell {
         lists::Cell::Text(text, _) => width(text),
         lists::Cell::Status(text, _) => 2 + width(text),
-        lists::Cell::Bar(..) => BAR + 5,
     }
 }
 
@@ -1078,14 +1103,6 @@ fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme
                     spans.push(Span::styled("● ", tone_style(*tone, theme)));
                     spans.push(Span::styled(text, theme.ink()));
                     used
-                }
-                lists::Cell::Bar(percent, tone) => {
-                    let percent = (*percent).min(100) as usize;
-                    let filled = percent * BAR / 100;
-                    spans.push(Span::styled("━".repeat(filled), tone_style(*tone, theme)));
-                    spans.push(Span::styled("─".repeat(BAR - filled), theme.track()));
-                    spans.push(Span::styled(format!(" {percent:>3}%"), theme.faint()));
-                    BAR + 5
                 }
             };
             if at + 1 < row.len() {
@@ -1218,8 +1235,8 @@ mod tests {
         app.key(KeyEvent::from(KeyCode::Char('/')));
         let text = screen(&app, 110, 40);
         assert!(text.contains(&format!(" {} ", COMMANDS.len())));
-        assert!(text.contains("❯ /tasks"));
-        assert!(text.contains("Follow a run until it ends"));
+        assert!(text.contains("❯ /workspace"));
+        assert!(text.contains("Follow an experience until it settles"));
     }
 
     #[test]
@@ -1232,122 +1249,44 @@ mod tests {
     }
 
     #[test]
-    fn github_screen_renders_connected_org_chips_repos_and_modals() {
-        use super::super::github::{ConnectFlow, GithubMode, GithubState};
-        use crate::commands::github::{
-            GitHubInstallation, GitHubRepository, GitHubStatus, ReposList, BOT_LOGIN,
-        };
-        use std::time::Instant;
+    fn workspace_screen_renders_projects_experiences_and_composers() {
+        use super::super::workspace::{WorkspaceMode, WorkspaceState};
+        use serde_json::json;
 
         let mut app = signed_out();
-        let inst = GitHubInstallation {
-            installation_id: 1001,
-            account_id: 5001,
-            account_login: "warpdotdev".into(),
-            account_type: "Organization".into(),
-            account_avatar_url: None,
-            manage_url: "https://github.com/organizations/warpdotdev/settings/installations/1001"
-                .into(),
-            repository_selection: "selected".into(),
-            permissions: Default::default(),
-            suspended_at: None,
-            is_active: true,
-            repo_count: 2,
-            selected_repo_count: 1,
-            created_at: "2026-12-17T10:00:00Z".into(),
-            updated_at: "2026-12-17T10:00:00Z".into(),
-        };
-        let repos = vec![
-            GitHubRepository {
-                repo_id: 101,
-                installation_id: 1001,
-                full_name: "warpdotdev/docs".into(),
-                name: "docs".into(),
-                owner_login: "warpdotdev".into(),
-                default_branch: "main".into(),
-                private: false,
-                archived: false,
-                html_url: "https://github.com/warpdotdev/docs".into(),
-                is_selected: true,
-                synced_at: "2026-12-17T10:00:00Z".into(),
-            },
-            GitHubRepository {
-                repo_id: 102,
-                installation_id: 1001,
-                full_name: "warpdotdev/docs-internal".into(),
-                name: "docs-internal".into(),
-                owner_login: "warpdotdev".into(),
-                default_branch: "main".into(),
-                private: true,
-                archived: false,
-                html_url: "https://github.com/warpdotdev/docs-internal".into(),
-                is_selected: false,
-                synced_at: "2026-12-17T10:00:00Z".into(),
-            },
-        ];
-        let mut gh = GithubState::new();
-        gh.apply_loaded(
-            GitHubStatus {
-                configured: true,
-                connected: true,
-                app_slug: "mythein".into(),
-                bot_login: BOT_LOGIN.into(),
-                bot_id: 370_317_400,
-                bot_email: "370317400+mythein[bot]@users.noreply.github.com".into(),
-                coauthor_trailer: "".into(),
-                install_url: "https://github.com/apps/mythein/installations/new".into(),
-                installations: vec![inst.clone()],
-                active_installation_id: Some(1001),
-                selected_repo_count: 1,
-                selected_repos: vec![repos[0].clone()],
-            },
-            Some(ReposList {
-                installation: inst,
-                manage_url: "https://github.com/organizations/warpdotdev/settings/installations/1001"
-                    .into(),
-                repos,
-                total_count: 2,
-                selected_count: 1,
-                synced_at: None,
-            }),
-            None,
+        let mut ws = WorkspaceState::new();
+        ws.apply_loaded(
+            vec![json!({
+                "project_id": "proj-1",
+                "slug": "logistics",
+                "name": "Logistics",
+                "summary": "Fleet",
+                "experience_count": 1
+            })],
+            vec![json!({
+                "experience_id": "exp-1",
+                "project_id": "proj-1",
+                "name": "Delivery routing",
+                "stage": "ready",
+                "summary": "Ready and serving live decisions.",
+                "served": true
+            })],
         );
-        gh.connecting = Some(ConnectFlow {
-            job: 1,
-            install_url: Some("https://github.com/apps/mythein/installations/new?state=abc".into()),
-            opened: false,
-            started: Instant::now(),
-        });
-        app.screen = Screen::Github(Box::new(gh.clone()));
+        app.screen = Screen::Workspace(Box::new(ws.clone()));
         let text = screen(&app, 110, 32);
         for want in [
-            "GitHub",
-            "Connected",
-            "mythein[bot]",
-            "@warpdotdev",
-            "[✓ docs]",
-            "warpdotdev/docs-internal",
-            "Connecting GitHub",
+            "Workspace",
+            "Logistics",
+            "Delivery routing",
+            "Serving live",
+            "Ready and serving live decisions.",
         ] {
             assert!(text.contains(want), "{want:?} missing:\n{text}");
         }
 
-        // Org picker modal & disconnect modal both draw cleanly.
-        gh.mode = GithubMode::PickOrg { cursor: 0 };
-        app.screen = Screen::Github(Box::new(gh.clone()));
-        let picker = screen(&app, 100, 28);
-        assert!(picker.contains("Switch GitHub Organization"), "{picker}");
-        assert!(
-            picker.contains("Install Mythein App to another organization"),
-            "{picker}"
-        );
-
-        gh.mode = GithubMode::ConfirmDisconnect;
-        app.screen = Screen::Github(Box::new(gh));
-        let confirm = screen(&app, 100, 28);
-        assert!(
-            confirm.contains("Disconnect 'warpdotdev' from Mythein?"),
-            "{confirm}"
-        );
+        ws.mode = WorkspaceMode::ComposeUpdate(super::super::app::Input::default());
+        app.screen = Screen::Workspace(Box::new(ws));
+        let composing = screen(&app, 110, 32);
+        assert!(composing.contains("Send update"), "{composing}");
     }
 }

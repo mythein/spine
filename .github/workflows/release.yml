@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and upload (e.g. v0.9.1)"
+        description: "Existing release tag to build and upload (e.g. v0.10.0)"
         required: true
         type: string
 
@@ -38,12 +38,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.meta.outputs.tag }}
-      - name: The tag must match the CLI's version
+      - name: The tag must match the CLI and SDK versions
         env:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -1)"
-          [ "v$version" = "$TAG" ] || { echo "tag $TAG, Cargo version $version"; exit 1; }
+          cli_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -1)"
+          [ "v$cli_version" = "$TAG" ] || { echo "tag $TAG, Cargo version $cli_version"; exit 1; }
+          pyproject_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/pyproject.toml | head -1)"
+          [ "v$pyproject_version" = "$TAG" ] || { echo "tag $TAG, pyproject version $pyproject_version"; exit 1; }
+          sdk_version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' sdk/src/spine/__init__.py | head -1)"
+          [ "v$sdk_version" = "$TAG" ] || { echo "tag $TAG, SDK __version__ $sdk_version"; exit 1; }
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}

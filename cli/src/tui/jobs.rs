@@ -1,5 +1,6 @@
-//! Work done off the drawing thread: reading who is signed in, running a `spine` command
-//! and following a run. Each sends what it finds back as a `Msg`.
+//! Work done off the drawing thread: reading who is signed in, loading the
+//! Projects -> Experiences workspace, running a `spine` command, and following
+//! an experience or run. Each sends what it finds back as a `Msg`.
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
@@ -9,48 +10,46 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::commands::auth::{store_key, SignedIn};
-use crate::commands::github::{self as gh_api, GitHubStatus, ReposList, SelectionResult};
+use crate::commands::auth::{store_key_checked, SignedIn, StoreKeyError};
 use crate::config::Settings;
-use crate::http::ApiClient;
+use crate::http::{ApiClient, ApiError};
 use crate::output::{cell, format_micros};
 
-/// Who is signed in and what the account can do, for the bars around the screen.
+/// Who is signed in and what the account holds, for the bars around the screen.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
     pub email: String,
     pub organization: String,
     /// `$12.50`, when the balance could be read.
     pub balance: Option<String>,
-    /// Whether runs may be started; `None` when it could not be asked.
-    pub training_open: Option<bool>,
-    /// What the account holds, for the welcome card; each `None` when it could not be read.
-    pub tasks: Option<usize>,
-    pub runs_under_way: Option<usize>,
-    pub models_served: Option<usize>,
-    /// Active GitHub org login & selected repo count, when connected.
-    pub github_org: Option<String>,
-    pub github_selected_repos: usize,
+    pub projects: Option<usize>,
+    pub experiences: Option<usize>,
+    pub experiences_live: Option<usize>,
+    pub experiences_learning: Option<usize>,
+    pub experiences_needs_input: Option<usize>,
 }
 
 #[derive(Debug)]
-pub enum GithubMsg {
-    Loaded {
-        result: Result<(GitHubStatus, Option<ReposList>), String>,
-        notice: Option<String>,
+pub enum WorkspaceMsg {
+    Loaded(Result<(Vec<Value>, Vec<Value>), String>),
+    ExperienceLoaded {
+        experience_id: String,
+        result: Result<(Value, Vec<Value>), String>,
     },
-    ConnectStarted {
-        job: u64,
-        install_url: String,
-        opened: bool,
+    UpdateSent {
+        experience_id: String,
+        result: Result<Value, String>,
     },
-    ConnectFinished {
-        job: u64,
-        result: Result<(GitHubStatus, Option<ReposList>, String), String>,
+    StateChanged {
+        experience_id: String,
+        result: Result<Value, String>,
     },
-    SelectionSaved(Result<SelectionResult, String>),
+    DecideResult {
+        experience_id: String,
+        result: Result<Value, String>,
+    },
 }
 
 #[derive(Debug)]
@@ -73,18 +72,24 @@ pub enum Msg {
         job: u64,
         run: Value,
     },
-    /// Following a run stopped: it ended, it was stopped, or it could not be read.
+    /// The latest state of a followed experience.
+    ExperienceWatch {
+        job: u64,
+        status: Value,
+        updates: Vec<Value>,
+    },
+    /// Following an experience or run stopped: it settled, was stopped, or could not be read.
     Followed {
         job: u64,
         error: Option<String>,
     },
-    /// A cancellation request triggered from the watch dashboard finished.
+    /// A cancel or pause request triggered from the watch view finished.
     Cancelled {
         job: u64,
         result: Result<Value, String>,
     },
-    /// Background update for the interactive `/github` screen.
-    Github(Box<GithubMsg>),
+    /// Background update for the Projects -> Experiences workspace.
+    Workspace(Box<WorkspaceMsg>),
 }
 
 /// A command started from the screen, so Ctrl-C can stop it.
@@ -109,19 +114,35 @@ impl Handle {
     }
 }
 
+fn safe_client_error(error: crate::error::CliError) -> String {
+    let lower = error.message.to_ascii_lowercase();
+    if lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("url")
+        || lower.contains("127.0.0.")
+        || lower.contains("localhost")
+    {
+        "Could not connect to Mythein. Please check your configuration and try again.".into()
+    } else if error.message.trim().is_empty() {
+        "Could not connect to Mythein. Please try again.".into()
+    } else {
+        error.message
+    }
+}
+
 pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
     thread::spawn(move || {
         let client = match ApiClient::new(&settings.base_url, &key) {
             Ok(client) => client,
             Err(error) => {
-                let _ = tx.send(Msg::Profile(Err(error.message)));
+                let _ = tx.send(Msg::Profile(Err(safe_client_error(error))));
                 return;
             }
         };
         let who = match client.get_json(&["v1", "auth", "whoami"], &[]) {
             Ok(who) => who,
             Err(error) => {
-                let _ = tx.send(Msg::Profile(Err(error.summary())));
+                let _ = tx.send(Msg::Profile(Err(error.tui_summary())));
                 return;
             }
         };
@@ -138,36 +159,49 @@ pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
                 (json, listed)
             })
         };
-        let runs = count(&["v1", "runs"], "runs", &|run| {
-            matches!(
-                run.get("status").and_then(Value::as_str),
-                Some("queued" | "running")
-            )
-        });
-        let training_open = runs
+        let projects = count(&["v1", "projects"], "projects", &|_| true).map(|(_, n)| n);
+        let experiences_resp = count(&["v1", "experiences"], "experiences", &|_| true);
+        let experiences = experiences_resp.as_ref().map(|(_, n)| *n);
+        let exp_items = experiences_resp
             .as_ref()
-            .and_then(|(json, _)| json.get("training_open").and_then(Value::as_bool));
-        let tasks = count(&["v1", "tasks"], "tasks", &|_| true).map(|(_, n)| n);
-        let models = count(&["v1", "models"], "models", &|model| {
-            model.pointer("/serving/status").and_then(Value::as_str) == Some("on")
+            .and_then(|(json, _)| json.get("experiences").and_then(Value::as_array));
+        let experiences_live = exp_items.map(|all| {
+            all.iter()
+                .filter(|e| {
+                    e.get("served")
+                        .and_then(Value::as_bool)
+                        .or_else(|| e.pointer("/serving/live").and_then(Value::as_bool))
+                        .unwrap_or(false)
+                })
+                .count()
         });
-        let (github_org, github_selected_repos) = gh_api::fetch_status_raw(&client)
-            .ok()
-            .and_then(|(_, st)| {
-                st.active_installation()
-                    .map(|inst| (inst.account_login.clone(), st.selected_repo_count))
-            })
-            .map_or((None, 0), |(org, count)| (Some(org), count));
+        let experiences_learning = exp_items.map(|all| {
+            all.iter()
+                .filter(|e| {
+                    matches!(
+                        e.get("stage").and_then(Value::as_str),
+                        Some("setting_up" | "training" | "updating")
+                    )
+                })
+                .count()
+        });
+        let experiences_needs_input = exp_items.map(|all| {
+            all.iter()
+                .filter(|e| {
+                    e.get("needs_input").and_then(Value::as_bool) == Some(true)
+                        || e.get("stage").and_then(Value::as_str) == Some("needs_input")
+                })
+                .count()
+        });
         let _ = tx.send(Msg::Profile(Ok(Profile {
             email: cell(who.get("email"), ""),
             organization: cell(who.get("org_name"), ""),
             balance,
-            training_open,
-            tasks,
-            runs_under_way: runs.map(|(_, n)| n),
-            models_served: models.map(|(_, n)| n),
-            github_org,
-            github_selected_repos,
+            projects,
+            experiences,
+            experiences_live,
+            experiences_learning,
+            experiences_needs_input,
         })));
     });
 }
@@ -190,9 +224,14 @@ fn balance(money: &Value) -> Option<String> {
 
 pub fn sign_in(settings: Settings, key: String, tx: Sender<Msg>) {
     thread::spawn(move || {
-        let result = store_key(&settings, &key).map_err(|error| match error.details {
-            Some(details) => format!("{}: {details}", error.message),
-            None => error.message,
+        let result = store_key_checked(&settings, &key).map_err(|error| match error {
+            StoreKeyError::Api(ApiError::Status {
+                status: 401 | 403, ..
+            }) => "That API key was rejected. Check it and try again.".into(),
+            StoreKeyError::Api(api_err) => api_err.tui_summary(),
+            StoreKeyError::Validation(cli_err) | StoreKeyError::Other(cli_err) => {
+                safe_client_error(cli_err)
+            }
         });
         let _ = tx.send(Msg::SignedIn(result));
     });
@@ -208,6 +247,7 @@ pub fn spine(args: Vec<String>, width: u16, job: u64, tx: Sender<Msg>) -> Handle
             .args(&args)
             .env("SPINE_TABLE_WIDTH", width.to_string())
             .env("NO_COLOR", "1")
+            .env("SPINE_TUI_ERRORS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -275,11 +315,34 @@ pub fn spine(args: Vec<String>, width: u16, job: u64, tx: Sender<Msg>) -> Handle
     handle
 }
 
-/// Ask for a run every `interval` and send it, until it ends or `Handle::stop`.
+fn experience_settled(status: &Value) -> bool {
+    match status.get("stage").and_then(Value::as_str) {
+        Some("ready") => {
+            let auto_serve = status
+                .get("auto_serve")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let serving_status = cell(status.pointer("/serving/status"), "off");
+            !(auto_serve && serving_status == "starting")
+        }
+        Some("needs_input" | "paused" | "archived" | "error") => true,
+        _ => false,
+    }
+}
+
+fn sleep_interruptible(interval: Duration, handle: &Handle) {
+    let mut slept = Duration::ZERO;
+    while slept < interval && !handle.stopped() {
+        thread::sleep(Duration::from_millis(50));
+        slept += Duration::from_millis(50);
+    }
+}
+
+/// Poll an experience first (falling back to a legacy run on 404) until it settles or stops.
 pub fn follow(
     settings: Settings,
     key: String,
-    run_id: String,
+    target_id: String,
     job: u64,
     tx: Sender<Msg>,
 ) -> Handle {
@@ -291,20 +354,57 @@ pub fn follow(
             Err(error) => {
                 let _ = tx.send(Msg::Followed {
                     job,
-                    error: Some(error.message),
+                    error: Some(safe_client_error(error)),
                 });
                 return;
             }
         };
         let interval = settings.poll_interval.max(Duration::from_millis(500));
+        let mut use_run = false;
         loop {
             if me.stopped() {
                 let _ = tx.send(Msg::Followed { job, error: None });
                 return;
             }
-            match client.get_json(&["v1", "runs", &run_id], &[]) {
+            if !use_run {
+                match client.get_json(&["v1", "experiences", &target_id, "status"], &[]) {
+                    Ok(status) => {
+                        let updates = client
+                            .get_json(
+                                &["v1", "experiences", &target_id, "updates"],
+                                &[("limit", "15")],
+                            )
+                            .ok()
+                            .and_then(|v| v.get("updates").and_then(Value::as_array).cloned())
+                            .unwrap_or_default();
+                        let ended = experience_settled(&status);
+                        let _ = tx.send(Msg::ExperienceWatch {
+                            job,
+                            status,
+                            updates,
+                        });
+                        if ended {
+                            let _ = tx.send(Msg::Followed { job, error: None });
+                            return;
+                        }
+                        sleep_interruptible(interval, &me);
+                        continue;
+                    }
+                    Err(crate::http::ApiError::Status { status: 404, .. }) => {
+                        use_run = true;
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Msg::Followed {
+                            job,
+                            error: Some(error.tui_summary()),
+                        });
+                        return;
+                    }
+                }
+            }
+            match client.get_json(&["v1", "runs", &target_id], &[]) {
                 Ok(run) => {
-                    let ended = crate::commands::run::finished(&run);
+                    let ended = crate::commands::format::finished(&run);
                     let _ = tx.send(Msg::Run { job, run });
                     if ended {
                         let _ = tx.send(Msg::Followed { job, error: None });
@@ -314,17 +414,12 @@ pub fn follow(
                 Err(error) => {
                     let _ = tx.send(Msg::Followed {
                         job,
-                        error: Some(error.summary()),
+                        error: Some(error.tui_summary()),
                     });
                     return;
                 }
             }
-            // Sleep in short steps so a stop is felt at once.
-            let mut slept = Duration::ZERO;
-            while slept < interval && !me.stopped() {
-                thread::sleep(Duration::from_millis(50));
-                slept += Duration::from_millis(50);
-            }
+            sleep_interruptible(interval, &me);
         }
     });
     handle
@@ -334,232 +429,205 @@ pub fn follow(
 pub fn cancel_run(settings: Settings, key: String, run_id: String, job: u64, tx: Sender<Msg>) {
     thread::spawn(move || {
         let result = ApiClient::new(&settings.base_url, &key)
-            .map_err(|error| error.message)
+            .map_err(safe_client_error)
             .and_then(|client| {
                 client
                     .send_json("POST", &["v1", "runs", &run_id, "cancel"], None)
-                    .map_err(|error| error.summary())
+                    .map_err(|error| error.tui_summary())
             });
         let _ = tx.send(Msg::Cancelled { job, result });
     });
 }
 
-fn load_github_pair(
-    client: &ApiClient,
-    installation_id: Option<u64>,
-) -> Result<(GitHubStatus, Option<ReposList>), String> {
-    let (_, status) = gh_api::fetch_status_raw(client).map_err(|e| e.to_string())?;
-    let target = installation_id.or(status.active_installation_id);
-    let repos = if let Some(inst_id) = target {
-        Some(
-            gh_api::fetch_repos_raw(client, Some(inst_id), None, false)
-                .map_err(|e| e.to_string())?
-                .1,
-        )
-    } else {
-        None
-    };
-    Ok((status, repos))
-}
-
-pub fn github_load(settings: Settings, key: String, tx: Sender<Msg>) {
-    thread::spawn(move || {
-        let result = ApiClient::new(&settings.base_url, &key)
-            .map_err(|e| e.to_string())
-            .and_then(|client| load_github_pair(&client, None));
-        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded {
-            result,
-            notice: None,
-        })));
-    });
-}
-
-pub fn github_switch_org(settings: Settings, key: String, installation_id: u64, tx: Sender<Msg>) {
-    thread::spawn(move || {
-        let outcome = ApiClient::new(&settings.base_url, &key)
-            .map_err(|e| e.to_string())
-            .and_then(|client| {
-                let (_, activated) =
-                    gh_api::activate_org(&client, installation_id).map_err(|e| e.to_string())?;
-                let pair = load_github_pair(&client, Some(installation_id))?;
-                Ok((
-                    pair,
-                    format!(
-                        "Active GitHub organization switched to {}.",
-                        activated.installation.account_login
-                    ),
-                ))
-            });
-        let (result, notice) = match outcome {
-            Ok((pair, msg)) => (Ok(pair), Some(msg)),
-            Err(err) => (Err(err), None),
-        };
-        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded { result, notice })));
-    });
-}
-
-pub fn github_sync(settings: Settings, key: String, installation_id: Option<u64>, tx: Sender<Msg>) {
-    thread::spawn(move || {
-        let outcome = ApiClient::new(&settings.base_url, &key)
-            .map_err(|e| e.to_string())
-            .and_then(|client| {
-                let (_, synced) =
-                    gh_api::sync_repos_raw(&client, installation_id).map_err(|e| e.to_string())?;
-                let (_, status) = gh_api::fetch_status_raw(&client).map_err(|e| e.to_string())?;
-                let msg = format!(
-                    "Synced {} accessible repo(s) from GitHub for {}.",
-                    synced.total_count, synced.installation.account_login
-                );
-                Ok(((status, Some(synced)), msg))
-            });
-        let (result, notice) = match outcome {
-            Ok((pair, msg)) => (Ok(pair), Some(msg)),
-            Err(err) => (Err(err), None),
-        };
-        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded { result, notice })));
-    });
-}
-
-pub fn github_save_selection(
+/// Ask the server to pause a followed experience without blocking the drawing thread.
+pub fn pause_experience(
     settings: Settings,
     key: String,
-    installation_id: u64,
-    repo_ids: Vec<u64>,
+    experience_id: String,
+    job: u64,
     tx: Sender<Msg>,
 ) {
     thread::spawn(move || {
         let result = ApiClient::new(&settings.base_url, &key)
-            .map_err(|e| e.to_string())
+            .map_err(safe_client_error)
             .and_then(|client| {
-                gh_api::update_selection_by_ids(&client, Some(installation_id), &repo_ids)
-                    .map(|(_, saved)| saved)
-                    .map_err(|e| e.to_string())
+                client
+                    .send_json(
+                        "POST",
+                        &["v1", "experiences", &experience_id, "state"],
+                        Some(&json!({"action": "pause"})),
+                    )
+                    .map_err(|error| error.tui_summary())
             });
-        let _ = tx.send(Msg::Github(Box::new(GithubMsg::SelectionSaved(result))));
+        let _ = tx.send(Msg::Cancelled { job, result });
     });
 }
 
-pub fn github_disconnect(settings: Settings, key: String, installation_id: u64, tx: Sender<Msg>) {
+pub fn workspace_load(settings: Settings, key: String, tx: Sender<Msg>) {
     thread::spawn(move || {
-        let outcome = ApiClient::new(&settings.base_url, &key)
-            .map_err(|e| e.to_string())
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(safe_client_error)
             .and_then(|client| {
-                gh_api::disconnect_org(&client, installation_id).map_err(|e| e.to_string())?;
-                let pair = load_github_pair(&client, None)?;
-                Ok((pair, "Disconnected GitHub organization.".to_string()))
+                let projects = client
+                    .get_json(&["v1", "projects"], &[])
+                    .map_err(|e| e.tui_summary())?
+                    .get("projects")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let experiences = client
+                    .get_json(&["v1", "experiences"], &[])
+                    .map_err(|e| e.tui_summary())?
+                    .get("experiences")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok((projects, experiences))
             });
-        let (result, notice) = match outcome {
-            Ok((pair, msg)) => (Ok(pair), Some(msg)),
-            Err(err) => (Err(err), None),
-        };
-        let _ = tx.send(Msg::Github(Box::new(GithubMsg::Loaded { result, notice })));
+        let _ = tx.send(Msg::Workspace(Box::new(WorkspaceMsg::Loaded(result))));
     });
 }
 
-/// Start a GitHub App OAuth install flow and poll `GET /v1/github/connect/{state}` in the
-/// background without blocking the TUI drawing loop.
-pub fn github_connect(settings: Settings, key: String, job: u64, tx: Sender<Msg>) -> Handle {
-    let handle = Handle::default();
-    let me = handle.clone();
+pub fn workspace_load_experience(
+    settings: Settings,
+    key: String,
+    experience_id: String,
+    tx: Sender<Msg>,
+) {
     thread::spawn(move || {
-        let client = match ApiClient::new(&settings.base_url, &key) {
-            Ok(client) => client,
-            Err(error) => {
-                let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                    job,
-                    result: Err(error.to_string()),
-                })));
-                return;
-            }
-        };
-        let started = match gh_api::start_connect_flow(&client, "tui") {
-            Ok(started) => started,
-            Err(error) => {
-                let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                    job,
-                    result: Err(error.to_string()),
-                })));
-                return;
-            }
-        };
-        let opened = !settings.no_browser && open(&started.install_url);
-        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectStarted {
-            job,
-            install_url: started.install_url.clone(),
-            opened,
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(safe_client_error)
+            .and_then(|client| {
+                let status = client
+                    .get_json(&["v1", "experiences", &experience_id, "status"], &[])
+                    .map_err(|e| e.tui_summary())?;
+                let updates = client
+                    .get_json(
+                        &["v1", "experiences", &experience_id, "updates"],
+                        &[("limit", "15")],
+                    )
+                    .ok()
+                    .and_then(|v| v.get("updates").and_then(Value::as_array).cloned())
+                    .unwrap_or_default();
+                Ok((status, updates))
+            });
+        let _ = tx.send(Msg::Workspace(Box::new(WorkspaceMsg::ExperienceLoaded {
+            experience_id,
+            result,
         })));
-        let interval = settings.poll_interval.max(Duration::from_millis(50));
-        let deadline = std::time::Instant::now() + Duration::from_secs(300);
-        loop {
-            if me.stopped() {
-                return;
-            }
-            match gh_api::poll_connect_flow(&client, &started.state) {
-                Ok((_, poll)) => match poll.status.as_str() {
-                    "pending" => {}
-                    "completed" => {
-                        let loaded = load_github_pair(&client, None).map(|(st, repos)| {
-                            let msg = match poll.installation {
-                                Some(inst) => format!(
-                                    "Connected {} ({} accessible repo(s)).",
-                                    inst.account_login, inst.repo_count
-                                ),
-                                None => "Connected GitHub.".into(),
-                            };
-                            (st, repos, msg)
-                        });
-                        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                            job,
-                            result: loaded,
-                        })));
-                        return;
-                    }
-                    "failed" | "expired" => {
-                        let msg = poll
-                            .error
-                            .unwrap_or_else(|| format!("GitHub connection {}.", poll.status));
-                        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                            job,
-                            result: Err(msg),
-                        })));
-                        return;
-                    }
-                    other => {
-                        let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                            job,
-                            result: Err(format!("Unexpected connection status: {other}")),
-                        })));
-                        return;
-                    }
-                },
-                Err(error) => {
-                    let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                        job,
-                        result: Err(error.to_string()),
-                    })));
-                    return;
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = tx.send(Msg::Github(Box::new(GithubMsg::ConnectFinished {
-                    job,
-                    result: Err("Timed out waiting for GitHub authorization.".into()),
-                })));
-                return;
-            }
-            let mut slept = Duration::ZERO;
-            while slept < interval && !me.stopped() {
-                thread::sleep(Duration::from_millis(25));
-                slept += Duration::from_millis(25);
-            }
-        }
     });
-    handle
 }
 
-/// Open a page in the browser; `false` when no browser could be started.
+pub fn workspace_send_update(
+    settings: Settings,
+    key: String,
+    experience_id: String,
+    message: String,
+    kind: String,
+    tx: Sender<Msg>,
+) {
+    thread::spawn(move || {
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(safe_client_error)
+            .and_then(|client| {
+                client
+                    .send_json(
+                        "POST",
+                        &["v1", "experiences", &experience_id, "updates"],
+                        Some(&json!({"message": message, "kind": kind})),
+                    )
+                    .map_err(|e| e.tui_summary())
+            });
+        let _ = tx.send(Msg::Workspace(Box::new(WorkspaceMsg::UpdateSent {
+            experience_id,
+            result,
+        })));
+    });
+}
+
+pub fn workspace_set_state(
+    settings: Settings,
+    key: String,
+    experience_id: String,
+    action: String,
+    tx: Sender<Msg>,
+) {
+    thread::spawn(move || {
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(safe_client_error)
+            .and_then(|client| {
+                client
+                    .send_json(
+                        "POST",
+                        &["v1", "experiences", &experience_id, "state"],
+                        Some(&json!({"action": action})),
+                    )
+                    .map_err(|e| e.tui_summary())
+            });
+        let _ = tx.send(Msg::Workspace(Box::new(WorkspaceMsg::StateChanged {
+            experience_id,
+            result,
+        })));
+    });
+}
+
+pub fn workspace_decide(
+    settings: Settings,
+    key: String,
+    experience_id: String,
+    state: Value,
+    tx: Sender<Msg>,
+) {
+    thread::spawn(move || {
+        let result = ApiClient::new(&settings.base_url, &key)
+            .map_err(safe_client_error)
+            .and_then(|client| {
+                client
+                    .send_json(
+                        "POST",
+                        &["v1", "experiences", &experience_id, "decide"],
+                        Some(&json!({"state": state})),
+                    )
+                    .map_err(|e| e.tui_summary())
+            });
+        let _ = tx.send(Msg::Workspace(Box::new(WorkspaceMsg::DecideResult {
+            experience_id,
+            result,
+        })));
+    });
+}
+
+/// Open a page in the browser; `false` when disabled or no browser could be started.
 pub fn open(url: &str) -> bool {
-    gh_api::open_browser(url)
+    if std::env::var("SPINE_NO_BROWSER")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -586,5 +654,30 @@ mod tests {
             Some("-$0.50")
         );
         assert_eq!(balance(&json!({})), None);
+    }
+
+    #[test]
+    fn experience_settled_waits_while_auto_serve_is_starting() {
+        assert!(!experience_settled(&json!({
+            "stage": "ready",
+            "auto_serve": true,
+            "serving": {"status": "starting"}
+        })));
+        assert!(!experience_settled(&json!({
+            "stage": "ready",
+            "serving": {"status": "starting"}
+        })));
+        assert!(experience_settled(&json!({
+            "stage": "ready",
+            "auto_serve": false,
+            "serving": {"status": "starting"}
+        })));
+        assert!(experience_settled(&json!({
+            "stage": "ready",
+            "auto_serve": true,
+            "serving": {"status": "live"}
+        })));
+        assert!(experience_settled(&json!({"stage": "needs_input"})));
+        assert!(!experience_settled(&json!({"stage": "training"})));
     }
 }

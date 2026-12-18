@@ -13,7 +13,98 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 import spine
-from test_tasks_runs import platform  # noqa: F401 (pytest fixture)
+
+
+class _ExperienceUploadState:
+    def __init__(self) -> None:
+        self.files: dict[str, list[dict[str, Any]]] = {}
+        self.pending: dict[str, dict[str, Any]] = {}
+        self.keys_seen_by_storage: list[str | None] = []
+        self._seq = 0
+
+    def next_file_id(self) -> str:
+        self._seq += 1
+        return f"file-{self._seq}"
+
+
+@pytest.fixture
+def platform() -> Iterator[Tuple[spine.Client, _ExperienceUploadState]]:
+    state = _ExperienceUploadState()
+    exp_id = "00000000-0000-4000-8000-0000000000e1"
+    state.files[exp_id] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def _send(self, status: int, body: Any) -> None:
+            raw = json.dumps(body).encode("utf-8") if body is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            if raw:
+                self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == f"/v1/experiences/{exp_id}/files":
+                return self._send(200, {"files": state.files[exp_id]})
+            self._send(404, {"detail": "not found"})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            if self.path == f"/v1/experiences/{exp_id}/files":
+                fid = state.next_file_id()
+                record = {
+                    "file_id": fid,
+                    "kind": req["kind"],
+                    "name": req["name"],
+                    "size_bytes": req["size_bytes"],
+                    "content_type": req.get("content_type", "application/octet-stream"),
+                    "status": "pending",
+                    "created_at": "2026-12-18T00:00:00Z",
+                }
+                state.pending[fid] = record
+                port = self.server.server_address[1]
+                return self._send(
+                    201,
+                    {
+                        "file": record,
+                        "upload": {
+                            "url": f"http://127.0.0.1:{port}/storage/{fid}",
+                            "headers": {"Content-Type": record["content_type"]},
+                        },
+                    },
+                )
+            if self.path.startswith(f"/v1/experiences/{exp_id}/files/") and self.path.endswith("/complete"):
+                fid = self.path.split("/")[-2]
+                rec = state.pending.pop(fid)
+                rec["status"] = "ready"
+                state.files[exp_id].append(rec)
+                return self._send(200, rec)
+            self._send(404, {"detail": "not found"})
+
+        def do_PUT(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            state.keys_seen_by_storage.append(self.headers.get("X-API-Key"))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_DELETE(self) -> None:
+            self._send(204, None)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = spine.Client("test-key", base_url=f"http://127.0.0.1:{server.server_address[1]}")
+        yield client, state
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def _stub_server(handler_fn: Callable[[str, str, str, dict], Tuple[int, Any]]) -> Iterator[str]:
@@ -49,7 +140,7 @@ def _stub_server(handler_fn: Callable[[str, str, str, dict], Tuple[int, Any]]) -
 
 def test_import_langfuse_uploads_redacted_jsonl_and_summary(platform, tmp_path: Path) -> None:  # noqa: F811
     client, state = platform
-    task = client.create_task("Route queries between fast and thorough models")
+    exp_id = "00000000-0000-4000-8000-0000000000e1"
     expected_auth = "Basic " + base64.b64encode(b"pk-lf-1:sk-lf-2").decode("ascii")
 
     def handle(method: str, path: str, body: str, headers: dict) -> Tuple[int, Any]:
@@ -105,7 +196,7 @@ def test_import_langfuse_uploads_redacted_jsonl_and_summary(platform, tmp_path: 
     with _stub_context(handle) as url:
         out_path = tmp_path / "lf.jsonl"
         result = client.import_langfuse(
-            task["id"],
+            exp_id,
             public_key="pk-lf-1",
             secret_key="sk-lf-2",
             host=url,
@@ -122,9 +213,9 @@ def test_import_langfuse_uploads_redacted_jsonl_and_summary(platform, tmp_path: 
         assert rec["io_summary"]["has_correction"] is True
         assert "input" not in rec and "output" not in rec and "expected_output" not in rec
         assert len(result.files) == 2
-        assert [(f["kind"], f["name"]) for f in client.task(task["id"])["files"]] == [
+        assert [(f["kind"], f["name"]) for f in client.experiences.files(exp_id)] == [
             ("data", "langfuse_traces.jsonl"),
-            ("knowledge", "langfuse_traces_summary.md"),
+            ("context", "langfuse_traces_summary.md"),
         ]
         # Storage never sees the Spine API key, and local JSONL matches records.
         assert state.keys_seen_by_storage == [None, None]
@@ -143,7 +234,7 @@ def test_import_langfuse_uploads_redacted_jsonl_and_summary(platform, tmp_path: 
 
 def test_import_langsmith_resolves_project_children_and_feedback(platform) -> None:  # noqa: F811
     client, _ = platform
-    task = client.create_task("Decide when to escalate support tickets")
+    exp_id = "00000000-0000-4000-8000-0000000000e1"
 
     def handle(method: str, path: str, body: str, headers: dict) -> Tuple[int, Any]:
         assert headers.get("X-Api-Key") == "lsv2_pt_abc"
@@ -191,7 +282,7 @@ def test_import_langsmith_resolves_project_children_and_feedback(platform) -> No
 
     with _stub_context(handle) as url:
         result = client.import_langsmith(
-            task["id"],
+            exp_id,
             api_key="lsv2_pt_abc",
             host=url,
             project="support-bot",
@@ -204,15 +295,15 @@ def test_import_langsmith_resolves_project_children_and_feedback(platform) -> No
         assert rec["session_id"] == "t-7"
         assert rec["scores"] == {"resolved": 1.0}
         assert rec["spans"][0]["name"] == "lookup_policy"
-        assert [(f["kind"], f["name"]) for f in client.task(task["id"])["files"]] == [
+        assert [(f["kind"], f["name"]) for f in client.experiences.files(exp_id)] == [
             ("data", "langsmith_runs.jsonl"),
-            ("knowledge", "langsmith_runs_summary.md"),
+            ("context", "langsmith_runs_summary.md"),
         ]
 
 
 def test_import_huggingface_paginates_and_uploads(platform) -> None:  # noqa: F811
     client, _ = platform
-    task = client.create_task("Select optimal dispatch action")
+    exp_id = "00000000-0000-4000-8000-0000000000e1"
 
     def handle(method: str, path: str, body: str, headers: dict) -> Tuple[int, Any]:
         assert headers.get("Authorization") == "Bearer hf_test_tok"
@@ -231,7 +322,7 @@ def test_import_huggingface_paginates_and_uploads(platform) -> None:  # noqa: F8
 
     with _stub_context(handle) as url:
         result = client.import_huggingface(
-            task["id"],
+            exp_id,
             "org/dispatch",
             split="train",
             limit=120,
@@ -243,9 +334,9 @@ def test_import_huggingface_paginates_and_uploads(platform) -> None:  # noqa: F8
         assert result.records[0] == {"state": 0, "action": 0, "reward": 0.0}
         assert result.records[-1] == {"state": 119, "action": 1, "reward": 119.0}
         assert result.stats["num_rows_total"] == 150
-        assert [(f["kind"], f["name"]) for f in client.task(task["id"])["files"]] == [
+        assert [(f["kind"], f["name"]) for f in client.experiences.files(exp_id)] == [
             ("data", "org_dispatch_train.jsonl"),
-            ("knowledge", "org_dispatch_train_summary.md"),
+            ("context", "org_dispatch_train_summary.md"),
         ]
 
 

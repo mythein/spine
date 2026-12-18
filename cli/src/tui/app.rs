@@ -1,16 +1,17 @@
 //! The state of the screen and what each key does to it. Nothing here draws; `view` does.
 
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 
-use super::github::{ConnectFlow, GithubAction, GithubState};
-use super::jobs::{self, GithubMsg, Handle, Msg, Profile};
+use super::jobs::{self, Handle, Msg, Profile, WorkspaceMsg};
 use super::lists::{self, Kind, Table};
+use super::mascot::{resolve_mascot_state, Mascot, MascotSignals};
 use super::palette::{self, Action, Command, Page};
 use super::watch::{WatchAction, WatchState};
+use super::workspace::{WorkspaceAction, WorkspaceMode, WorkspaceState};
 use crate::commands::auth::{api_key_name, machine_name};
 use crate::config::Settings;
 
@@ -18,14 +19,14 @@ pub const DOCS_URL: &str = "https://cookbook.mythein.com";
 
 /// The first words `spine` itself understands, so a line without a slash can run as one.
 const SPINE_WORDS: &[&str] = &[
+    "project",
+    "experience",
+    "exp",
+    "decide",
+    "ask",
+    "outcome",
     "auth",
     "billing",
-    "checkpoint",
-    "session",
-    "task",
-    "run",
-    "model",
-    "github",
     "version",
     "help",
     "--help",
@@ -49,17 +50,18 @@ pub enum Item {
     /// A line as it was typed.
     Typed(String),
     Line(Tone, String),
-    /// A run being followed, with the last state of it seen.
+    /// An experience or run being followed, with the last state seen.
     Follow {
         job: u64,
-        run_id: String,
+        target_id: String,
+        experience: Option<Value>,
         run: Option<Value>,
         ended: bool,
         error: Option<String>,
     },
     /// The commands and the keys.
     Help,
-    /// Tasks, runs or models, drawn as a list.
+    /// Projects, experiences, tasks, runs or models, drawn as a list.
     Table(Table),
 }
 
@@ -67,8 +69,8 @@ pub enum Item {
 pub enum Screen {
     SignIn(SignIn),
     Home,
+    Workspace(Box<WorkspaceState>),
     Watch(Box<WatchState>),
-    Github(Box<GithubState>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +228,42 @@ fn question_in(line: &str) -> Option<String> {
     (!question.is_empty()).then(|| question.to_string())
 }
 
+fn contains_ipv4(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .any(|tok| {
+            let mut parts = tok.split('.');
+            let ok = (0..4).all(|_| parts.next().is_some_and(|p| p.parse::<u8>().is_ok()));
+            ok && parts.next().is_none()
+        })
+}
+
+/// Defense-in-depth scrub for subprocess stderr shown in the TUI transcript so
+/// raw URLs, IPs, localhost, API paths, and `SPINE_BASE_URL` never leak even if
+/// a command does not convert through `ApiError`.
+fn sanitize_stderr_line(text: String) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(text);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let leaks_network = lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("spine_base_url")
+        || lower.contains("localhost")
+        || lower.contains("/v1/")
+        || contains_ipv4(&lower);
+    if !leaks_network {
+        return Some(text);
+    }
+    if lower.starts_with("details:") || lower.starts_with("check the network connection") {
+        return None;
+    }
+    if lower.starts_with("error:") {
+        return Some("Error: The request could not be completed. Please try again.".into());
+    }
+    Some("Check your configuration and connection, then try again.".into())
+}
+
 pub struct App {
     pub settings: Settings,
     pub screen: Screen,
@@ -243,13 +281,14 @@ pub struct App {
     pub profile_error: Option<String>,
     pub key: Option<String>,
     pub running: Option<Running>,
-    github_connect_handle: Option<(u64, Handle)>,
     pub pending: Option<Pending>,
     /// The width the transcript is drawn at; the event loop keeps it current.
     pub width: u16,
     pub cwd: String,
     pub version: &'static str,
     pub born: Instant,
+    pub mascot: Mascot,
+    celebrate_until: Option<Instant>,
     pub quit: bool,
     next_job: u64,
     tx: Sender<Msg>,
@@ -265,7 +304,7 @@ impl App {
             .flatten()
             .map(|credential| credential.key);
         let screen = if key.is_some() {
-            Screen::Home
+            Screen::Workspace(Box::new(WorkspaceState::new()))
         } else {
             Screen::SignIn(SignIn {
                 choice: 0,
@@ -286,24 +325,34 @@ impl App {
             profile_error: None,
             key,
             running: None,
-            github_connect_handle: None,
             pending: None,
             width: 80,
             cwd: current_dir(),
             version: env!("CARGO_PKG_VERSION"),
             born: Instant::now(),
+            mascot: Mascot::new(),
+            celebrate_until: None,
             quit: false,
             next_job: 0,
             tx,
             rx,
         };
         app.refresh_profile();
+        if matches!(app.screen, Screen::Workspace(_)) {
+            app.refresh_workspace();
+        }
         app
     }
 
     fn refresh_profile(&mut self) {
         if let Some(key) = &self.key {
             jobs::profile(self.settings.clone(), key.clone(), self.tx.clone());
+        }
+    }
+
+    fn refresh_workspace(&mut self) {
+        if let Some(key) = &self.key {
+            jobs::workspace_load(self.settings.clone(), key.clone(), self.tx.clone());
         }
     }
 
@@ -324,6 +373,124 @@ impl App {
         } else {
             Vec::new()
         }
+    }
+
+    /// Advance the animated Braille mascot from real application state.
+    pub fn tick_mascot(&mut self, dt: f32) {
+        let signals = self.mascot_signals();
+        self.mascot.set_state(resolve_mascot_state(signals));
+        self.mascot.tick(dt);
+    }
+
+    pub fn mascot_signals(&self) -> MascotSignals {
+        let celebrating = self
+            .celebrate_until
+            .is_some_and(|until| Instant::now() < until);
+        let cmd_creating = self.running.as_ref().is_some_and(|r| {
+            matches!(
+                r.words.get(1).map(String::as_str),
+                Some("create" | "upload" | "import" | "update")
+            )
+        });
+        match &self.screen {
+            Screen::Workspace(ws) => {
+                let has_error =
+                    matches!(ws.notice, Some((Tone::Error, _))) || self.profile_error.is_some();
+                let needs_input = ws.experiences.iter().any(|e| {
+                    e.get("needs_input").and_then(Value::as_bool) == Some(true)
+                        || e.get("stage").and_then(Value::as_str) == Some("needs_input")
+                });
+                let creating = !matches!(ws.mode, WorkspaceMode::Browse) || cmd_creating;
+                let loading = ws.loading || ws.busy;
+                let learning = ws.experiences.iter().any(|e| {
+                    matches!(
+                        e.get("stage").and_then(Value::as_str),
+                        Some("setting_up" | "training" | "updating")
+                    )
+                });
+                let serving = ws.experiences.iter().any(|e| {
+                    e.get("served")
+                        .and_then(Value::as_bool)
+                        .or_else(|| e.pointer("/serving/live").and_then(Value::as_bool))
+                        .unwrap_or(false)
+                });
+                let all_paused_or_archived = !ws.experiences.is_empty()
+                    && ws.experiences.iter().all(|e| {
+                        matches!(
+                            e.get("stage").and_then(Value::as_str),
+                            Some("paused" | "archived")
+                        )
+                    });
+                MascotSignals {
+                    has_error,
+                    needs_input,
+                    creating,
+                    loading,
+                    celebrating,
+                    learning,
+                    serving,
+                    project_count: ws.projects.len(),
+                    experience_count: ws.experiences.len(),
+                    all_paused_or_archived,
+                }
+            }
+            Screen::Watch(w) => {
+                let stage = w
+                    .experience
+                    .as_ref()
+                    .and_then(|e| e.get("stage").and_then(Value::as_str))
+                    .unwrap_or("");
+                let learning = matches!(stage, "setting_up" | "training" | "updating")
+                    || w.run
+                        .as_ref()
+                        .is_some_and(|r| !crate::commands::format::finished(r));
+                let serving = w
+                    .experience
+                    .as_ref()
+                    .and_then(|e| e.pointer("/serving/live").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                let needs_input = w
+                    .experience
+                    .as_ref()
+                    .and_then(|e| e.get("needs_input").and_then(Value::as_bool))
+                    == Some(true)
+                    || stage == "needs_input";
+                MascotSignals {
+                    has_error: w.error.is_some() || stage == "error",
+                    needs_input,
+                    creating: false,
+                    loading: w.experience.is_none() && w.run.is_none() && !w.ended,
+                    celebrating,
+                    learning,
+                    serving,
+                    project_count: 1,
+                    experience_count: 1,
+                    all_paused_or_archived: matches!(stage, "paused" | "archived"),
+                }
+            }
+            Screen::Home | Screen::SignIn(_) => {
+                let p = self.profile.as_ref();
+                MascotSignals {
+                    has_error: self.profile_error.is_some(),
+                    needs_input: p.and_then(|p| p.experiences_needs_input).unwrap_or(0) > 0,
+                    creating: cmd_creating,
+                    loading: (self.signed_in()
+                        && self.profile.is_none()
+                        && self.profile_error.is_none())
+                        || (self.running.is_some() && !cmd_creating),
+                    celebrating,
+                    learning: p.and_then(|p| p.experiences_learning).unwrap_or(0) > 0,
+                    serving: p.and_then(|p| p.experiences_live).unwrap_or(0) > 0,
+                    project_count: p.and_then(|p| p.projects).unwrap_or(0),
+                    experience_count: p.and_then(|p| p.experiences).unwrap_or(0),
+                    all_paused_or_archived: false,
+                }
+            }
+        }
+    }
+
+    fn trigger_celebrate(&mut self) {
+        self.celebrate_until = Some(Instant::now() + Duration::from_millis(1500));
     }
 
     /// Take in what the work off this thread has sent.
@@ -348,7 +515,7 @@ impl App {
                     .flatten()
                     .map(|credential| credential.key);
                 self.secret.clear();
-                self.screen = Screen::Home;
+                self.screen = Screen::Workspace(Box::new(WorkspaceState::new()));
                 self.items.push(Item::Line(
                     Tone::Done,
                     format!(
@@ -358,6 +525,7 @@ impl App {
                 ));
                 self.profile = None;
                 self.refresh_profile();
+                self.refresh_workspace();
             }
             Msg::SignedIn(Err(error)) => {
                 if let Screen::SignIn(SignIn {
@@ -387,8 +555,10 @@ impl App {
                 } else if running.list.is_some() && !error {
                     running.printed.push(text);
                 } else if error {
-                    running.stderr_items.push(self.items.len());
-                    self.items.push(Item::Line(Tone::Note, text));
+                    if let Some(clean) = sanitize_stderr_line(text) {
+                        running.stderr_items.push(self.items.len());
+                        self.items.push(Item::Line(Tone::Note, clean));
+                    }
                 } else {
                     self.items.push(Item::Line(Tone::Out, text));
                 }
@@ -403,6 +573,14 @@ impl App {
                             *tone = Tone::Error;
                         }
                     }
+                }
+                if code == 0
+                    && matches!(
+                        running.words.get(1).map(String::as_str),
+                        Some("create" | "upload" | "import" | "update")
+                    )
+                {
+                    self.trigger_celebrate();
                 }
                 self.refresh_profile();
                 if code == 130 {
@@ -446,13 +624,31 @@ impl App {
                 }
             }
             Msg::Run { job, run } => {
-                let clean = crate::commands::run::sanitize_run(&run);
+                let clean = crate::commands::format::sanitize_run(&run);
                 if let Some(Item::Follow { run: seen, .. }) = self.follow_item(job) {
                     *seen = Some(clean.clone());
                 }
                 if let Screen::Watch(state) = &mut self.screen {
                     if state.job == job {
                         state.update_run(clean);
+                    }
+                }
+            }
+            Msg::ExperienceWatch {
+                job,
+                status,
+                updates,
+            } => {
+                let clean = crate::opaque::sanitize_experience_status(&status);
+                if let Some(Item::Follow {
+                    experience: seen, ..
+                }) = self.follow_item(job)
+                {
+                    *seen = Some(clean.clone());
+                }
+                if let Screen::Watch(state) = &mut self.screen {
+                    if state.job == job {
+                        state.update_experience(clean, Some(updates));
                     }
                 }
             }
@@ -479,10 +675,22 @@ impl App {
                 }
             }
             Msg::Cancelled { job, result } => match result {
-                Ok(run) => {
-                    let clean = crate::commands::run::sanitize_run(&run);
-                    if let Some(Item::Follow { run: seen, .. }) = self.follow_item(job) {
-                        *seen = Some(clean.clone());
+                Ok(value) => {
+                    let is_exp = value.get("experience_id").is_some();
+                    let clean = if is_exp {
+                        crate::opaque::sanitize_experience_status(&value)
+                    } else {
+                        crate::commands::format::sanitize_run(&value)
+                    };
+                    if let Some(Item::Follow {
+                        experience, run, ..
+                    }) = self.follow_item(job)
+                    {
+                        if is_exp {
+                            *experience = Some(clean.clone());
+                        } else {
+                            *run = Some(clean.clone());
+                        }
                     }
                     if let Screen::Watch(state) = &mut self.screen {
                         if state.job == job {
@@ -498,16 +706,71 @@ impl App {
                     }
                 }
             },
-            Msg::Github(gh_msg) => match *gh_msg {
-                GithubMsg::Loaded { result, notice } => {
-                    let ok = result.is_ok();
-                    if let Screen::Github(state) = &mut self.screen {
+            Msg::Workspace(ws_msg) => match *ws_msg {
+                WorkspaceMsg::Loaded(result) => {
+                    let mut load_first = None;
+                    if let Screen::Workspace(state) = &mut self.screen {
                         match result {
-                            Ok((status, repos)) => state.apply_loaded(
-                                status,
-                                repos,
-                                notice.map(|msg| (Tone::Done, msg)),
-                            ),
+                            Ok((projects, experiences)) => {
+                                load_first = state.apply_loaded(projects, experiences);
+                            }
+                            Err(err) => state.apply_error(err),
+                        }
+                    }
+                    if let (Some(exp_id), Some(key)) = (load_first, self.key.clone()) {
+                        jobs::workspace_load_experience(
+                            self.settings.clone(),
+                            key,
+                            exp_id,
+                            self.tx.clone(),
+                        );
+                    }
+                }
+                WorkspaceMsg::ExperienceLoaded {
+                    experience_id,
+                    result,
+                } => {
+                    if let Screen::Workspace(state) = &mut self.screen {
+                        match result {
+                            Ok((status, updates)) => {
+                                state.apply_experience_loaded(&experience_id, status, updates);
+                            }
+                            Err(err) => state.apply_error(err),
+                        }
+                    }
+                }
+                WorkspaceMsg::UpdateSent {
+                    experience_id,
+                    result,
+                } => {
+                    let ok = result.is_ok();
+                    if let Screen::Workspace(state) = &mut self.screen {
+                        match result {
+                            Ok(response) => state.apply_update_sent(&experience_id, response),
+                            Err(err) => state.apply_error(err),
+                        }
+                    }
+                    if ok {
+                        self.trigger_celebrate();
+                        if let Some(key) = self.key.clone() {
+                            jobs::workspace_load_experience(
+                                self.settings.clone(),
+                                key,
+                                experience_id,
+                                self.tx.clone(),
+                            );
+                        }
+                        self.refresh_profile();
+                    }
+                }
+                WorkspaceMsg::StateChanged {
+                    experience_id,
+                    result,
+                } => {
+                    let ok = result.is_ok();
+                    if let Screen::Workspace(state) = &mut self.screen {
+                        match result {
+                            Ok(status) => state.apply_state_changed(&experience_id, status),
                             Err(err) => state.apply_error(err),
                         }
                     }
@@ -515,38 +778,15 @@ impl App {
                         self.refresh_profile();
                     }
                 }
-                GithubMsg::ConnectStarted {
-                    job,
-                    install_url,
-                    opened,
+                WorkspaceMsg::DecideResult {
+                    experience_id,
+                    result,
                 } => {
-                    if let Screen::Github(state) = &mut self.screen {
-                        state.apply_connect_started(job, install_url, opened);
-                    }
-                }
-                GithubMsg::ConnectFinished { job, result } => {
-                    if self
-                        .github_connect_handle
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == job)
-                    {
-                        self.github_connect_handle = None;
-                    }
-                    let ok = result.is_ok();
-                    if let Screen::Github(state) = &mut self.screen {
-                        state.apply_connect_finished(job, result);
-                    }
-                    if ok {
-                        self.refresh_profile();
-                    }
-                }
-                GithubMsg::SelectionSaved(result) => {
-                    let ok = result.is_ok();
-                    if let Screen::Github(state) = &mut self.screen {
-                        state.apply_selection_saved(result);
-                    }
-                    if ok {
-                        self.refresh_profile();
+                    if let Screen::Workspace(state) = &mut self.screen {
+                        match result {
+                            Ok(decision) => state.apply_decide_result(&experience_id, decision),
+                            Err(err) => state.apply_error(err),
+                        }
                     }
                 }
             },
@@ -574,11 +814,12 @@ impl App {
                 self.choice = 0;
             }
             Screen::Watch(_) => {}
-            Screen::Github(state) => state.paste(text),
+            Screen::Workspace(state) => state.paste(text),
         }
     }
 
     pub fn key(&mut self, key: KeyEvent) {
+        self.mascot.note_interaction();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('q') {
             self.quit = true;
@@ -587,115 +828,110 @@ impl App {
         if let Screen::Watch(state) = &mut self.screen {
             let action = state.handle_key(key);
             let job = state.job;
-            let run_id = state.run_id.clone();
+            let target_id = state.target_id.clone();
+            let is_exp = state.is_experience();
             match action {
                 WatchAction::None => {}
                 WatchAction::Quit => self.quit = true,
                 WatchAction::Detach => self.detach_watch(job),
                 WatchAction::RequestCancel => {
                     if let Some(key) = self.key.clone() {
-                        jobs::cancel_run(self.settings.clone(), key, run_id, job, self.tx.clone());
+                        if is_exp {
+                            jobs::pause_experience(
+                                self.settings.clone(),
+                                key,
+                                target_id,
+                                job,
+                                self.tx.clone(),
+                            );
+                        } else {
+                            jobs::cancel_run(
+                                self.settings.clone(),
+                                key,
+                                target_id,
+                                job,
+                                self.tx.clone(),
+                            );
+                        }
                     }
                 }
             }
             return;
         }
-        if let Screen::Github(state) = &mut self.screen {
+        if let Screen::Workspace(state) = &mut self.screen {
             let action = state.handle_key(key);
-            self.apply_github_action(action);
+            self.apply_workspace_action(action);
             return;
         }
         match self.screen.clone() {
             Screen::SignIn(sign_in) => self.sign_in_key(sign_in, key, ctrl),
             Screen::Home => self.home_key(key, ctrl),
-            Screen::Watch(_) | Screen::Github(_) => {}
+            Screen::Watch(_) | Screen::Workspace(_) => {}
         }
     }
 
-    fn apply_github_action(&mut self, action: GithubAction) {
+    fn apply_workspace_action(&mut self, action: WorkspaceAction) {
         match action {
-            GithubAction::None => {}
-            GithubAction::Quit => self.quit = true,
-            GithubAction::Close => {
-                if let Some((_, handle)) = self.github_connect_handle.take() {
-                    handle.stop();
-                }
+            WorkspaceAction::None => {}
+            WorkspaceAction::Quit => self.quit = true,
+            WorkspaceAction::OpenHome { prefill } => {
                 self.screen = Screen::Home;
-                self.refresh_profile();
-            }
-            GithubAction::StartConnect => {
-                let Some(key) = self.key.clone() else { return };
-                if let Some((_, prev)) = self.github_connect_handle.take() {
-                    prev.stop();
-                }
-                let job = self.job();
-                let handle = jobs::github_connect(self.settings.clone(), key, job, self.tx.clone());
-                self.github_connect_handle = Some((job, handle));
-                if let Screen::Github(state) = &mut self.screen {
-                    state.connecting = Some(ConnectFlow {
-                        job,
-                        install_url: None,
-                        opened: false,
-                        started: Instant::now(),
-                    });
-                    state.notice = Some((Tone::Note, "Starting GitHub connection…".into()));
+                if let Some(text) = prefill {
+                    self.input.set(text);
+                    self.choice = 0;
                 }
             }
-            GithubAction::CancelConnect(job) => {
-                if let Some((id, handle)) = self.github_connect_handle.take() {
-                    if id == job {
-                        handle.stop();
-                    } else {
-                        self.github_connect_handle = Some((id, handle));
-                    }
-                }
-            }
-            GithubAction::SwitchOrg(installation_id) => {
+            WorkspaceAction::Reload => self.refresh_workspace(),
+            WorkspaceAction::LoadExperience(experience_id) => {
                 if let Some(key) = self.key.clone() {
-                    jobs::github_switch_org(
+                    jobs::workspace_load_experience(
                         self.settings.clone(),
                         key,
-                        installation_id,
+                        experience_id,
                         self.tx.clone(),
                     );
                 }
             }
-            GithubAction::SyncRepos(installation_id) => {
-                if let Some(key) = self.key.clone() {
-                    jobs::github_sync(self.settings.clone(), key, installation_id, self.tx.clone());
-                }
-            }
-            GithubAction::SaveSelection {
-                installation_id,
-                repo_ids,
+            WorkspaceAction::SendUpdate {
+                experience_id,
+                message,
+                kind,
             } => {
                 if let Some(key) = self.key.clone() {
-                    jobs::github_save_selection(
+                    jobs::workspace_send_update(
                         self.settings.clone(),
                         key,
-                        installation_id,
-                        repo_ids,
+                        experience_id,
+                        message,
+                        kind,
                         self.tx.clone(),
                     );
                 }
             }
-            GithubAction::OpenManage(url) => {
-                let opened = jobs::open(&url);
-                if let Screen::Github(state) = &mut self.screen {
-                    let msg = if opened {
-                        format!("Opened GitHub App settings: {url}")
-                    } else {
-                        format!("Manage GitHub App settings: {url}")
-                    };
-                    state.notice = Some((Tone::Note, msg));
-                }
-            }
-            GithubAction::Disconnect(installation_id) => {
+            WorkspaceAction::TogglePause {
+                experience_id,
+                action,
+            } => {
                 if let Some(key) = self.key.clone() {
-                    jobs::github_disconnect(
+                    jobs::workspace_set_state(
                         self.settings.clone(),
                         key,
-                        installation_id,
+                        experience_id,
+                        action,
+                        self.tx.clone(),
+                    );
+                }
+            }
+            WorkspaceAction::TestDecide {
+                experience_id,
+                state,
+            } => {
+                if let Some(key) = self.key.clone() {
+                    jobs::workspace_decide(
+                        self.settings.clone(),
+                        key,
+                        experience_id,
+                        state,
                         self.tx.clone(),
                     );
                 }
@@ -738,7 +974,7 @@ impl App {
                         let link = self
                             .settings
                             .new_api_key_url(&api_key_name(&machine_name()));
-                        (jobs::open(&link), link)
+                        (!self.settings.no_browser && jobs::open(&link), link)
                     } else {
                         (false, self.settings.api_keys_url())
                     };
@@ -972,7 +1208,7 @@ impl App {
             Some(word) if SPINE_WORDS.contains(&word) => self.spine(words, false),
             Some(_) => self.say(
                 Tone::Error,
-                "Not a command. Type / for the commands, or a spine command such as task list.",
+                "Not a command. Type / for the commands, or a spine command such as project list.",
             ),
         }
     }
@@ -995,14 +1231,14 @@ impl App {
                 words.extend(rest.iter().cloned());
                 self.spine(words, false);
             }
+            Action::Workspace => self.open_workspace(),
             Action::Watch => self.follow(rest[0].clone()),
-            Action::Github => self.open_github(),
             Action::Open(page) => {
                 let url = match page {
                     Page::Console => format!("{}/platform", self.settings.console_url),
                     Page::Docs => DOCS_URL.to_string(),
                 };
-                if jobs::open(&url) {
+                if !self.settings.no_browser && jobs::open(&url) {
                     self.say(Tone::Note, format!("Opened {url}"));
                 } else {
                     self.say(Tone::Note, format!("Open {url}"));
@@ -1091,7 +1327,7 @@ impl App {
         });
     }
 
-    fn follow(&mut self, run_id: String) {
+    fn follow(&mut self, target_id: String) {
         if self.busy() {
             return;
         }
@@ -1100,20 +1336,21 @@ impl App {
         let handle = jobs::follow(
             self.settings.clone(),
             key,
-            run_id.clone(),
+            target_id.clone(),
             job,
             self.tx.clone(),
         );
         self.items.push(Item::Follow {
             job,
-            run_id: run_id.clone(),
+            target_id: target_id.clone(),
+            experience: None,
             run: None,
             ended: false,
             error: None,
         });
         self.running = Some(Running {
             job,
-            label: format!("following {run_id}"),
+            label: format!("following {target_id}"),
             since: Instant::now(),
             handle,
             logout: false,
@@ -1123,13 +1360,15 @@ impl App {
             asked: None,
             stderr_items: Vec::new(),
         });
-        self.screen = Screen::Watch(Box::new(WatchState::new(job, run_id, false)));
+        self.screen = Screen::Watch(Box::new(WatchState::new(job, target_id, false)));
     }
 
-    fn open_github(&mut self) {
-        let Some(key) = self.key.clone() else { return };
-        self.screen = Screen::Github(Box::new(GithubState::new()));
-        jobs::github_load(self.settings.clone(), key, self.tx.clone());
+    fn open_workspace(&mut self) {
+        if self.key.is_none() {
+            return;
+        }
+        self.screen = Screen::Workspace(Box::new(WorkspaceState::new()));
+        self.refresh_workspace();
     }
 
     fn job(&mut self) -> u64 {
@@ -1141,9 +1380,6 @@ impl App {
     pub fn shutdown(&mut self) {
         if let Some(running) = self.running.take() {
             running.handle.stop();
-        }
-        if let Some((_, handle)) = self.github_connect_handle.take() {
-            handle.stop();
         }
     }
 }
@@ -1311,8 +1547,8 @@ mod tests {
             Some("Cancel run run-1?".into())
         );
         assert_eq!(
-            question_in("Delete 3 checkpoint(s)? [y/N]:"),
-            Some("Delete 3 checkpoint(s)?".into())
+            question_in("Archive 3 experience(s)? [y/N]:"),
+            Some("Archive 3 experience(s)?".into())
         );
         assert_eq!(question_in("[y/N]:"), None);
         assert_eq!(question_in("Choose [y/N]: later"), None);
@@ -1335,7 +1571,7 @@ mod tests {
         let mut app = signed_out();
         app.key(press(KeyCode::Esc));
         assert_eq!(app.screen, Screen::Home);
-        typed(&mut app, "/tasks");
+        typed(&mut app, "/projects");
         app.key(press(KeyCode::Enter));
         assert!(app
             .items
@@ -1389,7 +1625,8 @@ mod tests {
         let mut app = signed_out();
         app.items.push(Item::Follow {
             job: 5,
-            run_id: "r".into(),
+            target_id: "r".into(),
+            experience: None,
             run: None,
             ended: false,
             error: None,
@@ -1479,13 +1716,14 @@ mod tests {
     }
 
     #[test]
-    fn watch_screen_opens_syncs_metrics_and_detaches_to_home() {
+    fn watch_screen_stays_opaque_and_detaches_to_home() {
         let mut app = signed_out();
         app.key(press(KeyCode::Esc));
         app.key = Some("mock-key".into());
         app.items.push(Item::Follow {
             job: 9,
-            run_id: "run-7c41".into(),
+            target_id: "run-7c41".into(),
+            experience: None,
             run: None,
             ended: false,
             error: None,
@@ -1512,6 +1750,7 @@ mod tests {
                 "status": "running",
                 "stage": "training",
                 "progress": 75,
+                "message": "Learning from your routing scenarios.",
                 "metrics": {
                     "iteration": 48,
                     "total_iterations": 64,
@@ -1526,31 +1765,25 @@ mod tests {
         let Screen::Watch(state) = &app.screen else {
             panic!("expected Watch screen");
         };
-        assert_eq!(state.metrics.as_ref().unwrap().iteration, Some(48));
         assert!(!state.run.as_ref().unwrap().to_string().contains("private"));
 
         // Press q to detach cleanly back to Home.
         app.key(press(KeyCode::Char('q')));
         assert_eq!(app.screen, Screen::Home);
         assert!(app.running.is_none());
-        let Some(Item::Follow {
-            ended,
-            run: Some(saved),
-            ..
-        }) = app.follow_item(9)
-        else {
+        let Some(Item::Follow { ended, .. }) = app.follow_item(9) else {
             panic!("expected Follow summary in Home transcript");
         };
         assert!(*ended);
-        assert_eq!(saved["metrics"]["iteration"], 48);
 
         let lines =
             super::super::view::transcript_lines(&app, 100, &super::super::theme::Theme::indexed());
         let joined: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        assert!(
-            joined.contains("best -818.4 (+93.6 vs base)"),
-            "expected compact metrics summary in Home transcript:\n{joined}"
-        );
+        assert!(joined.contains("Delivery routing"), "{joined}");
+        assert!(joined.contains("75%"), "{joined}");
+        // Raw RL metrics are never rendered in the opaque transcript.
+        assert!(!joined.contains("-818.4"), "leaked raw score:\n{joined}");
+        assert!(!joined.contains("76800"), "leaked raw episodes:\n{joined}");
     }
 
     #[test]
@@ -1591,137 +1824,122 @@ mod tests {
     }
 
     #[test]
-    fn github_tui_screen_loads_toggles_switches_syncs_and_connects_over_http() {
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc, Mutex,
-        };
+    fn workspace_tui_screen_loads_updates_pauses_and_decides_over_http() {
+        use std::sync::{Arc, Mutex};
         use std::time::Duration;
         use tiny_http::{Header, Response, Server};
 
         let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let base_url = format!("http://127.0.0.1:{port}");
-        let active_id = Arc::new(Mutex::new(1001u64));
-        let selected_1001 = Arc::new(Mutex::new(vec![101u64]));
-        let poll_count = Arc::new(AtomicUsize::new(0));
+        let stage_state = Arc::new(Mutex::new("needs_input".to_string()));
+        let updates_log = Arc::new(Mutex::new(vec![serde_json::json!({
+            "update_id": "upd-1",
+            "seq": 1,
+            "kind": "brief",
+            "message": "Initial brief.",
+            "file_ids": [],
+            "created_at": "2026-12-18T08:00:00Z"
+        })]));
 
         let srv = server.clone();
-        let act = active_id.clone();
-        let sel = selected_1001.clone();
-        let polls = poll_count.clone();
+        let st_lock = stage_state.clone();
+        let upd_lock = updates_log.clone();
         let worker = std::thread::spawn(move || {
             for mut req in srv.incoming_requests() {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
                 let url = req.url().to_string();
                 let method = req.method().as_str().to_string();
-                let cur_active = *act.lock().unwrap();
-                let cur_sel = sel.lock().unwrap().clone();
-                let inst_1001 = serde_json::json!({
-                    "installation_id": 1001, "account_id": 5001, "account_login": "warpdotdev",
-                    "account_type": "Organization", "account_avatar_url": null,
-                    "manage_url": "https://github.com/organizations/warpdotdev/settings/installations/1001",
-                    "repository_selection": "selected", "permissions": {}, "suspended_at": null,
-                    "is_active": cur_active == 1001, "repo_count": 2,
-                    "selected_repo_count": cur_sel.len(),
-                    "created_at": "2026-12-17T10:00:00Z", "updated_at": "2026-12-17T10:00:00Z"
-                });
-                let inst_2002 = serde_json::json!({
-                    "installation_id": 2002, "account_id": 5002, "account_login": "mythein",
-                    "account_type": "Organization", "account_avatar_url": null,
-                    "manage_url": "https://github.com/organizations/mythein/settings/installations/2002",
-                    "repository_selection": "all", "permissions": {}, "suspended_at": null,
-                    "is_active": cur_active == 2002, "repo_count": 1, "selected_repo_count": 0,
-                    "created_at": "2026-12-17T09:00:00Z", "updated_at": "2026-12-17T09:00:00Z"
-                });
-                let repos_1001 = vec![
+                let cur_stage = st_lock.lock().unwrap().clone();
+                let cur_updates = upd_lock.lock().unwrap().clone();
+
+                let exp_status = |st: &str| {
                     serde_json::json!({
-                        "repo_id": 101, "installation_id": 1001, "full_name": "warpdotdev/docs",
-                        "name": "docs", "owner_login": "warpdotdev", "default_branch": "main",
-                        "private": false, "archived": false, "html_url": "https://github.com/warpdotdev/docs",
-                        "is_selected": cur_sel.contains(&101), "synced_at": "2026-12-17T10:00:00Z"
-                    }),
-                    serde_json::json!({
-                        "repo_id": 102, "installation_id": 1001, "full_name": "warpdotdev/docs-internal",
-                        "name": "docs-internal", "owner_login": "warpdotdev", "default_branch": "main",
-                        "private": true, "archived": false, "html_url": "https://github.com/warpdotdev/docs-internal",
-                        "is_selected": cur_sel.contains(&102), "synced_at": "2026-12-17T10:00:00Z"
-                    }),
-                ];
-                let repos_2002 = vec![serde_json::json!({
-                    "repo_id": 201, "installation_id": 2002, "full_name": "mythein/spine",
-                    "name": "spine", "owner_login": "mythein", "default_branch": "main",
-                    "private": false, "archived": false, "html_url": "https://github.com/mythein/spine",
-                    "is_selected": false, "synced_at": "2026-12-17T09:00:00Z"
-                })];
+                        "experience_id": "exp-1",
+                        "project_id": "proj-1",
+                        "project_slug": "logistics",
+                        "name": "Delivery routing",
+                        "stage": st,
+                        "summary": if st == "paused" {
+                            "Paused."
+                        } else if st == "needs_input" {
+                            "Needs one answer."
+                        } else {
+                            "Ready and serving."
+                        },
+                        "questions": if st == "needs_input" {
+                            serde_json::json!([{"id": "q1", "question": "Shift cutoff?"}])
+                        } else {
+                            serde_json::json!([])
+                        },
+                        "served": st == "ready",
+                        "serving": {"live": st == "ready", "status": if st == "ready" { "live" } else { "off" }},
+                        "updated_at": "2026-12-18T09:00:00Z"
+                    })
+                };
+
                 let reply = match (method.as_str(), url.as_str()) {
                     ("GET", "/v1/auth/whoami") => serde_json::json!({
                         "email": "ada@example.com", "user_id": "u", "org_id": "o", "org_name": "Lab"
                     }),
                     ("GET", "/v1/billing/balance") => serde_json::json!({"balance_micros": 0}),
+                    ("GET", "/v1/projects") => serde_json::json!({
+                        "projects": [{
+                            "project_id": "proj-1", "slug": "logistics", "name": "Logistics", "summary": "Fleet", "experience_count": 1
+                        }]
+                    }),
+                    ("GET", "/v1/experiences") => serde_json::json!({
+                        "experiences": [exp_status(&cur_stage)]
+                    }),
+                    ("GET", "/v1/experiences/exp-1/status") => exp_status(&cur_stage),
+                    ("GET", u) if u.starts_with("/v1/experiences/exp-1/updates") => {
+                        serde_json::json!({"updates": cur_updates})
+                    }
+                    ("POST", "/v1/experiences/exp-1/updates") => {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        *st_lock.lock().unwrap() = "ready".into();
+                        upd_lock.lock().unwrap().push(serde_json::json!({
+                            "update_id": "upd-2",
+                            "seq": 2,
+                            "kind": parsed["kind"],
+                            "message": parsed["message"],
+                            "file_ids": [],
+                            "created_at": "2026-12-18T09:05:00Z"
+                        }));
+                        serde_json::json!({
+                            "experience_id": "exp-1",
+                            "update_id": "upd-2",
+                            "update_seq": 2,
+                            "kind": parsed["kind"],
+                            "stage": "ready",
+                            "summary": "Ready and serving.",
+                            "resume_action": "resumed",
+                            "files_uploaded": [],
+                            "created_at": "2026-12-18T09:05:00Z"
+                        })
+                    }
+                    ("POST", "/v1/experiences/exp-1/state") => {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        let next = if parsed["action"] == "pause" {
+                            "paused"
+                        } else {
+                            "ready"
+                        };
+                        *st_lock.lock().unwrap() = next.into();
+                        exp_status(next)
+                    }
+                    ("POST", "/v1/experiences/exp-1/decide") => serde_json::json!({
+                        "experience_id": "exp-1",
+                        "decision_id": "dec-1",
+                        "action": "dispatch_north",
+                        "confidence": 0.91,
+                        "latency_ms": 12.0,
+                        "search_stats": {"secret": 1}
+                    }),
                     ("GET", "/v1/tasks") => serde_json::json!({"tasks": []}),
                     ("GET", "/v1/runs") => serde_json::json!({"runs": [], "training_open": true}),
                     ("GET", "/v1/models") => serde_json::json!({"models": []}),
-                    ("GET", "/v1/github/status") => serde_json::json!({
-                        "configured": true, "connected": true, "app_slug": "mythein",
-                        "bot_login": "mythein[bot]", "bot_id": 370317400,
-                        "bot_email": "370317400+mythein[bot]@users.noreply.github.com",
-                        "coauthor_trailer": "Co-authored-by: mythein[bot] <370317400+mythein[bot]@users.noreply.github.com>",
-                        "install_url": "https://github.com/apps/mythein/installations/new",
-                        "installations": [inst_1001, inst_2002],
-                        "active_installation_id": cur_active,
-                        "selected_repo_count": if cur_active == 1001 { cur_sel.len() } else { 0 },
-                        "selected_repos": []
-                    }),
-                    ("GET", u) if u.starts_with("/v1/github/repos") => {
-                        let use_2002 = u.contains("2002") || cur_active == 2002;
-                        if use_2002 {
-                            serde_json::json!({
-                                "installation": inst_2002,
-                                "manage_url": "https://github.com/organizations/mythein/settings/installations/2002",
-                                "repos": repos_2002, "total_count": 1, "selected_count": 0
-                            })
-                        } else {
-                            serde_json::json!({
-                                "installation": inst_1001,
-                                "manage_url": "https://github.com/organizations/warpdotdev/settings/installations/1001",
-                                "repos": repos_1001, "total_count": 2, "selected_count": cur_sel.len()
-                            })
-                        }
-                    }
-                    ("PUT", "/v1/github/repos/selection") => {
-                        let parsed: Value = serde_json::from_str(&body).unwrap();
-                        let ids: Vec<u64> = parsed["repo_ids"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .filter_map(Value::as_u64)
-                            .collect();
-                        *sel.lock().unwrap() = ids.clone();
-                        serde_json::json!({
-                            "installation": inst_1001,
-                            "selected_repo_ids": ids,
-                            "selected_repos": [],
-                            "selected_count": ids.len()
-                        })
-                    }
-                    ("PATCH", "/v1/github/installations/2002") => {
-                        *act.lock().unwrap() = 2002;
-                        serde_json::json!({"installation": inst_2002, "active_installation_id": 2002})
-                    }
-                    ("POST", "/v1/github/connect") => serde_json::json!({
-                        "state": "tui-state-1234567890",
-                        "install_url": "https://github.com/apps/mythein/installations/new?state=tui-state-1234567890",
-                        "expires_at": "2026-12-17T12:00:00Z"
-                    }),
-                    ("GET", "/v1/github/connect/tui-state-1234567890") => {
-                        if polls.fetch_add(1, Ordering::SeqCst) == 0 {
-                            serde_json::json!({"status": "pending", "source": "tui"})
-                        } else {
-                            serde_json::json!({"status": "completed", "source": "tui", "installation": inst_2002})
-                        }
-                    }
                     _ => serde_json::json!({"detail": "not found"}),
                 };
                 let mut resp = Response::from_string(reply.to_string()).with_status_code(200);
@@ -1743,9 +1961,9 @@ mod tests {
             },
             None,
         );
+        // Signed-in TUI opens directly on the Projects -> Experiences workspace.
         let mut app = App::new(settings);
-        app.run_line("/github");
-        assert!(matches!(app.screen, Screen::Github(_)));
+        assert!(matches!(app.screen, Screen::Workspace(_)));
 
         let wait_until = |app: &mut App, check: &dyn Fn(&App) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(3);
@@ -1759,40 +1977,45 @@ mod tests {
             panic!("condition did not become true within 3s");
         };
 
-        // 1. Loaded active org warpdotdev with 2 repos.
+        // 1. Loads project, experience, and detail.
         wait_until(
             &mut app,
-            &|a| matches!(&a.screen, Screen::Github(s) if !s.loading && s.repos.len() == 2),
+            &|a| matches!(&a.screen, Screen::Workspace(s) if !s.loading && s.detail.is_some()),
         );
 
-        // 2. Move down to docs-internal and toggle Space -> saves [101, 102] to server.
-        app.key(press(KeyCode::Down));
-        app.key(press(KeyCode::Char(' ')));
-        wait_until(
-            &mut app,
-            &|a| matches!(&a.screen, Screen::Github(s) if !s.saving),
-        );
-        assert_eq!(*selected_1001.lock().unwrap(), vec![101, 102]);
-
-        // 3. Switch org to mythein via 'o' -> Down -> Enter.
-        app.key(press(KeyCode::Char('o')));
-        app.key(press(KeyCode::Down));
+        // 2. Press 'u' to answer the clarifying question.
+        app.key(press(KeyCode::Char('u')));
+        typed(&mut app, "18:00 UTC");
         app.key(press(KeyCode::Enter));
         wait_until(
             &mut app,
-            &|a| matches!(&a.screen, Screen::Github(s) if !s.loading && s.active_installation().is_some_and(|i| i.account_login == "mythein")),
+            &|a| matches!(&a.screen, Screen::Workspace(s) if !s.busy && s.detail.as_ref().and_then(|d| d.get("stage")).and_then(Value::as_str) == Some("ready")),
         );
 
-        // 4. Trigger non-blocking connect flow ('c') -> polls pending then completes without freezing.
-        app.key(press(KeyCode::Char('c')));
+        // 3. Press 't' then Enter to test decide (`{}`) and verify `search_stats` is stripped.
+        app.key(press(KeyCode::Char('t')));
+        app.key(press(KeyCode::Enter));
         wait_until(
             &mut app,
-            &|a| matches!(&a.screen, Screen::Github(s) if s.connecting.is_none() && s.notice.as_ref().is_some_and(|(t, _)| *t == Tone::Done)),
+            &|a| matches!(&a.screen, Screen::Workspace(s) if s.last_decision.is_some()),
+        );
+        if let Screen::Workspace(s) = &app.screen {
+            let dec = s.last_decision.as_ref().unwrap();
+            assert_eq!(dec["action"], "dispatch_north");
+            assert!(dec.get("search_stats").is_none());
+        }
+
+        // 4. Press 'p' to pause.
+        app.key(press(KeyCode::Char('p')));
+        wait_until(
+            &mut app,
+            &|a| matches!(&a.screen, Screen::Workspace(s) if !s.busy && s.detail.as_ref().and_then(|d| d.get("stage")).and_then(Value::as_str) == Some("paused")),
         );
 
-        // 5. Close back to Home with 'q'.
-        app.key(press(KeyCode::Char('q')));
+        // 5. Press '/' to jump to Home with slash palette open.
+        app.key(press(KeyCode::Char('/')));
         assert_eq!(app.screen, Screen::Home);
+        assert_eq!(app.input.text, "/");
 
         app.shutdown();
         server.unblock();

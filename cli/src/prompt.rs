@@ -128,6 +128,7 @@ impl MaskedInput {
 
 /// Ask a yes/no question on standard error; only `y` or `yes` is a yes.
 /// End of input counts as no.
+#[allow(dead_code)]
 pub fn confirm(question: &str) -> bool {
     let mut stderr = io::stderr();
     let _ = write!(stderr, "{question} [y/N]: ");

@@ -7,12 +7,11 @@
 use serde_json::{Map, Value};
 
 use crate::cli::BillingCommand;
-use crate::commands::{api_client, engine_error};
+use crate::commands::api_client;
 use crate::config::Settings;
 use crate::error::{CliError, Result};
 use crate::output::{
-    cell, format_micros, format_size, format_time, object_rows, out, print_json, write_csv, yes_no,
-    Format, TableView,
+    cell, format_micros, object_rows, out, print_json, write_csv, yes_no, Format, TableView,
 };
 use crate::timeutil::usage_window;
 
@@ -33,9 +32,6 @@ pub fn run(command: BillingCommand, format: Format, settings: &Settings) -> Resu
             format,
             settings,
         ),
-        BillingCommand::CheckpointStorage { csv } => {
-            checkpoint_storage(csv.as_deref(), format, settings)
-        }
     }
 }
 
@@ -172,48 +168,6 @@ fn usage_total(rows: &[Map<String, Value>]) -> String {
         format_micros(gpu_hour_micros),
         format_micros(sum("cost_micros"))
     )
-}
-
-fn checkpoint_storage(csv: Option<&str>, format: Format, settings: &Settings) -> Result<()> {
-    let response = api_client(settings)?
-        .get_json(&["v1", "checkpoints", "storage"], &[])
-        .map_err(engine_error)?;
-    let rows = object_rows(response.get("rows"), "the storage rows")?;
-
-    if let Some(path) = csv {
-        return write_csv(&rows, path);
-    }
-    if format == Format::Json {
-        print_json(&response);
-        return Ok(());
-    }
-    if rows.is_empty() {
-        out("No checkpoints are stored");
-        return Ok(());
-    }
-    let unsigned =
-        |row: &Map<String, Value>, field: &str| row.get(field).and_then(Value::as_u64).unwrap_or(0);
-    let title = match response.get("as_of").and_then(Value::as_str) {
-        Some(as_of) => format!("Checkpoint storage as of {}", format_time(as_of)),
-        None => "Checkpoint storage".to_string(),
-    };
-    let mut view = TableView::new(&["User", "Checkpoints", "Size"]).titled(title);
-    let (mut count, mut bytes) = (0u64, 0u64);
-    for row in &rows {
-        count += unsigned(row, "checkpoint_count");
-        bytes += unsigned(row, "size_bytes");
-        view.row([
-            cell(row.get("user_email").or(row.get("user_id")), "-"),
-            unsigned(row, "checkpoint_count").to_string(),
-            format_size(unsigned(row, "size_bytes")),
-        ]);
-    }
-    view.print();
-    out(format!(
-        "Total: {count} checkpoint(s), {}",
-        format_size(bytes)
-    ));
-    Ok(())
 }
 
 #[cfg(test)]

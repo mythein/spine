@@ -10,7 +10,7 @@ use crate::commands::api_client;
 use crate::config::{missing_credentials, Settings};
 use crate::credentials::{KeyDetails, KeyRecord, KeyType};
 use crate::error::{CliError, Result};
-use crate::http::{decode, ApiClient};
+use crate::http::{decode, ApiClient, ApiError};
 use crate::output::{out, print_json, Format, TableView};
 use crate::prompt;
 
@@ -74,24 +74,48 @@ pub struct SignedIn {
     pub key_name: String,
 }
 
+/// Failure when validating and storing a pasted key, preserving `ApiError` so
+/// the full-screen interface can classify 401/403 and format with `tui_summary`.
+pub enum StoreKeyError {
+    Api(ApiError),
+    Validation(CliError),
+    Other(CliError),
+}
+
 /// Check a pasted key with the server and store it as the default credential. Nothing is
-/// stored when the server refuses it. The full-screen interface signs in through this too.
+/// stored when the server refuses it.
 pub fn store_key(settings: &Settings, key: &str) -> Result<SignedIn> {
-    let store = settings.credential_store()?;
+    store_key_checked(settings, key).map_err(|error| match error {
+        StoreKeyError::Api(e) => {
+            CliError::with_details("Could not validate the API key", e.summary())
+        }
+        StoreKeyError::Validation(e) => {
+            CliError::with_details("Could not validate the API key", e.to_string())
+        }
+        StoreKeyError::Other(e) => e,
+    })
+}
+
+/// Same as `store_key`, returning the structured `StoreKeyError` for TUI sign-in.
+pub fn store_key_checked(
+    settings: &Settings,
+    key: &str,
+) -> std::result::Result<SignedIn, StoreKeyError> {
+    let store = settings.credential_store().map_err(StoreKeyError::Other)?;
     let key = key.trim().to_string();
     if key.is_empty() {
-        return Err(CliError::new("The API key must not be empty"));
+        return Err(StoreKeyError::Other(CliError::new(
+            "The API key must not be empty",
+        )));
     }
 
     // The key is checked with the key itself, before anything is stored.
-    let validation_failed =
-        |reason: String| CliError::with_details("Could not validate the API key", reason);
-    let client =
-        ApiClient::new(&settings.base_url, &key).map_err(|e| validation_failed(e.to_string()))?;
+    let client = ApiClient::new(&settings.base_url, &key).map_err(StoreKeyError::Validation)?;
     let response = client
         .get_json(&["v1", "auth", "apikey", "me"], &[])
-        .map_err(|e| validation_failed(e.summary()))?;
-    let api_key: SelfApiKey = decode(&response, "the API key description")?;
+        .map_err(StoreKeyError::Api)?;
+    let api_key: SelfApiKey =
+        decode(&response, "the API key description").map_err(StoreKeyError::Other)?;
 
     let signed = SignedIn {
         email: api_key.details.user_details.email.clone(),
@@ -106,8 +130,12 @@ pub fn store_key(settings: &Settings, key: &str) -> Result<SignedIn> {
         details: Some(api_key.details),
         extra: Default::default(),
     };
-    store.add_key(&api_key.key_id, record)?;
-    store.set_default(&api_key.key_id)?;
+    store
+        .add_key(&api_key.key_id, record)
+        .map_err(StoreKeyError::Other)?;
+    store
+        .set_default(&api_key.key_id)
+        .map_err(StoreKeyError::Other)?;
     Ok(signed)
 }
 

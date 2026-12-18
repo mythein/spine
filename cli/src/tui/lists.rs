@@ -1,22 +1,18 @@
-//! The lists of tasks, runs and models, drawn by the interface itself from what
-//! `spine … list -f json` prints: the same request and the same fields as the plain
-//! command, with a coloured status and a progress bar in place of a boxed table.
+//! The lists of projects and experiences, drawn by the interface itself
+//! from what `spine … list -f json` prints: the same request and the same fields as the plain
+//! command, with coloured status indicators in place of a boxed table.
 
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
-use crate::commands::model::{duration, serving};
-use crate::commands::run::{percent, stage_label, status_label};
-use crate::commands::task::size_of;
+use crate::opaque::stage_label as exp_stage_label;
 use crate::output::cell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Tasks,
-    Worlds,
-    Runs,
-    Models,
+    Projects,
+    Experiences,
 }
 
 /// How a cell is coloured.
@@ -37,8 +33,6 @@ pub enum Cell {
     Text(String, Tone),
     /// A dot in the tone's colour, then the words.
     Status(String, Tone),
-    /// A bar filled to the percent, in the tone's colour.
-    Bar(u64, Tone),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,10 +57,14 @@ pub fn kind_of(words: &[String]) -> Option<Kind> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["task", "list"] => Some(Kind::Tasks),
-        ["task", "worlds"] => Some(Kind::Worlds),
-        ["run", "list"] | ["run", "list", "--task", _] => Some(Kind::Runs),
-        ["model", "list"] | ["model", "list", "--served"] => Some(Kind::Models),
+        ["project", "list"] | ["project", "list", "--include-archived"] => Some(Kind::Projects),
+        ["experience" | "exp", "list"]
+        | ["experience" | "exp", "list", "--include-archived"]
+        | ["experience" | "exp", "list", "--project", _]
+        | ["experience" | "exp", "list", "--project", _, "--include-archived"]
+        | ["experience" | "exp", "list", "--include-archived", "--project", _] => {
+            Some(Kind::Experiences)
+        }
         _ => None,
     }
 }
@@ -99,129 +97,78 @@ fn rows<'a>(json: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
 
 pub fn table(kind: Kind, json: &Value) -> Option<Table> {
     match kind {
-        Kind::Tasks => {
-            let tasks = rows(json, "tasks")?;
+        Kind::Projects => {
+            let projects = rows(json, "projects")?;
             Some(Table {
-                title: match tasks.len() {
-                    0 => "No tasks yet. Create one in the console, or with spine task create --prompt \"...\"".into(),
-                    n => plural(n, "task", "tasks"),
+                title: match projects.len() {
+                    0 => "No projects yet. Create one with spine project create --name \"...\" --summary \"...\"".into(),
+                    n => plural(n, "project", "projects"),
                 },
-                columns: vec!["Task", "Name", "Files", "Updated"],
-                rows: tasks
+                columns: vec!["Project", "Name", "Experiences", "Updated"],
+                rows: projects
                     .iter()
-                    .map(|task| {
-                        let count = task.get("file_count").and_then(Value::as_u64).unwrap_or(0);
-                        let files = match count {
-                            0 => "none".to_string(),
-                            n => format!("{} · {}", plural(n as usize, "file", "files"), size_of(task.get("total_bytes"))),
-                        };
-                        let updated = cell(task.get("updated_at").or(task.get("created_at")), "");
+                    .map(|project| {
+                        let count = project
+                            .get("experience_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let updated =
+                            cell(project.get("updated_at").or(project.get("created_at")), "");
                         vec![
-                            Cell::Text(cell(task.get("id"), ""), Tone::Quiet),
-                            Cell::Text(cell(task.get("name"), ""), Tone::Plain),
-                            Cell::Text(files, if count == 0 { Tone::Quiet } else { Tone::Plain }),
+                            Cell::Text(
+                                cell(project.get("project_id").or_else(|| project.get("id")), ""),
+                                Tone::Quiet,
+                            ),
+                            Cell::Text(cell(project.get("name"), ""), Tone::Plain),
+                            Cell::Text(
+                                plural(count as usize, "experience", "experiences"),
+                                if count == 0 { Tone::Quiet } else { Tone::Plain },
+                            ),
                             Cell::Text(short_time(&updated), Tone::Quiet),
                         ]
                     })
                     .collect(),
             })
         }
-        Kind::Worlds => {
-            let worlds = rows(json, "worlds")?;
+        Kind::Experiences => {
+            let experiences = rows(json, "experiences")?;
             Some(Table {
-                title: match worlds.len() {
-                    0 => "No catalog worlds listed for this account.".into(),
-                    n => plural(n, "world", "worlds"),
+                title: match experiences.len() {
+                    0 => "No experiences yet. Create one with spine experience create --project <id> --brief \"...\"".into(),
+                    n => plural(n, "experience", "experiences"),
                 },
-                columns: vec!["World", "Name", "Description"],
-                rows: worlds
+                columns: vec!["Experience", "Name", "Stage", "Serving", "Updated"],
+                rows: experiences
                     .iter()
-                    .map(|world| {
-                        vec![
-                            Cell::Text(cell(world.get("id"), ""), Tone::Quiet),
-                            Cell::Text(cell(world.get("name"), ""), Tone::Plain),
-                            Cell::Text(cell(world.get("description"), ""), Tone::Plain),
-                        ]
-                    })
-                    .collect(),
-            })
-        }
-        Kind::Runs => {
-            let runs = rows(json, "runs")?;
-            let open = json
-                .get("training_open")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            Some(Table {
-                title: match (runs.len(), open) {
-                    (0, true) => {
-                        "No runs yet. Start one with spine run start TASK_ID --max-gpu-hours N"
-                            .into()
-                    }
-                    (0, false) => "No runs yet. Training is coming soon.".into(),
-                    (n, _) => plural(n, "run", "runs"),
-                },
-                columns: vec!["Run", "Task", "Status", "Progress", "Started"],
-                rows: runs
-                    .iter()
-                    .map(|run| {
-                        let status = cell(run.get("status"), "");
-                        let tone = match status.as_str() {
-                            "succeeded" => Tone::Good,
-                            "failed" => Tone::Bad,
-                            "cancelled" => Tone::Warn,
+                    .map(|exp| {
+                        let stage = cell(exp.get("stage"), "setting_up");
+                        let tone = match stage.as_str() {
+                            "ready" => Tone::Good,
+                            "needs_input" => Tone::Warn,
+                            "error" => Tone::Bad,
+                            "paused" | "archived" => Tone::Quiet,
                             _ => Tone::Busy,
                         };
-                        let label = if status == "running" {
-                            stage_label(&cell(run.get("stage"), "")).to_string()
+                        let live = exp
+                            .get("served")
+                            .and_then(Value::as_bool)
+                            .or_else(|| exp.pointer("/serving/live").and_then(Value::as_bool))
+                            .unwrap_or(false);
+                        let served = if live {
+                            Cell::Status("Live".into(), Tone::Good)
                         } else {
-                            status_label(&status).to_string()
+                            Cell::Text("Off".into(), Tone::Quiet)
                         };
+                        let updated = cell(exp.get("updated_at").or(exp.get("created_at")), "");
                         vec![
-                            Cell::Text(cell(run.get("id"), ""), Tone::Quiet),
-                            Cell::Text(cell(run.get("task_name"), ""), Tone::Plain),
-                            Cell::Status(label, tone),
-                            Cell::Bar(percent(run), tone),
-                            Cell::Text(short_time(&cell(run.get("created_at"), "")), Tone::Quiet),
-                        ]
-                    })
-                    .collect(),
-            })
-        }
-        Kind::Models => {
-            let models = rows(json, "models")?;
-            Some(Table {
-                title: match models.len() {
-                    0 => "No models yet. A run that finishes leaves one.".into(),
-                    n => plural(n, "model", "models"),
-                },
-                columns: vec!["Model", "Name", "Result", "Trained in", "Serving"],
-                rows: models
-                    .iter()
-                    .map(|model| {
-                        let result = match cell(model.pointer("/evaluation/verdict"), "").as_str() {
-                            "better" => Cell::Status("Better".into(), Tone::Good),
-                            "not_better" => Cell::Status("Not better".into(), Tone::Warn),
-                            "inconclusive" => Cell::Status("Inconclusive".into(), Tone::Quiet),
-                            other => Cell::Text(other.to_string(), Tone::Quiet),
-                        };
-                        let trained = model
-                            .pointer("/training/seconds")
-                            .and_then(Value::as_f64)
-                            .map(duration)
-                            .unwrap_or_default();
-                        let served = match serving(model).as_str() {
-                            "on" => Cell::Status("Serving".into(), Tone::Good),
-                            "starting" => Cell::Status("Starting".into(), Tone::Busy),
-                            "stopping" => Cell::Status("Stopping".into(), Tone::Busy),
-                            _ => Cell::Text("Off".into(), Tone::Quiet),
-                        };
-                        vec![
-                            Cell::Text(cell(model.get("id"), ""), Tone::Quiet),
-                            Cell::Text(cell(model.get("name"), ""), Tone::Plain),
-                            result,
-                            Cell::Text(trained, Tone::Plain),
+                            Cell::Text(
+                                cell(exp.get("experience_id").or_else(|| exp.get("id")), ""),
+                                Tone::Quiet,
+                            ),
+                            Cell::Text(cell(exp.get("name"), ""), Tone::Plain),
+                            Cell::Status(exp_stage_label(&stage).to_string(), tone),
                             served,
+                            Cell::Text(short_time(&updated), Tone::Quiet),
                         ]
                     })
                     .collect(),
@@ -241,75 +188,47 @@ mod tests {
 
     #[test]
     fn only_plain_list_commands_are_drawn_natively() {
-        assert_eq!(kind_of(&words("task list")), Some(Kind::Tasks));
-        assert_eq!(kind_of(&words("task worlds")), Some(Kind::Worlds));
-        assert_eq!(kind_of(&words("run list --task t-1")), Some(Kind::Runs));
-        assert_eq!(kind_of(&words("model list --served")), Some(Kind::Models));
-        assert_eq!(kind_of(&words("task list -f json")), None);
-        assert_eq!(kind_of(&words("task info t-1")), None);
+        assert_eq!(kind_of(&words("project list")), Some(Kind::Projects));
+        assert_eq!(kind_of(&words("experience list")), Some(Kind::Experiences));
+        assert_eq!(
+            kind_of(&words("exp list --project p-1")),
+            Some(Kind::Experiences)
+        );
+        assert_eq!(kind_of(&words("task list")), None);
+        assert_eq!(kind_of(&words("run list")), None);
+        assert_eq!(kind_of(&words("model list")), None);
+        assert_eq!(kind_of(&words("project list -f json")), None);
+        assert_eq!(kind_of(&words("experience status e-1")), None);
     }
 
     #[test]
-    fn runs_carry_their_state_in_colour_and_a_bar() {
-        let json = json!({"training_open": true, "runs": [
-            {"id": "run-2", "task_name": "Routing", "status": "running", "stage": "training", "progress": 41, "created_at": "2026-12-12T09:05:00Z"},
-            {"id": "run-1", "task_name": "Stock", "status": "failed", "progress": 34, "created_at": "bad"},
-        ]});
-        let table = table(Kind::Runs, &json).unwrap();
-        assert_eq!(table.title, "2 runs");
-        assert_eq!(
-            table.rows[0][2],
-            Cell::Status("Training".into(), Tone::Busy)
-        );
-        assert_eq!(table.rows[0][3], Cell::Bar(41, Tone::Busy));
-        assert_eq!(
-            table.rows[0][4],
-            Cell::Text("12 Dec 09:05".into(), Tone::Quiet)
-        );
-        assert_eq!(table.rows[1][2], Cell::Status("Failed".into(), Tone::Bad));
-        assert_eq!(table.rows[1][4], Cell::Text("bad".into(), Tone::Quiet));
-        let empty = table_of(json!({"training_open": false, "runs": []}));
-        assert_eq!(empty.title, "No runs yet. Training is coming soon.");
-    }
-
-    fn table_of(json: Value) -> Table {
-        table(Kind::Runs, &json).unwrap()
-    }
-
-    #[test]
-    fn tasks_and_models_read_as_the_console_does() {
-        let tasks = table(Kind::Tasks, &json!({"tasks": [{"id": "t-1", "name": "Stock", "file_count": 3, "total_bytes": 2048}]})).unwrap();
-        assert_eq!(tasks.title, "1 task");
-        assert_eq!(
-            tasks.rows[0][2],
-            Cell::Text("3 files · 2.0 KiB".into(), Tone::Plain)
-        );
-        let models = table(
-            Kind::Models,
-            &json!({"models": [{"id": "m-1", "name": "Stock", "evaluation": {"verdict": "better"},
-            "training": {"seconds": 3725.0}, "serving": {"status": "on"}}]}),
+    fn projects_and_experiences_render_opaque_stage_and_serving() {
+        let projects = table(
+            Kind::Projects,
+            &json!({"projects": [{"project_id": "p-1", "slug": "logistics", "name": "Logistics", "experience_count": 2, "updated_at": "2026-12-18T09:05:00Z"}]}),
         )
         .unwrap();
-        assert_eq!(models.rows[0][2], Cell::Status("Better".into(), Tone::Good));
+        assert_eq!(projects.title, "1 project");
         assert_eq!(
-            models.rows[0][4],
-            Cell::Status("Serving".into(), Tone::Good)
+            projects.rows[0][2],
+            Cell::Text("2 experiences".into(), Tone::Plain)
         );
-        assert!(table(Kind::Models, &json!({"nothing": 1})).is_none());
-        let worlds = table(
-            Kind::Worlds,
-            &json!({"worlds": [{"id": "peak-store-r1", "name": "Peak Store", "description": "Dispatch grid storage."}]}),
+
+        let exps = table(
+            Kind::Experiences,
+            &json!({"experiences": [
+                {"experience_id": "e-1", "name": "Routing", "stage": "ready", "served": true, "updated_at": "2026-12-18T09:05:00Z"},
+                {"experience_id": "e-2", "name": "Pricing", "stage": "needs_input", "served": false, "updated_at": "2026-12-18T09:05:00Z"}
+            ]}),
         )
         .unwrap();
-        assert_eq!(worlds.title, "1 world");
+        assert_eq!(exps.title, "2 experiences");
+        assert_eq!(exps.rows[0][2], Cell::Status("Ready".into(), Tone::Good));
+        assert_eq!(exps.rows[0][3], Cell::Status("Live".into(), Tone::Good));
         assert_eq!(
-            worlds.rows[0][0],
-            Cell::Text("peak-store-r1".into(), Tone::Quiet)
+            exps.rows[1][2],
+            Cell::Status("Needs input".into(), Tone::Warn)
         );
-        let no_worlds = table(Kind::Worlds, &json!({"worlds": []})).unwrap();
-        assert_eq!(
-            no_worlds.title,
-            "No catalog worlds listed for this account."
-        );
+        assert_eq!(exps.rows[1][3], Cell::Text("Off".into(), Tone::Quiet));
     }
 }

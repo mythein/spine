@@ -4,12 +4,11 @@ mod cli;
 mod commands;
 mod config;
 mod credentials;
-mod download;
 mod error;
 mod http;
 mod imports;
+mod opaque;
 mod output;
-mod paths;
 mod prompt;
 mod timeutil;
 mod tui;
@@ -43,7 +42,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let settings = Settings::from_env();
-    let format = cli.format;
+    let format = if cli.json { Format::Json } else { cli.format };
     let Some(command) = cli.command else {
         // Bare `spine` at a terminal is the full-screen interface. Piped or scripted, it is
         // the usage error it always was.
@@ -58,14 +57,40 @@ fn run(cli: Cli) -> Result<()> {
         });
     };
     match command {
+        Command::Project(command) => commands::project::run(command, format, &settings),
+        Command::Experience(command) => commands::experience::run(command, format, &settings),
+        Command::Decide {
+            id,
+            state,
+            taken,
+            effort,
+            session_id,
+            reset_session,
+            feedback,
+        } => commands::experience::run_top_decide(
+            id,
+            commands::experience::DecideInput {
+                state,
+                taken,
+                effort,
+                session_id,
+                reset_session,
+                feedback,
+            },
+            format,
+            &settings,
+        ),
+        Command::Ask { id, question } => {
+            commands::experience::run_top_ask(id, question, format, &settings)
+        }
+        Command::Outcome {
+            decision_id,
+            reward,
+            outcome,
+        } => commands::experience::run_top_outcome(decision_id, reward, outcome, format, &settings),
         Command::Auth(command) => commands::auth::run(command, format, &settings),
         Command::Billing(command) => commands::billing::run(command, format, &settings),
-        Command::Checkpoint(command) => commands::checkpoint::run(command, format, &settings),
-        Command::Session(command) => commands::session::run(command, format, &settings),
-        Command::Task(command) => commands::task::run(command, format, &settings),
-        Command::Run(command) => commands::run::run(command, format, &settings),
-        Command::Model(command) => commands::model::run(command, format, &settings),
-        Command::Github(command) => commands::github::run(command, format, &settings),
+        Command::Mcp => commands::mcp::run(&settings),
         Command::Version => {
             let version = env!("CARGO_PKG_VERSION");
             match format {

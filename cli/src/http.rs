@@ -71,10 +71,67 @@ impl ApiError {
             } => format!("Unexpected response from {method} {path}: {reason}"),
         }
     }
+
+    /// Calm, plain-language summary for user-facing TUI banners and errors.
+    /// Never exposes raw API URLs, IP addresses, hostnames, HTTP verbs, or env-var hints.
+    pub fn tui_summary(&self) -> String {
+        match self {
+            ApiError::Status { status, detail, .. } => match status {
+                401 => "Your API key was rejected. Sign in again with /login.".into(),
+                402 => "Please check your billing balance before continuing.".into(),
+                403 => safe_tui_detail(detail.as_deref())
+                    .unwrap_or_else(|| "This account cannot perform that action right now.".into()),
+                404 => "That item could not be found.".into(),
+                409 => safe_tui_detail(detail.as_deref())
+                    .unwrap_or_else(|| "That action cannot be completed right now.".into()),
+                422 => safe_tui_detail(detail.as_deref())
+                    .unwrap_or_else(|| "Please check the input and try again.".into()),
+                429 => "Too many requests right now. Please wait a moment and try again.".into(),
+                500..=599 => {
+                    "Mythein is temporarily unavailable. Please try again in a moment.".into()
+                }
+                _ => safe_tui_detail(detail.as_deref()).unwrap_or_else(|| {
+                    "The request could not be completed. Please try again.".into()
+                }),
+            },
+            ApiError::Timeout { .. } => {
+                "The request timed out. Please try again in a moment.".into()
+            }
+            ApiError::Connection { .. } => {
+                "Mythein is temporarily unreachable. Please check your connection and try again."
+                    .into()
+            }
+            ApiError::BadResponse { .. } => {
+                "Received an unexpected response. Please try again in a moment.".into()
+            }
+        }
+    }
+}
+
+fn safe_tui_detail(detail: Option<&str>) -> Option<String> {
+    let text = detail?.trim();
+    if text.is_empty() || text.len() > 240 {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("127.0.0.")
+        || lower.contains("localhost")
+        || lower.contains("spine_base_url")
+        || lower.contains("api url")
+        || !crate::opaque::is_safe_public_text(text, 240, false)
+    {
+        return None;
+    }
+    Some(text.to_string())
 }
 
 impl From<ApiError> for CliError {
     fn from(error: ApiError) -> Self {
+        if std::env::var_os("SPINE_TUI_ERRORS").is_some_and(|v| !v.is_empty() && v != "0") {
+            return CliError::new(error.tui_summary());
+        }
         let (message, hint): (String, Option<&str>) = match &error {
             ApiError::Status { status, .. } => match status {
                 400 => ("The request was not accepted".into(), None),
@@ -291,8 +348,19 @@ impl ApiClient {
                 detail: read_detail(response).filter(|message| {
                     !matches!(
                         segments,
-                        ["v1", "worlds" | "tasks" | "runs" | "models" | "chat", ..]
-                    ) || public_text(message)
+                        [
+                            "v1",
+                            "tasks"
+                                | "runs"
+                                | "models"
+                                | "chat"
+                                | "projects"
+                                | "experiences"
+                                | "outcomes",
+                            ..
+                        ]
+                    ) || (public_text(message) && !crate::opaque::contains_forbidden(message))
+                        || (status == 422 && public_validation_detail(message))
                 }),
                 method,
                 path,
@@ -316,6 +384,7 @@ impl ApiClient {
 
 /// Client for signed download links. It sends no API key and follows
 /// redirects, since such links usually point at a storage service.
+#[allow(dead_code)]
 pub fn download_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(CONNECT_TIMEOUT)
@@ -324,7 +393,19 @@ pub fn download_agent() -> ureq::Agent {
         .build()
 }
 
+/// Client for signed upload links. It sends no API key and refuses redirects
+/// so a presigned PUT cannot be forwarded to another host.
+pub fn upload_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout_read(DOWNLOAD_READ_TIMEOUT)
+        .redirects(0)
+        .user_agent(USER_AGENT)
+        .build()
+}
+
 /// Check a download link before fetching it: HTTPS, or HTTP on this machine.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_download_url(raw: &str) -> Result<Url, CliError> {
     let url = Url::parse(raw).map_err(|e| {
         CliError::with_details(
@@ -428,6 +509,7 @@ pub(crate) fn public_text(text: &str) -> bool {
 
 /// Model prose may include dates, rates and fractions. Keep paths and engine
 /// diagnostics out without suppressing a legitimate "2/3" in a recommendation.
+#[allow(dead_code)]
 pub(crate) fn public_content(text: &str) -> bool {
     let text = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
     !text.contains('\\')
@@ -441,6 +523,13 @@ pub(crate) fn public_content(text: &str) -> bool {
                     || word.starts_with("./")
             })
         && safe_words(&text)
+}
+
+/// Validation error details (HTTP 422) may reference user-facing API fields and
+/// safe serving/session constraints while still blocking local paths and internal
+/// engine/runtime/architecture terms.
+pub(crate) fn public_validation_detail(text: &str) -> bool {
+    crate::opaque::is_safe_public_text(text, 500, false)
 }
 
 fn safe_words(text: &str) -> bool {
@@ -593,6 +682,25 @@ mod tests {
     }
 
     #[test]
+    fn validation_detail_surfaces_safe_422_while_blocking_internals() {
+        assert!(public_validation_detail(
+            "This model currently supports the standard latency tier only."
+        ));
+        assert!(public_validation_detail(
+            "Stateful session options and feedback are only supported by stateful models."
+        ));
+        assert!(!public_validation_detail(
+            "Experience Runtime models currently serve on CPU fp32 (standard latency tier) only."
+        ));
+        assert!(!public_validation_detail(
+            "Experience Runtime training requires fp32 precision, not bf16"
+        ));
+        assert!(!public_validation_detail("Loaded /tmp/lanes.so on cuda"));
+        assert!(!public_validation_detail("Failed reading experience.cpp"));
+        assert!(!public_validation_detail("Invalid review.json"));
+    }
+
+    #[test]
     fn detail_string_is_returned_as_is() {
         assert_eq!(
             error_detail(r#"{"detail": "Invalid API key"}"#).as_deref(),
@@ -674,6 +782,33 @@ mod tests {
         assert!(parse_download_url("http://127.0.0.1:9/a").is_ok());
         assert!(parse_download_url("http://storage.example/a").is_err());
         assert!(parse_download_url("not a url").is_err());
+    }
+
+    #[test]
+    fn tui_summary_never_leaks_urls_or_ips() {
+        let errs = [
+            ApiError::Timeout {
+                base_url: "https://api.mythein.com".into(),
+            },
+            ApiError::Connection {
+                base_url: "http://127.0.0.1:8787".into(),
+                reason: "connection refused".into(),
+            },
+            ApiError::Status {
+                status: 502,
+                detail: Some("upstream http://10.0.0.5:8000 failed".into()),
+                method: "GET",
+                path: "/v1/projects".into(),
+            },
+        ];
+        for err in errs {
+            let msg = err.tui_summary();
+            assert!(!msg.contains("http://"), "{msg}");
+            assert!(!msg.contains("https://"), "{msg}");
+            assert!(!msg.contains("127.0.0.1"), "{msg}");
+            assert!(!msg.contains("10.0.0.5"), "{msg}");
+            assert!(!msg.contains("api.mythein.com"), "{msg}");
+        }
     }
 
     #[test]

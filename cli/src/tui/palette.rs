@@ -5,10 +5,10 @@
 pub enum Action {
     /// Run `spine` with these arguments, then whatever was typed after the command.
     Spine(&'static [&'static str]),
-    /// Follow a run with a live progress bar until it ends.
+    /// Open the interactive Projects -> Experiences workspace.
+    Workspace,
+    /// Follow an experience or run with a plain-language status view until it settles.
     Watch,
-    /// Open the interactive GitHub organization and repository manager.
-    Github,
     /// Open a page of the console or the docs in the browser.
     Open(Page),
     Login,
@@ -27,7 +27,7 @@ pub enum Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
     pub name: &'static str,
-    /// What it takes, as `<run-id>`; empty when it takes nothing.
+    /// What it takes, as `<experience-id>`; empty when it takes nothing.
     pub args: &'static str,
     pub about: &'static str,
     pub action: Action,
@@ -51,90 +51,69 @@ const fn command(
     }
 }
 
-/// In the order the list shows them: the everyday ones first.
+/// In the order the list shows them: Projects and Experiences first.
 pub const COMMANDS: &[Command] = &[
     command(
-        "tasks",
+        "workspace",
         "",
-        "List your tasks",
-        Action::Spine(&["task", "list"]),
+        "Open the projects and experiences workspace",
+        Action::Workspace,
         true,
     ),
     command(
-        "task",
-        "<task-id>",
-        "Show a task and its files",
-        Action::Spine(&["task", "info"]),
-        true,
-    ),
-    command(
-        "worlds",
+        "projects",
         "",
-        "List available catalog worlds",
-        Action::Spine(&["task", "worlds"]),
+        "List your projects",
+        Action::Spine(&["project", "list"]),
         true,
     ),
     command(
-        "runs",
+        "project",
+        "<project-id>",
+        "Show a project and its experiences",
+        Action::Spine(&["project", "info"]),
+        true,
+    ),
+    command(
+        "experiences",
         "",
-        "List training runs and how far each is",
-        Action::Spine(&["run", "list"]),
+        "List your experiences",
+        Action::Spine(&["experience", "list"]),
         true,
     ),
     command(
-        "run",
-        "<run-id>",
-        "Show a run and its result",
-        Action::Spine(&["run", "info"]),
+        "experience",
+        "<experience-id>",
+        "Show an experience's plain-language status",
+        Action::Spine(&["experience", "status"]),
         true,
     ),
     command(
         "watch",
-        "<run-id>",
-        "Follow a run until it ends",
+        "<id>",
+        "Follow an experience until it settles",
         Action::Watch,
         true,
     ),
     command(
-        "models",
-        "",
-        "List the models your runs trained",
-        Action::Spine(&["model", "list"]),
-        true,
-    ),
-    command(
-        "model",
-        "<model-id>",
-        "Show a model and how it was trained",
-        Action::Spine(&["model", "info"]),
-        true,
-    ),
-    command(
         "import-langfuse",
-        "<task-id>",
-        "Import Langfuse traces, spans and scores into a task",
-        Action::Spine(&["task", "import", "langfuse"]),
+        "<experience-id>",
+        "Import Langfuse traces, spans and scores into an experience",
+        Action::Spine(&["experience", "import", "langfuse"]),
         true,
     ),
     command(
         "import-langsmith",
-        "<task-id>",
-        "Import LangSmith runs, spans and feedback into a task",
-        Action::Spine(&["task", "import", "langsmith"]),
+        "<experience-id>",
+        "Import LangSmith runs, spans and feedback into an experience",
+        Action::Spine(&["experience", "import", "langsmith"]),
         true,
     ),
     command(
         "import-hf",
-        "<dataset> <task-id>",
-        "Import a Hugging Face dataset split into a task",
-        Action::Spine(&["task", "import", "hf"]),
-        true,
-    ),
-    command(
-        "github",
-        "",
-        "Connect GitHub, switch orgs and select repositories",
-        Action::Github,
+        "<dataset> <experience-id>",
+        "Import a Hugging Face dataset split into an experience",
+        Action::Spine(&["experience", "import", "hf"]),
         true,
     ),
     command(
@@ -228,7 +207,7 @@ pub fn matching(typed: &str) -> Vec<&'static Command> {
     first
 }
 
-/// Split a line the way a shell would, for quotes only: `task create --name "Order dispatch"`.
+/// Split a line the way a shell would, for quotes only: `project create --name "Order dispatch"`.
 pub fn split(line: &str) -> Result<Vec<String>, &'static str> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -281,12 +260,18 @@ mod tests {
 
     #[test]
     fn a_prefix_comes_before_a_match_elsewhere() {
-        let names: Vec<&str> = matching("mo").iter().map(|c| c.name).collect();
-        assert_eq!(&names[..2], &["models", "model"]);
+        let names: Vec<&str> = matching("exp").iter().map(|c| c.name).collect();
+        assert_eq!(&names[..2], &["experiences", "experience"]);
         assert!(matching("").len() == COMMANDS.len());
         assert!(matching("zzz").is_empty());
         // A word of the description finds it too.
         assert!(matching("browser").iter().any(|c| c.name == "docs"));
+        // Removed commands are absent.
+        for removed in [
+            "worlds", "github", "tasks", "task", "runs", "run", "models", "model",
+        ] {
+            assert!(find(removed).is_none(), "expected /{removed} removed");
+        }
     }
 
     #[test]
@@ -329,13 +314,13 @@ mod tests {
     #[test]
     fn quotes_keep_words_together() {
         assert_eq!(
-            split(r#"task create --name "Order dispatch" --goal 'x y'"#).unwrap(),
+            split(r#"project create --name "Order dispatch" --summary 'x y'"#).unwrap(),
             [
-                "task",
+                "project",
                 "create",
                 "--name",
                 "Order dispatch",
-                "--goal",
+                "--summary",
                 "x y"
             ]
         );

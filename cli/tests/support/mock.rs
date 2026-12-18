@@ -632,7 +632,9 @@ fn route(
             {"id":"city","name":"City","description":"Deliver parcels.","device":"hidden"},
             {"id":"bad","name":"Skip","description":"Use /tmp/experience.cpp"},
         ], "algorithm": "hidden"})),
-        (_, ["v1", "tasks", rest @ ..]) => tasks(state, method, rest, body, base_url),
+        (_, ["v1", "tasks" | "experiences", rest @ ..]) => {
+            tasks(state, method, rest, body, base_url)
+        }
         (_, ["v1", "runs", rest @ ..]) => runs(state, method, rest, body, &query),
         (_, ["v1", "models", rest @ ..]) => models(state, method, rest, body),
         (_, ["v1", "github", rest @ ..]) => github_routes(state, method, rest, body, &query),

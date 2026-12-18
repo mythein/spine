@@ -122,10 +122,10 @@ pub struct HuggingFaceOptions {
     pub token: Option<String>,
 }
 
-/// Output target for an import: upload to a Spine task, write locally, or both.
+/// Output target for an import: upload to a Spine experience, write locally, or both.
 #[derive(Debug, Clone)]
 pub struct ImportTarget {
-    pub task_id: Option<String>,
+    pub experience_id: Option<String>,
     pub output: Option<PathBuf>,
     pub file_name: Option<String>,
     pub include_summary: bool,
