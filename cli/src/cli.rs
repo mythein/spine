@@ -123,6 +123,13 @@ pub enum Command {
     #[command(subcommand)]
     Org(OrgCommand),
 
+    /// View daily, weekly, all-time, and serving token usage
+    Usage {
+        /// Number of recent UTC days to include (1..90)
+        #[arg(long, default_value_t = 14, value_parser = clap::value_parser!(u16).range(1..=90))]
+        days: u16,
+    },
+
     /// View the balance, GPU prices and usage
     #[command(subcommand)]
     Billing(BillingCommand),

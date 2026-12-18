@@ -1145,6 +1145,142 @@ fn sanitize_training(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
     (!clean.is_empty()).then_some(clean)
 }
 
+/// Sanitize a `GET /v1/usage/tokens` response so only locked contract fields
+/// survive and experience names pass the public text gate.
+pub(crate) fn sanitize_token_usage(raw: &Value) -> Value {
+    let Some(obj) = raw.as_object() else {
+        return json!({
+            "organization_id": "",
+            "window_days": 14,
+            "totals": {},
+            "daily": [],
+            "by_experience": [],
+        });
+    };
+    let mut clean = Map::new();
+    clean.insert(
+        "organization_id".into(),
+        json!(obj
+            .get("organization_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")),
+    );
+    clean.insert(
+        "window_days".into(),
+        json!(obj.get("window_days").and_then(Value::as_u64).unwrap_or(14)),
+    );
+
+    let raw_totals = obj.get("totals").and_then(Value::as_object);
+    let mut totals = Map::new();
+    for key in [
+        "all_time_tokens",
+        "today_tokens",
+        "week_tokens",
+        "serving_tokens",
+        "serving_today_tokens",
+        "serving_week_tokens",
+        "training_tokens",
+        "training_today_tokens",
+        "training_week_tokens",
+        "serving_requests_all_time",
+        "serving_requests_today",
+        "serving_requests_week",
+    ] {
+        let n = raw_totals
+            .and_then(|t| t.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        totals.insert(key.into(), json!(n));
+    }
+    clean.insert("totals".into(), Value::Object(totals));
+
+    let mut daily = Vec::new();
+    if let Some(rows) = obj.get("daily").and_then(Value::as_array) {
+        for item in rows.iter().take(90) {
+            let Some(row) = item.as_object() else {
+                continue;
+            };
+            let date = row
+                .get("date")
+                .and_then(Value::as_str)
+                .filter(|s| is_safe_public_text(s, 32, false))
+                .unwrap_or("");
+            let mut clean_row = Map::new();
+            clean_row.insert("date".into(), json!(date));
+            for key in [
+                "total_tokens",
+                "prompt_tokens",
+                "completion_tokens",
+                "serving_tokens",
+                "training_tokens",
+                "serving_requests",
+            ] {
+                let n = row.get(key).and_then(Value::as_u64).unwrap_or(0);
+                clean_row.insert(key.into(), json!(n));
+            }
+            daily.push(Value::Object(clean_row));
+        }
+    }
+    clean.insert("daily".into(), Value::Array(daily));
+
+    let mut by_experience = Vec::new();
+    if let Some(rows) = obj.get("by_experience").and_then(Value::as_array) {
+        for item in rows.iter().take(200) {
+            let Some(row) = item.as_object() else {
+                continue;
+            };
+            let exp_id = row
+                .get("experience_id")
+                .and_then(Value::as_str)
+                .filter(|s| is_safe_public_text(s, 128, false))
+                .unwrap_or("");
+            let exp_name = row
+                .get("experience_name")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    s.chars()
+                        .filter(|c| !c.is_control())
+                        .take(200)
+                        .collect::<String>()
+                })
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if exp_id.is_empty() {
+                        "Experience".to_string()
+                    } else {
+                        exp_id.to_string()
+                    }
+                });
+            let updated_at = row
+                .get("updated_at")
+                .and_then(Value::as_str)
+                .filter(|s| is_safe_public_text(s, 64, false))
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            let last_used_at = row
+                .get("last_used_at")
+                .and_then(Value::as_str)
+                .filter(|s| is_safe_public_text(s, 64, false))
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            by_experience.push(json!({
+                "experience_id": exp_id,
+                "experience_name": exp_name,
+                "served": row.get("served").and_then(Value::as_bool).unwrap_or(false),
+                "updated_at": updated_at,
+                "total_tokens": row.get("total_tokens").and_then(Value::as_u64).unwrap_or(0),
+                "serving_tokens": row.get("serving_tokens").and_then(Value::as_u64).unwrap_or(0),
+                "serving_requests": row.get("serving_requests").and_then(Value::as_u64).unwrap_or(0),
+                "last_used_at": last_used_at,
+            }));
+        }
+    }
+    clean.insert("by_experience".into(), Value::Array(by_experience));
+
+    Value::Object(clean)
+}
+
 pub(crate) fn sanitize_experience_file(raw: &Value) -> Value {
     let Some(obj) = raw.as_object() else {
         return json!({});

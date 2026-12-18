@@ -7,6 +7,8 @@ pub enum Action {
     Spine(&'static [&'static str]),
     /// Open the interactive Projects -> Experiences workspace.
     Workspace,
+    /// Open the interactive Token Usage dashboard.
+    Usage,
     /// Follow an experience or run with a plain-language status view until it settles.
     Watch,
     /// Open a page of the console or the docs in the browser.
@@ -134,9 +136,9 @@ pub const COMMANDS: &[Command] = &[
     ),
     command(
         "usage",
-        "<from> <to>",
-        "Show GPU usage between two dates, 14 days at most",
-        Action::Spine(&["billing", "usage"]),
+        "[--days 14]",
+        "Show daily, weekly, all-time, and serving token usage",
+        Action::Usage,
         true,
     ),
     command(

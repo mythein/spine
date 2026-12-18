@@ -16,14 +16,17 @@ use time::{OffsetDateTime, UtcOffset};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{Input, Tone};
-use super::logo;
+use super::mascot::{self, MascotSize, MascotState};
 use super::theme::Theme;
 use super::watch::{fmt_compact_count, fmt_rate, fmt_score, fmt_signed, TrainingMetrics};
+use crate::commands::usage::TokenUsageReport;
 use crate::opaque::{
     default_summary_for_stage, sanitize_experience_decision, sanitize_experience_status,
     sanitize_experience_summary, sanitize_experience_update_item, sanitize_project, stage_label,
 };
-use crate::output::cell;
+use crate::output::{
+    cell, format_relative_time, format_short_utc, format_tokens_compact, format_tokens_exact,
+};
 use crate::update::UpdateBanner;
 
 const PROJECT_EMPTY_PHRASE: &str = "Project ready. Waiting for its first experience.";
@@ -48,6 +51,7 @@ pub enum WorkspaceAction {
     OpenHome {
         prefill: Option<String>,
     },
+    OpenUsage,
     Reload,
     LoadExperience(String),
     WatchExperience(String),
@@ -76,6 +80,7 @@ pub struct WorkspaceState {
     pub detail: Option<Value>,
     pub updates: Vec<Value>,
     pub last_decision: Option<Value>,
+    pub token_usage: Option<TokenUsageReport>,
     pub loading: bool,
     pub busy: bool,
     pub notice: Option<(Tone, String)>,
@@ -93,6 +98,7 @@ impl WorkspaceState {
             detail: None,
             updates: Vec::new(),
             last_decision: None,
+            token_usage: None,
             loading: true,
             busy: false,
             notice: None,
@@ -145,10 +151,20 @@ impl WorkspaceState {
         }
     }
 
+    #[cfg(test)]
     pub fn apply_loaded(
         &mut self,
         projects: Vec<Value>,
         experiences: Vec<Value>,
+    ) -> Option<String> {
+        self.apply_loaded_with_usage(projects, experiences, None)
+    }
+
+    pub fn apply_loaded_with_usage(
+        &mut self,
+        projects: Vec<Value>,
+        experiences: Vec<Value>,
+        token_usage: Option<TokenUsageReport>,
     ) -> Option<String> {
         self.loading = false;
         self.projects = projects.iter().map(sanitize_project).collect();
@@ -156,6 +172,7 @@ impl WorkspaceState {
             .iter()
             .map(sanitize_experience_summary)
             .collect();
+        self.token_usage = token_usage;
         if self.selected_project >= self.projects.len() {
             self.selected_project = 0;
         }
@@ -442,6 +459,7 @@ impl WorkspaceState {
                 }
                 WorkspaceAction::None
             }
+            KeyCode::Char('g') => WorkspaceAction::OpenUsage,
             KeyCode::Char('/') => WorkspaceAction::OpenHome {
                 prefill: Some("/".into()),
             },
@@ -612,11 +630,39 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+fn workspace_mascot_state(state: &WorkspaceState) -> MascotState {
+    if matches!(state.notice, Some((Tone::Error, _))) {
+        return MascotState::Error;
+    }
+    if state.experiences.iter().any(|e| {
+        e.get("needs_input").and_then(Value::as_bool) == Some(true)
+            || e.get("stage").and_then(Value::as_str) == Some("needs_input")
+    }) {
+        return MascotState::NeedsInput;
+    }
+    if state.loading
+        || state.busy
+        || state.experiences.iter().any(|e| {
+            matches!(
+                e.get("stage").and_then(Value::as_str),
+                Some("setting_up" | "training" | "updating")
+            )
+        })
+    {
+        return MascotState::Learning;
+    }
+    if state.experiences.iter().any(is_experience_live) {
+        return MascotState::Serving;
+    }
+    MascotState::Idle
+}
+
 pub fn draw(
     frame: &mut Frame,
     state: &WorkspaceState,
     theme: &Theme,
     spinner: &str,
+    tick: usize,
     update_banner: Option<&UpdateBanner>,
 ) {
     let area = frame.area();
@@ -632,7 +678,9 @@ pub fn draw(
     let is_empty = !state.loading && state.projects.is_empty() && state.experiences.is_empty();
     let overview_h: u16 = if is_empty || state.loading {
         0
-    } else if pad.height >= 18 {
+    } else if pad.height >= 20 {
+        6
+    } else if pad.height >= 16 {
         4
     } else {
         1
@@ -675,7 +723,7 @@ pub fn draw(
     frame.render_widget(Paragraph::new(header_right), header);
 
     if overview_h > 0 {
-        draw_overview(frame, state, overview, theme);
+        draw_overview(frame, state, overview, theme, tick);
     }
 
     let has_error = matches!(state.notice, Some((Tone::Error, _)));
@@ -683,6 +731,8 @@ pub fn draw(
         draw_centered_aperture(
             frame,
             main,
+            MascotState::Error,
+            tick,
             "Unable to load workspace",
             "Check your connection and press r to retry.",
             None,
@@ -702,6 +752,8 @@ pub fn draw(
         draw_centered_aperture(
             frame,
             main,
+            MascotState::Idle,
+            tick,
             "MYTHEIN · SPINE",
             "No projects yet. Create a project to start an always-on experience.",
             Some(hint),
@@ -711,15 +763,20 @@ pub fn draw(
         draw_centered_aperture(
             frame,
             main,
+            MascotState::Learning,
+            tick,
             "MYTHEIN · SPINE",
             &format!("{spinner} Syncing your workspace…"),
             None,
             theme,
         );
     } else if main.width >= 72 {
-        let [left, right] =
-            Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(64)])
-                .areas(main);
+        let left_pct = if main.width >= 100 { 39 } else { 36 };
+        let [left, right] = Layout::horizontal([
+            Constraint::Percentage(left_pct),
+            Constraint::Percentage(100 - left_pct),
+        ])
+        .areas(main);
         let [proj_area, exp_area] =
             Layout::vertical([Constraint::Percentage(42), Constraint::Percentage(58)]).areas(left);
         draw_projects(frame, state, proj_area, theme);
@@ -739,13 +796,37 @@ pub fn draw(
     draw_footer(frame, state, footer, theme);
 }
 
-fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
-    let live_names: Vec<String> = state
+fn format_exp_relative(exp: &Value) -> Option<String> {
+    let raw = exp
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let rel = format_relative_time(raw);
+    if rel.is_empty() {
+        None
+    } else {
+        Some(rel)
+    }
+}
+
+fn draw_overview(
+    frame: &mut Frame,
+    state: &WorkspaceState,
+    area: Rect,
+    theme: &Theme,
+    tick: usize,
+) {
+    let live_entries: Vec<(String, Option<String>)> = state
         .experiences
         .iter()
         .filter(|e| is_experience_live(e))
-        .map(|e| cell(e.get("name"), &cell(e.get("experience_id"), "")))
-        .filter(|s| !s.is_empty())
+        .filter_map(|e| {
+            let name = cell(e.get("name"), &cell(e.get("experience_id"), ""));
+            if name.is_empty() {
+                return None;
+            }
+            Some((name, format_exp_relative(e)))
+        })
         .collect();
     let training_count = state
         .experiences
@@ -769,22 +850,22 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
     let mut counts = vec![
         Span::styled(
             format!(" {}", plural(state.projects.len(), "project", "projects")),
-            theme.ink(),
+            theme.bold(),
         ),
         Span::styled("  ·  ", theme.dim()),
         Span::styled(
             plural(state.experiences.len(), "experience", "experiences"),
-            theme.ink(),
+            theme.bold(),
         ),
         Span::styled("  ·  ", theme.dim()),
     ];
-    if live_names.is_empty() {
+    if live_entries.is_empty() {
         counts.push(Span::styled("0 live", theme.dim()));
     } else {
         counts.push(Span::styled("● ", theme.green()));
         counts.push(Span::styled(
-            format!("{} live", live_names.len()),
-            theme.green(),
+            format!("{} live", live_entries.len()),
+            theme.green().add_modifier(Modifier::BOLD),
         ));
     }
     if training_count > 0 {
@@ -802,23 +883,6 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
         ));
     }
 
-    let inner_w = if area.height >= 3 {
-        area.width.saturating_sub(2) as usize
-    } else {
-        area.width as usize
-    };
-    if !live_names.is_empty() {
-        let used: usize = counts.iter().map(|s| width(&s.content)).sum();
-        let room = inner_w.saturating_sub(used + 6);
-        if room >= 6 {
-            counts.push(Span::styled("  ·  ", theme.dim()));
-            counts.push(Span::styled(
-                clip(&live_names.join(", "), room),
-                theme.faint(),
-            ));
-        }
-    }
-
     if area.height < 3 {
         frame.render_widget(Paragraph::new(Line::from(counts)), area);
         return;
@@ -831,10 +895,77 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let show_mascot = inner.height >= MascotSize::Mini.rows() as u16 && inner.width >= 66;
+    let text_area = if show_mascot {
+        let [mascot_area, _, text_area] = Layout::horizontal([
+            Constraint::Length(MascotSize::Mini.cols() as u16 + 1),
+            Constraint::Length(1),
+            Constraint::Min(20),
+        ])
+        .areas(inner);
+        let mascot_lines =
+            mascot::render(workspace_mascot_state(state), MascotSize::Mini, tick, theme);
+        let padded: Vec<Line<'static>> = mascot_lines
+            .into_iter()
+            .map(|mut line| {
+                line.spans.insert(0, Span::raw(" "));
+                line
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(padded), mascot_area);
+        text_area
+    } else {
+        inner
+    };
+
+    let room = text_area.width as usize;
+
+    // Line 2: Explicit live serving experiences by name + last updated
+    let serving_line = if live_entries.is_empty() {
+        Line::from(vec![
+            Span::styled(" Serving ", theme.dim()),
+            Span::styled("None currently live", theme.dim()),
+        ])
+    } else {
+        let formatted: Vec<String> = live_entries
+            .iter()
+            .map(|(name, updated)| match updated {
+                Some(ts) => format!("{name} ({ts})"),
+                None => name.clone(),
+            })
+            .collect();
+        let prefix = " Serving ";
+        let avail = room.saturating_sub(width(prefix) + 3);
+        Line::from(vec![
+            Span::styled(prefix, theme.dim()),
+            Span::styled("● ", theme.green()),
+            Span::styled(clip(&formatted.join(" · "), avail), theme.ink()),
+        ])
+    };
+
+    // Line 3: Compact token usage (Today / 7d / Serving) when available
+    let tokens_line = state.token_usage.as_ref().map(|usage| {
+        let t = &usage.totals;
+        let detail = format!(
+            "Today {}  ·  7d {}  ·  Serving {} ({} reqs)",
+            format_tokens_compact(t.today_tokens),
+            format_tokens_compact(t.week_tokens),
+            format_tokens_compact(t.serving_tokens),
+            format_tokens_exact(t.serving_requests_all_time),
+        );
+        let prefix = " Tokens  ";
+        let avail = room.saturating_sub(width(prefix) + 1);
+        Line::from(vec![
+            Span::styled(prefix, theme.dim()),
+            Span::styled(clip(&detail, avail), theme.faint()),
+        ])
+    });
+
+    // Line 4: Latest activity with relative timestamp
     let latest_line = match latest_activity_entry(state) {
         Some((when, name, summary)) => {
             let prefix = format!(" Latest  {when}  ");
-            let room = (inner.width as usize).saturating_sub(width(&prefix) + 1);
+            let avail = room.saturating_sub(width(&prefix) + 1);
             let text = if summary.is_empty() {
                 name
             } else if name.is_empty() {
@@ -845,18 +976,35 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
             Line::from(vec![
                 Span::styled(" Latest  ", theme.dim()),
                 Span::styled(format!("{when}  "), theme.faint()),
-                Span::styled(clip(&text, room), theme.ink()),
+                Span::styled(clip(&text, avail), theme.ink()),
             ])
         }
         None => Line::styled(" Latest  No recent updates yet.", theme.dim()),
     };
 
-    frame.render_widget(Paragraph::new(vec![Line::from(counts), latest_line]), inner);
+    let mut rows = vec![Line::from(counts), serving_line];
+    if text_area.height >= 4 {
+        if let Some(tok) = tokens_line {
+            rows.push(tok);
+        }
+        rows.push(latest_line);
+    } else if text_area.height == 3 {
+        if let Some(tok) = tokens_line {
+            rows.push(tok);
+        } else {
+            rows.push(latest_line);
+        }
+    }
+
+    frame.render_widget(Paragraph::new(rows), text_area);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_centered_aperture(
     frame: &mut Frame,
     area: Rect,
+    mascot_state: MascotState,
+    tick: usize,
     heading: &str,
     caption: &str,
     hint: Option<Line<'static>>,
@@ -864,7 +1012,7 @@ fn draw_centered_aperture(
 ) {
     let show_mark = area.height >= 16 && area.width >= 24;
     let mark_h = if show_mark {
-        logo::SMALL.len() as u16 + 1
+        MascotSize::Hero.rows() as u16 + 1
     } else {
         2
     };
@@ -873,11 +1021,12 @@ fn draw_centered_aperture(
     let mut y = area.y + area.height.saturating_sub(total_h) / 2;
 
     if show_mark {
-        let mark_lines: Vec<Line<'static>> = logo::SMALL
-            .iter()
-            .map(|row| Line::styled((*row).to_string(), theme.faint()).centered())
-            .collect();
-        let h = logo::SMALL.len() as u16;
+        let mark_lines: Vec<Line<'static>> =
+            mascot::render(mascot_state, MascotSize::Hero, tick, theme)
+                .into_iter()
+                .map(Line::centered)
+                .collect();
+        let h = MascotSize::Hero.rows() as u16;
         frame.render_widget(
             Paragraph::new(mark_lines),
             Rect {
@@ -1023,6 +1172,7 @@ fn draw_experiences(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme
         return;
     }
 
+    let row_w = inner.width as usize;
     let lines: Vec<Line<'static>> = visible
         .iter()
         .enumerate()
@@ -1030,24 +1180,41 @@ fn draw_experiences(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme
             let selected = i == state.selected_experience;
             let stage = cell(exp.get("stage"), "setting_up");
             let name = cell(exp.get("name"), &cell(exp.get("experience_id"), ""));
-            let label = stage_label(&stage);
+            let live = is_experience_live(exp);
+            let status_tag = if live { "Live" } else { stage_label(&stage) };
+            let updated = format_exp_relative(exp);
+            let meta = match updated {
+                Some(ts) => format!("{status_tag} · {ts}"),
+                None => status_tag.to_string(),
+            };
             let bg = if selected {
                 Style::new().bg(theme.selected)
             } else {
                 Style::new()
             };
+            let dot_style = if live {
+                theme.green()
+            } else {
+                stage_style(&stage, theme)
+            };
+            let meta_w = width(&meta) + 2;
+            let name_room = row_w.saturating_sub(4 + meta_w).max(6);
+            let shown_name = clip(&name, name_room);
             Line::from(vec![
                 Span::styled(if selected { "▶ " } else { "  " }, bg.fg(theme.ink)),
-                Span::styled("● ", stage_style(&stage, theme)),
+                Span::styled("● ", dot_style),
                 Span::styled(
-                    name,
+                    shown_name,
                     if selected {
                         theme.bold().bg(theme.selected)
                     } else {
                         theme.ink()
                     },
                 ),
-                Span::styled(format!("  {label}"), theme.dim()),
+                Span::styled(
+                    format!("  {meta}"),
+                    if live { theme.green() } else { theme.dim() },
+                ),
             ])
         })
         .collect();
@@ -1114,6 +1281,20 @@ fn draw_detail(
     if is_live {
         status_spans.push(Span::styled("   ● Serving live", theme.green()));
     }
+    if let Some(raw_ts) = exp
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let rel = format_relative_time(raw_ts);
+        let utc = format_short_utc(raw_ts);
+        let stamp = if rel.is_empty() || rel == utc {
+            format!("Updated {utc}")
+        } else {
+            format!("Updated {rel} · {utc}")
+        };
+        status_spans.push(Span::styled(format!("   {stamp}"), theme.dim()));
+    }
     lines.push(Line::from(status_spans));
 
     if let Some(pct) = exp.get("progress_percent").and_then(Value::as_u64) {
@@ -1170,13 +1351,13 @@ fn draw_detail(
 
         let mut stat_parts = Vec::new();
         if let Some(a) = training.actors {
-            stat_parts.push(format!("actors {}", fmt_compact_count(a)));
+            stat_parts.push(format!("Actors {}", fmt_compact_count(a)));
         }
         if let Some(r) = training.rollouts {
-            stat_parts.push(format!("rollouts {}", fmt_compact_count(r)));
+            stat_parts.push(format!("Rollouts {}", fmt_compact_count(r)));
         }
         if let Some(s) = training.simulations {
-            stat_parts.push(format!("simulations {}", fmt_compact_count(s)));
+            stat_parts.push(format!("Simulations {}", fmt_compact_count(s)));
         }
         if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
             stat_parts.push(format!("{} ep/s", fmt_rate(rate)));
@@ -1352,10 +1533,11 @@ fn draw_footer(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Th
         WorkspaceMode::Browse => &[
             ("Pane", "Tab"),
             ("Select", "↑/↓"),
-            ("Watch", "w/Enter"),
+            ("Watch", "w"),
+            ("Usage", "g"),
             ("Update", "u"),
             ("Decide", "t"),
-            ("Pause/Resume", "p"),
+            ("Pause", "p"),
             ("Refresh", "r"),
             ("Commands", "/"),
             ("Quit", "Ctrl+Q"),
@@ -1395,7 +1577,7 @@ mod tests {
     fn render(state: &WorkspaceState, cols: u16, rows: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
         terminal
-            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋", None))
+            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋", 0, None))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let mut out = String::new();
@@ -1494,7 +1676,7 @@ mod tests {
     #[test]
     fn workspace_overview_shows_counts_live_names_latest_and_training_summary() {
         let mut ws = WorkspaceState::new();
-        ws.apply_loaded(
+        ws.apply_loaded_with_usage(
             vec![
                 json!({"project_id": "p1", "slug": "math", "name": "Math", "experience_count": 2}),
                 json!({"project_id": "p2", "slug": "ops", "name": "Ops", "experience_count": 1}),
@@ -1516,6 +1698,26 @@ mod tests {
                     "updated_at": "2026-12-17T09:00:00Z"
                 }),
             ],
+            Some(TokenUsageReport::from_value(&json!({
+                "organization_id": "org-1",
+                "window_days": 14,
+                "totals": {
+                    "all_time_tokens": 1248500,
+                    "today_tokens": 84200,
+                    "week_tokens": 412900,
+                    "serving_tokens": 318400,
+                    "serving_today_tokens": 24600,
+                    "serving_week_tokens": 148200,
+                    "training_tokens": 930100,
+                    "training_today_tokens": 59600,
+                    "training_week_tokens": 264700,
+                    "serving_requests_all_time": 2340,
+                    "serving_requests_today": 142,
+                    "serving_requests_week": 890
+                },
+                "daily": [],
+                "by_experience": []
+            }))),
         );
         ws.apply_experience_loaded(
             "e1",
@@ -1525,6 +1727,7 @@ mod tests {
                 "name": "Lean4 Proof Search",
                 "stage": "training",
                 "summary": "Training in progress.",
+                "updated_at": "2026-12-18T11:30:00Z",
                 "serving": {"live": true, "status": "live"},
                 "training": {
                     "round": 4, "total_rounds": 8, "step": 36, "total_steps": 64,
@@ -1543,13 +1746,18 @@ mod tests {
             "2 projects",
             "3 experiences",
             "2 live",
-            "Lean4 Proof Search, Order Routing",
-            "Order Routing — Round 4 improving.",
+            "Serving",
+            "Lean4 Proof Search",
+            "Order Routing",
+            "Today 84.2k",
+            "7d 412.9k",
+            "2,340 reqs",
+            "Updated",
             "Training:",
             "round 4/8 · step 36/64",
-            "actors 64",
-            "rollouts 12.5k",
-            "simulations 54.0k",
+            "Actors 64",
+            "Rollouts 12.5k",
+            "Simulations 54.0k",
             "best -844.0 (+68.0 vs base) @ 36",
             "Decomposing algebraic goals improved closure rate.",
             "watch live dashboard",
@@ -1579,7 +1787,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let banner = UpdateBanner::Installed("0.10.1".into());
         terminal
-            .draw(|frame| draw(frame, &ws, &Theme::indexed(), "⠋", Some(&banner)))
+            .draw(|frame| draw(frame, &ws, &Theme::indexed(), "⠋", 0, Some(&banner)))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut text = String::new();

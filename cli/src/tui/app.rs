@@ -6,9 +6,10 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 
-use super::jobs::{self, Handle, Msg, Profile, WorkspaceMsg};
+use super::jobs::{self, Handle, Msg, Profile, UsageMsg, WorkspaceMsg};
 use super::lists::{self, Kind, Table};
 use super::palette::{self, Action, Command, Page};
+use super::usage::{UsageAction, UsageState};
 use super::watch::{WatchAction, WatchState};
 use super::workspace::{WorkspaceAction, WorkspaceState};
 use crate::commands::auth::{api_key_name, machine_name};
@@ -27,6 +28,7 @@ const SPINE_WORDS: &[&str] = &[
     "outcome",
     "auth",
     "org",
+    "usage",
     "billing",
     "update",
     "version",
@@ -72,6 +74,7 @@ pub enum Screen {
     SignIn(SignIn),
     Home,
     Workspace(Box<WorkspaceState>),
+    Usage(Box<UsageState>),
     Watch(Box<WatchState>),
 }
 
@@ -385,6 +388,7 @@ impl App {
     pub fn poll_interval_ms(&self) -> u64 {
         let animating = self.running.is_some()
             || matches!(self.screen, Screen::Watch(_))
+            || matches!(&self.screen, Screen::Usage(u) if u.loading)
             || matches!(
                 self.screen,
                 Screen::SignIn(SignIn {
@@ -407,7 +411,7 @@ impl App {
         if animating {
             80
         } else {
-            200
+            240
         }
     }
 
@@ -626,8 +630,9 @@ impl App {
                     let mut load_first = None;
                     if let Screen::Workspace(state) = &mut self.screen {
                         match result {
-                            Ok((projects, experiences)) => {
-                                load_first = state.apply_loaded(projects, experiences);
+                            Ok((projects, experiences, usage)) => {
+                                load_first =
+                                    state.apply_loaded_with_usage(projects, experiences, usage);
                             }
                             Err(err) => state.apply_error(err),
                         }
@@ -704,6 +709,15 @@ impl App {
                     }
                 }
             },
+            Msg::Usage(usage_msg) => {
+                if let Screen::Usage(state) = &mut self.screen {
+                    match *usage_msg {
+                        UsageMsg::Loaded(report) => state.apply_loaded(report),
+                        UsageMsg::Unsupported => state.apply_unsupported(),
+                        UsageMsg::Error(err) => state.apply_error(err),
+                    }
+                }
+            }
             Msg::UpdateBanner(banner) => {
                 if banner.is_some()
                     || !matches!(self.update_banner, Some(UpdateBanner::Installed(_)))
@@ -770,7 +784,7 @@ impl App {
                 self.input.insert_str(text);
                 self.choice = 0;
             }
-            Screen::Watch(_) => {}
+            Screen::Watch(_) | Screen::Usage(_) => {}
             Screen::Workspace(state) => state.paste(text),
         }
     }
@@ -814,6 +828,34 @@ impl App {
             }
             return;
         }
+        if let Screen::Usage(state) = &mut self.screen {
+            let return_ws = state.return_to_workspace;
+            let action = state.handle_key(key);
+            match action {
+                UsageAction::None => {}
+                UsageAction::Quit => self.quit = true,
+                UsageAction::Back => {
+                    if return_ws && self.key.is_some() {
+                        self.open_workspace();
+                    } else {
+                        self.screen = Screen::Home;
+                    }
+                }
+                UsageAction::OpenHome { prefill } => {
+                    self.screen = Screen::Home;
+                    if let Some(ch) = prefill {
+                        self.input.set(ch.to_string());
+                        self.choice = 0;
+                    }
+                }
+                UsageAction::Reload(days) => {
+                    if let Some(key) = self.key.clone() {
+                        jobs::load_usage(self.settings.clone(), key, days, self.tx.clone());
+                    }
+                }
+            }
+            return;
+        }
         if let Screen::Workspace(state) = &mut self.screen {
             let action = state.handle_key(key);
             self.apply_workspace_action(action);
@@ -822,7 +864,7 @@ impl App {
         match self.screen.clone() {
             Screen::SignIn(sign_in) => self.sign_in_key(sign_in, key, ctrl),
             Screen::Home => self.home_key(key, ctrl),
-            Screen::Watch(_) | Screen::Workspace(_) => {}
+            Screen::Watch(_) | Screen::Workspace(_) | Screen::Usage(_) => {}
         }
     }
 
@@ -837,6 +879,7 @@ impl App {
                     self.choice = 0;
                 }
             }
+            WorkspaceAction::OpenUsage => self.open_usage(14, true),
             WorkspaceAction::Reload => self.refresh_workspace(),
             WorkspaceAction::LoadExperience(experience_id) => {
                 if let Some(key) = self.key.clone() {
@@ -879,11 +922,23 @@ impl App {
                 }
             }
             WorkspaceAction::WatchExperience(experience_id) => {
-                let (seed_detail, seed_updates) = match &self.screen {
-                    Screen::Workspace(ws) => (ws.active_detail().cloned(), ws.updates.clone()),
-                    _ => (None, Vec::new()),
+                let (seed_detail, seed_updates, token_summary) = match &self.screen {
+                    Screen::Workspace(ws) => (
+                        ws.active_detail().cloned(),
+                        ws.updates.clone(),
+                        ws.token_usage
+                            .as_ref()
+                            .map(|u| (u.totals.today_tokens, u.totals.week_tokens)),
+                    ),
+                    _ => (None, Vec::new(), None),
                 };
-                self.follow_with_origin(experience_id, true, seed_detail, seed_updates);
+                self.follow_with_origin(
+                    experience_id,
+                    true,
+                    seed_detail,
+                    seed_updates,
+                    token_summary,
+                );
             }
             WorkspaceAction::TestDecide {
                 experience_id,
@@ -1212,6 +1267,13 @@ impl App {
                 self.spine(words, false);
             }
             Action::Workspace => self.open_workspace(),
+            Action::Usage => {
+                let days = parse_usage_days(rest);
+                match days {
+                    Ok(days) => self.open_usage(days, false),
+                    Err(msg) => self.say(Tone::Error, msg),
+                }
+            }
             Action::Watch => self.follow(rest[0].clone()),
             Action::Open(page) => {
                 let url = match page {
@@ -1353,7 +1415,7 @@ impl App {
     }
 
     fn follow(&mut self, target_id: String) {
-        self.follow_with_origin(target_id, false, None, Vec::new());
+        self.follow_with_origin(target_id, false, None, Vec::new(), None);
     }
 
     fn follow_with_origin(
@@ -1362,6 +1424,7 @@ impl App {
         return_to_workspace: bool,
         seed_detail: Option<Value>,
         seed_updates: Vec<Value>,
+        token_summary: Option<(u64, u64)>,
     ) {
         if self.busy() {
             return;
@@ -1397,10 +1460,20 @@ impl App {
         });
         let mut watch = WatchState::new(job, target_id, false);
         watch.return_to_workspace = return_to_workspace;
+        watch.token_summary = token_summary;
         if let Some(detail) = seed_detail {
             watch.update_experience(detail, Some(seed_updates));
         }
         self.screen = Screen::Watch(Box::new(watch));
+    }
+
+    fn open_usage(&mut self, days: u16, return_to_workspace: bool) {
+        let Some(key) = self.key.clone() else {
+            return;
+        };
+        let state = UsageState::new(days, return_to_workspace);
+        self.screen = Screen::Usage(Box::new(state));
+        jobs::load_usage(self.settings.clone(), key, days, self.tx.clone());
     }
 
     fn open_workspace(&mut self) {
@@ -1421,6 +1494,23 @@ impl App {
         if let Some(running) = self.running.take() {
             running.handle.stop();
         }
+    }
+}
+
+fn parse_usage_days(args: &[String]) -> Result<u16, String> {
+    match args {
+        [] => Ok(14),
+        [raw] => raw
+            .parse::<u16>()
+            .ok()
+            .filter(|d| (1..=90).contains(d))
+            .ok_or_else(|| "Usage: /usage [--days 1..90]".to_string()),
+        [flag, raw] if flag == "--days" || flag == "-d" => raw
+            .parse::<u16>()
+            .ok()
+            .filter(|d| (1..=90).contains(d))
+            .ok_or_else(|| "Usage: /usage [--days 1..90]".to_string()),
+        _ => Err("Usage: /usage [--days 1..90]".to_string()),
     }
 }
 

@@ -45,8 +45,6 @@ pub struct TrainingMetrics {
     pub total_steps: Option<u64>,
     pub elapsed_seconds: Option<f64>,
     pub eta_seconds: Option<f64>,
-    pub gpu_hours_used: Option<f64>,
-    pub cpu_hours_used: Option<f64>,
     pub actors: Option<u64>,
     pub rollouts: Option<u64>,
     pub simulations: Option<u64>,
@@ -185,8 +183,6 @@ impl TrainingMetrics {
             total_steps: obj.get("total_steps").and_then(Value::as_u64),
             elapsed_seconds: nonneg_f64(obj.get("elapsed_seconds")),
             eta_seconds: nonneg_f64(obj.get("eta_seconds")),
-            gpu_hours_used: nonneg_f64(obj.get("gpu_hours_used")),
-            cpu_hours_used: nonneg_f64(obj.get("cpu_hours_used")),
             actors: obj.get("actors").and_then(Value::as_u64),
             rollouts: obj.get("rollouts").and_then(Value::as_u64),
             simulations: obj.get("simulations").and_then(Value::as_u64),
@@ -259,6 +255,7 @@ pub struct WatchState {
     pub error: Option<String>,
     pub panel: WatchPanelMode,
     pub cancel: CancelPrompt,
+    pub token_summary: Option<(u64, u64)>,
     pub opened_at: Instant,
     pub last_poll_at: Instant,
 }
@@ -279,6 +276,7 @@ impl WatchState {
             error: None,
             panel: WatchPanelMode::Dashboard,
             cancel: CancelPrompt::None,
+            token_summary: None,
             opened_at: now,
             last_poll_at: now,
         }
@@ -471,20 +469,23 @@ impl WatchState {
 }
 
 // ---------------------------------------------------------------------------
-// 2x4 Unicode Braille Canvas
+// 2x4 Unicode Braille Canvas with Gridlines, Shaded Fill & Inline Callouts
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
-    Baseline = 0,
-    Selection = 1,
-    Policy = 2,
-    Best = 3,
+    Grid = 0,
+    Fill = 1,
+    Baseline = 2,
+    Selection = 3,
+    Policy = 4,
+    Best = 5,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct BrailleCell {
-    masks: [u8; 4],
+    masks: [u8; 6],
+    overlay: Option<(char, Style)>,
 }
 
 struct BrailleCanvas {
@@ -521,25 +522,41 @@ impl BrailleCanvas {
         self.cells[cy * self.cols + cx].masks[layer as usize] |= BRAILLE_BITS[sx][sy];
     }
 
-    fn mark_best(&mut self, px: usize, py: usize) {
+    fn set_overlay(&mut self, cx: usize, cy: usize, ch: char, style: Style) {
+        if cx < self.cols && cy < self.rows {
+            self.cells[cy * self.cols + cx].overlay = Some((ch, style));
+        }
+    }
+
+    fn draw_label_right(&mut self, cy: usize, text: &str, style: Style) {
+        if cy >= self.rows {
+            return;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() + 2 > self.cols {
+            return;
+        }
+        let start = self.cols.saturating_sub(chars.len());
+        for (i, ch) in chars.into_iter().enumerate() {
+            self.set_overlay(start + i, cy, ch, style);
+        }
+    }
+
+    fn mark_best(&mut self, px: usize, py: usize, theme: &Theme) {
         if px >= self.pixel_w() || py >= self.pixel_h() {
             return;
         }
         let cx = px / 2;
         let cy = py / 4;
-        let sy = py % 4;
-        let sy_pair = if sy > 0 { sy - 1 } else { 1 };
-        let cell = &mut self.cells[cy * self.cols + cx];
-        cell.masks[Layer::Best as usize] |= BRAILLE_BITS[0][sy]
-            | BRAILLE_BITS[1][sy]
-            | BRAILLE_BITS[0][sy_pair]
-            | BRAILLE_BITS[1][sy_pair];
+        self.set_overlay(cx, cy, '◆', theme.green().add_modifier(Modifier::BOLD));
     }
 
-    fn horizontal_dotted(&mut self, py: usize, layer: Layer, stride: usize) {
-        let stride = stride.max(1);
-        for px in (0..self.pixel_w()).step_by(stride) {
-            self.set(px, py, layer);
+    fn horizontal_dashed(&mut self, py: usize, layer: Layer, on: usize, period: usize) {
+        let period = period.max(1);
+        for px in 0..self.pixel_w() {
+            if px % period < on {
+                self.set(px, py, layer);
+            }
         }
     }
 
@@ -551,17 +568,19 @@ impl BrailleCanvas {
             let mut buf = String::new();
             for cx in 0..self.cols {
                 let cell = self.cells[cy * self.cols + cx];
-                let (ch, style) = if cell.masks[Layer::Best as usize] != 0 {
+                let (ch, style) = if let Some((ov_ch, ov_style)) = cell.overlay {
+                    (ov_ch, ov_style)
+                } else if cell.masks[Layer::Best as usize] != 0 {
                     (
                         char::from_u32(0x2800 + u32::from(cell.masks[Layer::Best as usize]))
                             .unwrap_or(' '),
                         theme.green().add_modifier(Modifier::BOLD),
                     )
                 } else if cell.masks[Layer::Policy as usize] != 0 {
+                    let mask = cell.masks[Layer::Policy as usize];
                     (
-                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Policy as usize]))
-                            .unwrap_or(' '),
-                        theme.accent(),
+                        char::from_u32(0x2800 + u32::from(mask)).unwrap_or(' '),
+                        theme.accent().add_modifier(Modifier::BOLD),
                     )
                 } else if cell.masks[Layer::Selection as usize] != 0 {
                     (
@@ -573,7 +592,19 @@ impl BrailleCanvas {
                     (
                         char::from_u32(0x2800 + u32::from(cell.masks[Layer::Baseline as usize]))
                             .unwrap_or(' '),
-                        theme.dim(),
+                        theme.amber(),
+                    )
+                } else if cell.masks[Layer::Fill as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Fill as usize]))
+                            .unwrap_or(' '),
+                        theme.fill(),
+                    )
+                } else if cell.masks[Layer::Grid as usize] != 0 {
+                    (
+                        char::from_u32(0x2800 + u32::from(cell.masks[Layer::Grid as usize]))
+                            .unwrap_or(' '),
+                        theme.track(),
                     )
                 } else {
                     (' ', Style::new())
@@ -649,13 +680,13 @@ fn draw_training_dashboard(
     theme: &Theme,
     spinner: &str,
 ) {
-    let show_bar_two = has_budget_bar(state);
-    let bars_h: u16 = if show_bar_two { 2 } else { 1 };
+    let bars_h: u16 = 1;
     let is_finished = state.is_finished();
     let show_stats = state
         .training
         .as_ref()
-        .is_some_and(|t| t.has_stats_row(is_finished));
+        .is_some_and(|t| t.has_stats_row(is_finished))
+        || state.token_summary.is_some();
     let stats_h: u16 = u16::from(show_stats);
     let gap_a: u16 = u16::from(area.height >= 32);
     let gap_b: u16 = u16::from(area.height >= 30);
@@ -925,23 +956,6 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
     frame.render_widget(Paragraph::new(right2), line2);
 }
 
-fn has_budget_bar(state: &WatchState) -> bool {
-    let cap = state
-        .experience
-        .as_ref()
-        .and_then(|e| finite_f64(e.pointer("/budget/cap_gpu_hours")))
-        .filter(|h| *h > 0.0);
-    let used = state
-        .experience
-        .as_ref()
-        .and_then(|e| finite_f64(e.pointer("/budget/used_gpu_hours")));
-    let t = state.training.as_ref();
-    cap.is_some()
-        || used.is_some_and(|u| u > 0.0)
-        || t.and_then(|t| t.gpu_hours_used).is_some_and(|u| u > 0.0)
-        || t.and_then(|t| t.cpu_hours_used).is_some_and(|u| u > 0.0)
-}
-
 fn draw_progress_bars(
     frame: &mut Frame,
     state: &WatchState,
@@ -958,7 +972,7 @@ fn draw_progress_bars(
         .and_then(Value::as_str)
         .unwrap_or("");
 
-    // Bar 1: iter X / Y or stage P%
+    // Progress bar: step X / Y or stage P%
     let (left1_label, left1_val, frac1, pct1) = match training
         .and_then(|t| t.step.zip(t.total_steps))
         .filter(|(_, total)| *total > 0)
@@ -966,7 +980,7 @@ fn draw_progress_bars(
         Some((step, total)) => {
             let f = (step as f64 / total as f64).clamp(0.0, 1.0);
             let p = (f * 100.0).round() as u64;
-            ("iter  ", format!("{step} / {total}"), f, p.min(100))
+            ("step  ", format!("{step} / {total}"), f, p.min(100))
         }
         None => {
             let p = state
@@ -1004,69 +1018,9 @@ fn draw_progress_bars(
         }
     }
 
-    // Bar 2: budget X / Y GPU-h
-    let cap_gpu = state
-        .experience
-        .as_ref()
-        .and_then(|e| finite_f64(e.pointer("/budget/cap_gpu_hours")))
-        .filter(|h| *h > 0.0);
-    let used_gpu = state
-        .experience
-        .as_ref()
-        .and_then(|e| finite_f64(e.pointer("/budget/used_gpu_hours")))
-        .filter(|h| *h > 0.0)
-        .or_else(|| training.and_then(|t| t.gpu_hours_used))
-        .or_else(|| {
-            state
-                .experience
-                .as_ref()
-                .and_then(|e| finite_f64(e.pointer("/budget/used_gpu_hours")))
-        });
-    let used_cpu = training.and_then(|t| t.cpu_hours_used);
-
-    enum Row2Kind {
-        GpuBar { val: String, frac: f64, pct: u64 },
-        Info { val: String },
-        None,
-    }
-
-    let row2 = match (cap_gpu, used_gpu, used_cpu) {
-        (Some(cap), Some(used), cpu) if used > 0.0 || cpu.unwrap_or(0.0) == 0.0 => {
-            let frac = (used / cap).clamp(0.0, 1.0);
-            let pct = (frac * 100.0).round() as u64;
-            Row2Kind::GpuBar {
-                val: format!("{} / {} GPU-h", fmt_hours(used), fmt_hours(cap)),
-                frac,
-                pct: pct.min(100),
-            }
-        }
-        (_, _, Some(cpu)) if cpu > 0.0 => Row2Kind::Info {
-            val: format!("{} CPU-h", fmt_hours(cpu)),
-        },
-        (None, Some(used), _) if used > 0.0 => Row2Kind::Info {
-            val: format!("{} GPU-h", fmt_hours(used)),
-        },
-        (Some(cap), None, _) => Row2Kind::Info {
-            val: format!("{} GPU-h cap", fmt_hours(cap)),
-        },
-        _ => Row2Kind::None,
-    };
-
     let left1_w = width(left1_label) + 1 + width(&left1_val);
-    let left2_w = match &row2 {
-        Row2Kind::GpuBar { val, .. } | Row2Kind::Info { val } => width("budget") + 1 + width(val),
-        Row2Kind::None => 0,
-    };
-    let left_col = left1_w.max(left2_w).min(total_w / 2);
-
     let right1_w: usize = right1_spans.iter().map(|s| width(&s.content)).sum();
-    let right2_spans: Vec<Span<'static>> = match &row2 {
-        Row2Kind::GpuBar { pct, .. } => vec![Span::styled(format!("{pct:>3}%"), theme.faint())],
-        Row2Kind::Info { .. } | Row2Kind::None => Vec::new(),
-    };
-    let right2_w: usize = right2_spans.iter().map(|s| width(&s.content)).sum();
-    let right_col = right1_w.max(right2_w);
-    let bar_w = total_w.saturating_sub(left_col + right_col + 6);
+    let bar_w = total_w.saturating_sub(left1_w + right1_w + 6);
 
     let bar1_color = stage_style(stage, theme);
     let row1_rect = Rect { height: 1, ..area };
@@ -1074,7 +1028,7 @@ fn draw_progress_bars(
         Span::styled(left1_label, theme.dim()),
         Span::raw(" "),
         Span::styled(left1_val, theme.ink()),
-        Span::raw(" ".repeat(left_col.saturating_sub(left1_w) + 3)),
+        Span::raw("   "),
     ];
     if bar_w >= 6 {
         r1.extend(thin_bar(frac1, bar_w, bar1_color, theme.track()));
@@ -1082,75 +1036,56 @@ fn draw_progress_bars(
     }
     r1.extend(right1_spans);
     frame.render_widget(Paragraph::new(Line::from(r1)), row1_rect);
-
-    if area.height >= 2 {
-        let row2_rect = Rect {
-            y: area.y + 1,
-            height: 1,
-            ..area
-        };
-        match row2 {
-            Row2Kind::GpuBar { val, frac, .. } => {
-                let mut r2 = vec![
-                    Span::styled("budget", theme.dim()),
-                    Span::raw(" "),
-                    Span::styled(val, theme.ink()),
-                    Span::raw(" ".repeat(left_col.saturating_sub(left2_w) + 3)),
-                ];
-                if bar_w >= 6 {
-                    r2.extend(thin_bar(frac, bar_w, theme.ink(), theme.track()));
-                    r2.push(Span::raw("   "));
-                }
-                r2.extend(right2_spans);
-                frame.render_widget(Paragraph::new(Line::from(r2)), row2_rect);
-            }
-            Row2Kind::Info { val } => {
-                let line = Line::from(vec![
-                    Span::styled("budget", theme.dim()),
-                    Span::raw(" "),
-                    Span::styled(val, theme.faint()),
-                ]);
-                frame.render_widget(Paragraph::new(line), row2_rect);
-            }
-            Row2Kind::None => {}
-        }
-    }
 }
 
 fn draw_stats_row(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
-    let Some(t) = &state.training else { return };
     let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
-    if let Some(actors) = t.actors {
-        parts.push(vec![
-            Span::styled("actors ", theme.dim()),
-            Span::styled(fmt_compact_count(actors), theme.ink()),
-        ]);
-    }
-    if let Some(rollouts) = t.rollouts {
-        parts.push(vec![
-            Span::styled("rollouts ", theme.dim()),
-            Span::styled(fmt_compact_count(rollouts), theme.ink()),
-        ]);
-    }
-    if let Some(sims) = t.simulations {
-        parts.push(vec![
-            Span::styled("simulations ", theme.dim()),
-            Span::styled(fmt_compact_count(sims), theme.ink()),
-        ]);
-    }
-    if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
-        parts.push(vec![
-            Span::styled(fmt_rate(rate), theme.ink()),
-            Span::styled(" ep/s", theme.dim()),
-        ]);
-    }
-    if !state.is_finished() {
-        if let Some(eta) = t.eta_seconds.filter(|e| *e > 0.0) {
+    if let Some(t) = &state.training {
+        if let Some(actors) = t.actors {
             parts.push(vec![
-                Span::styled("ETA ", theme.dim()),
-                Span::styled(fmt_duration_compact(eta), theme.ink()),
+                Span::styled("Actors ", theme.dim()),
+                Span::styled(fmt_compact_count(actors), theme.ink()),
             ]);
         }
+        if let Some(rollouts) = t.rollouts {
+            parts.push(vec![
+                Span::styled("Rollouts ", theme.dim()),
+                Span::styled(fmt_compact_count(rollouts), theme.ink()),
+            ]);
+        }
+        if let Some(sims) = t.simulations {
+            parts.push(vec![
+                Span::styled("Simulations ", theme.dim()),
+                Span::styled(fmt_compact_count(sims), theme.ink()),
+            ]);
+        }
+        if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
+            parts.push(vec![
+                Span::styled(fmt_rate(rate), theme.ink()),
+                Span::styled(" ep/s", theme.dim()),
+            ]);
+        }
+        if !state.is_finished() {
+            if let Some(eta) = t.eta_seconds.filter(|e| *e > 0.0) {
+                parts.push(vec![
+                    Span::styled("ETA ", theme.dim()),
+                    Span::styled(fmt_duration_compact(eta), theme.ink()),
+                ]);
+            }
+        }
+    }
+    if let Some((today, week)) = state.token_summary {
+        parts.push(vec![
+            Span::styled("Tokens ", theme.dim()),
+            Span::styled(
+                format!(
+                    "{} / 7d {}",
+                    crate::output::format_tokens_compact(today),
+                    crate::output::format_tokens_compact(week)
+                ),
+                theme.faint(),
+            ),
+        ]);
     }
     let mut spans = Vec::new();
     let mut used = 0usize;
@@ -1264,13 +1199,22 @@ fn draw_score_chart(frame: &mut Frame, training: &TrainingMetrics, area: Rect, t
     .areas(inner);
 
     let top_tick = fmt_axis(y_max);
+    let upper_mid_tick = fmt_axis(y_min + (y_max - y_min) * (2.0 / 3.0));
+    let lower_mid_tick = fmt_axis(y_min + (y_max - y_min) * (1.0 / 3.0));
     let mid_tick = fmt_axis((y_min + y_max) / 2.0);
     let bot_tick = fmt_axis(y_min);
-    let label_w = [top_tick.len(), mid_tick.len(), bot_tick.len(), 4]
-        .into_iter()
-        .max()
-        .unwrap_or(4)
-        .min(8);
+    let label_w = [
+        top_tick.len(),
+        upper_mid_tick.len(),
+        lower_mid_tick.len(),
+        mid_tick.len(),
+        bot_tick.len(),
+        4,
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(4)
+    .min(8);
     let gutter = label_w + 2;
     let plot_cols = (plot_area.width as usize).saturating_sub(gutter + 1);
     let plot_rows = plot_area.height as usize;
@@ -1290,8 +1234,37 @@ fn draw_score_chart(frame: &mut Frame, training: &TrainingMetrics, area: Rect, t
         ((1.0 - norm) * (ph - 1) as f64).round() as usize
     };
 
-    if let Some(base) = training.points.iter().rev().find_map(|p| p.baseline_score) {
-        canvas.horizontal_dotted(map_y(base), Layer::Baseline, 2);
+    // Subtle 4-level (or 3-level on short screens) horizontal gridlines.
+    let grid_rows: Vec<(usize, &str)> = if plot_rows >= 8 {
+        let r1 = (plot_rows - 1) / 3;
+        let r2 = ((plot_rows - 1) * 2) / 3;
+        vec![
+            (0, top_tick.as_str()),
+            (r1, upper_mid_tick.as_str()),
+            (r2, lower_mid_tick.as_str()),
+            (plot_rows - 1, bot_tick.as_str()),
+        ]
+    } else if plot_rows >= 5 {
+        vec![
+            (0, top_tick.as_str()),
+            (plot_rows / 2, mid_tick.as_str()),
+            (plot_rows - 1, bot_tick.as_str()),
+        ]
+    } else {
+        vec![(0, top_tick.as_str()), (plot_rows - 1, bot_tick.as_str())]
+    };
+    for &(row_idx, _) in &grid_rows {
+        let py = (row_idx * 4 + 2).min(ph.saturating_sub(1));
+        canvas.horizontal_dashed(py, Layer::Grid, 1, 4);
+    }
+
+    // Distinct dashed baseline reference line + inline baseline tag.
+    let baseline_val = training.points.iter().rev().find_map(|p| p.baseline_score);
+    if let Some(base) = baseline_val {
+        let base_py = map_y(base);
+        canvas.horizontal_dashed(base_py, Layer::Baseline, 2, 4);
+        let tag = format!(" base {} ", fmt_score(base));
+        canvas.draw_label_right(base_py / 4, &tag, theme.amber());
     }
 
     let selection_pts: Vec<(f64, f64)> = training
@@ -1308,6 +1281,7 @@ fn draw_score_chart(frame: &mut Frame, training: &TrainingMetrics, area: Rect, t
         y_min,
         y_max,
         Layer::Selection,
+        false,
     );
 
     let policy_pts: Vec<(f64, f64)> = training
@@ -1324,6 +1298,7 @@ fn draw_score_chart(frame: &mut Frame, training: &TrainingMetrics, area: Rect, t
         y_min,
         y_max,
         Layer::Policy,
+        true,
     );
 
     if let Some(best) = &training.best {
@@ -1344,25 +1319,18 @@ fn draw_score_chart(frame: &mut Frame, training: &TrainingMetrics, area: Rect, t
                     .map(|(x, _)| x)
             });
             if let Some(bx) = best_x {
-                canvas.mark_best(map_x(bx), map_y(score));
+                canvas.mark_best(map_x(bx), map_y(score), theme);
             }
         }
     }
 
     let braille_lines = canvas.into_lines(theme);
-    let mid_row = plot_rows / 2;
-    let bot_row = plot_rows - 1;
     let mut combined: Vec<Line<'static>> = Vec::with_capacity(plot_rows);
     for (row_idx, braille_line) in braille_lines.into_iter().enumerate() {
-        let tick = if row_idx == 0 {
-            top_tick.as_str()
-        } else if row_idx == bot_row {
-            bot_tick.as_str()
-        } else if plot_rows >= 5 && row_idx == mid_row {
-            mid_tick.as_str()
-        } else {
-            ""
-        };
+        let tick = grid_rows
+            .iter()
+            .find_map(|&(r, label)| (r == row_idx).then_some(label))
+            .unwrap_or("");
         let mut spans = Vec::with_capacity(braille_line.spans.len() + 2);
         spans.push(Span::styled(format!(" {:>label_w$} ", tick), theme.dim()));
         spans.extend(braille_line.spans);
@@ -1418,10 +1386,58 @@ fn nice_y_bounds(raw_min: f64, raw_max: f64) -> (f64, f64) {
         hi += step;
     }
     let steps = ((hi - lo) / step).round().max(0.0) as u64;
-    if !steps.is_multiple_of(2) {
-        hi += step;
+    let rem = steps % 3;
+    if rem != 0 {
+        hi += step * (3 - rem) as f64;
     }
     (lo, hi)
+}
+
+/// Fritsch-Carlson monotonic cubic Hermite tangents (clamped so splines never overshoot).
+fn monotonic_tangents(pts: &[(f64, f64)]) -> Vec<f64> {
+    let n = pts.len();
+    if n < 2 {
+        return vec![0.0; n];
+    }
+    let mut d = vec![0.0; n - 1];
+    let mut h = vec![0.0; n - 1];
+    for i in 0..n - 1 {
+        let dx = pts[i + 1].0 - pts[i].0;
+        h[i] = dx;
+        d[i] = if dx.abs() < 1e-12 {
+            0.0
+        } else {
+            (pts[i + 1].1 - pts[i].1) / dx
+        };
+    }
+    let mut m = vec![0.0; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for i in 1..n - 1 {
+        if d[i - 1] * d[i] <= 0.0 {
+            m[i] = 0.0;
+        } else {
+            let w1 = 2.0 * h[i] + h[i - 1];
+            let w2 = h[i] + 2.0 * h[i - 1];
+            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+        }
+    }
+    for i in 0..n - 1 {
+        if d[i].abs() < 1e-12 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let a = m[i] / d[i];
+            let b = m[i + 1] / d[i];
+            let r = a * a + b * b;
+            if r > 9.0 {
+                let t = 3.0 / r.sqrt();
+                m[i] = t * a * d[i];
+                m[i + 1] = t * b * d[i];
+            }
+        }
+    }
+    m
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1433,6 +1449,7 @@ fn draw_series_smooth(
     y_min: f64,
     y_max: f64,
     layer: Layer,
+    shade_under: bool,
 ) {
     if pts.is_empty() {
         return;
@@ -1460,11 +1477,27 @@ fn draw_series_smooth(
 
     let mut sorted: Vec<(f64, f64)> = pts.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Collapse duplicate x coordinates by keeping the latest value.
+    let mut dedup: Vec<(f64, f64)> = Vec::with_capacity(sorted.len());
+    for (x, y) in sorted {
+        if let Some(last) = dedup.last_mut() {
+            if (last.0 - x).abs() < 1e-12 {
+                last.1 = y;
+                continue;
+            }
+        }
+        dedup.push((x, y));
+    }
+    if dedup.len() == 1 {
+        canvas.set(map_x(dedup[0].0), map_y(dedup[0].1), layer);
+        return;
+    }
 
-    let px_start = map_x(sorted[0].0);
-    let px_end = map_x(sorted[sorted.len() - 1].0);
+    let tangents = monotonic_tangents(&dedup);
+    let px_start = map_x(dedup[0].0);
+    let px_end = map_x(dedup[dedup.len() - 1].0);
     if px_start == px_end {
-        for &(_, y) in &sorted {
+        for &(_, y) in &dedup {
             canvas.set(px_start, map_y(y), layer);
         }
         return;
@@ -1476,22 +1509,29 @@ fn draw_series_smooth(
 
     for px in px_start..=px_end {
         let x = if px == px_start {
-            sorted[0].0
+            dedup[0].0
         } else if px == px_end {
-            sorted[sorted.len() - 1].0
+            dedup[dedup.len() - 1].0
         } else {
             x_min + (px as f64 / denom) * x_span
         };
-        while seg + 1 < sorted.len() - 1 && sorted[seg + 1].0 < x {
+        while seg + 1 < dedup.len() - 1 && dedup[seg + 1].0 < x {
             seg += 1;
         }
-        let (x0, y0) = sorted[seg];
-        let (x1, y1) = sorted[seg + 1];
-        let y = if (x1 - x0).abs() < 1e-12 {
+        let (x0, y0) = dedup[seg];
+        let (x1, y1) = dedup[seg + 1];
+        let dx = x1 - x0;
+        let y = if dx.abs() < 1e-12 {
             y1
         } else {
-            let alpha = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
-            y0 + alpha * (y1 - y0)
+            let t = ((x - x0) / dx).clamp(0.0, 1.0);
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            let h10 = t3 - 2.0 * t2 + t;
+            let h01 = -2.0 * t3 + 3.0 * t2;
+            let h11 = t3 - t2;
+            h00 * y0 + h10 * dx * tangents[seg] + h01 * y1 + h11 * dx * tangents[seg + 1]
         };
         let py = map_y(y);
 
@@ -1507,6 +1547,17 @@ fn draw_series_smooth(
             }
         }
         canvas.set(px, py, layer);
+        // Subtle 2-subpixel thickening on the primary policy curve so it reads crisp and bold.
+        if shade_under && py + 1 < ph {
+            canvas.set(px, py + 1, layer);
+        }
+        if shade_under {
+            for yy in (py + 2)..ph {
+                if (px + yy).is_multiple_of(2) && yy.is_multiple_of(2) {
+                    canvas.set(px, yy, Layer::Fill);
+                }
+            }
+        }
         prev_py = Some(py);
     }
 }
@@ -1515,10 +1566,10 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
     let policy = training.points.iter().rev().find_map(|p| p.policy_score);
     let selection = training.points.iter().rev().find_map(|p| p.selection_score);
     let base = training.points.iter().rev().find_map(|p| p.baseline_score);
-    let best = training
-        .best
-        .as_ref()
-        .and_then(|b| b.score.map(|score| (score, b.step.or(b.round))));
+    let best = training.best.as_ref().and_then(|b| {
+        b.score
+            .map(|score| (score, b.difference, b.step.or(b.round)))
+    });
 
     struct Item {
         priority: u8,
@@ -1554,7 +1605,7 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
     }
     if let Some(val) = base {
         let spans = vec![
-            Span::styled("┄ ", theme.dim()),
+            Span::styled("┄ ", theme.amber()),
             Span::styled("base ", theme.faint()),
             Span::styled(fmt_score(val), theme.faint()),
         ];
@@ -1565,12 +1616,22 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
             w,
         });
     }
-    if let Some((val, at)) = best {
+    if let Some((val, diff, at)) = best {
         let mut spans = vec![
-            Span::styled("● ", theme.green()),
+            Span::styled("◆ ", theme.green()),
             Span::styled("best ", theme.faint()),
             Span::styled(fmt_score(val), theme.ink()),
         ];
+        if let Some(d) = diff {
+            spans.push(Span::styled(
+                format!(" ({} vs base)", fmt_signed(d)),
+                if d >= 0.0 {
+                    theme.green()
+                } else {
+                    theme.amber()
+                },
+            ));
+        }
         if let Some(at) = at {
             spans.push(Span::styled(format!(" @ {at}"), theme.dim()));
         }
@@ -2821,15 +2882,6 @@ pub fn fmt_compact_count(n: u64) -> String {
     }
 }
 
-fn fmt_hours(val: f64) -> String {
-    let trimmed = fmt_trim(val, 2);
-    if !trimmed.contains('.') {
-        format!("{trimmed}.0")
-    } else {
-        trimmed
-    }
-}
-
 fn fmt_trim(val: f64, decimals: usize) -> String {
     let raw = format!("{val:.decimals$}");
     let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
@@ -2987,15 +3039,16 @@ mod tests {
             "2026-12-18 11:00 UTC",
             "round 4/8",
             "36 / 64",
-            "1.08 / 4.0 GPU-h",
-            "actors 64",
-            "rollouts 12.5k",
-            "simulations 54.0k",
+            "Actors 64",
+            "Rollouts 12.5k",
+            "Simulations 54.0k",
             "252 ep/s",
             "ETA 2m 48s",
             "Score",
             "policy -844.0",
-            "best -844.0 @ 36",
+            "best -844.0 (+68.0 vs base) @ 36",
+            "base -912.0",
+            "◆",
             "Checkpoints",
             "Events",
             "00:52",
@@ -3009,6 +3062,10 @@ mod tests {
         ] {
             assert!(frame.contains(want), "missing {want:?}:\n{frame}");
         }
+        assert!(
+            !frame.contains("GPU-h") && !frame.contains("CPU-h"),
+            "GPU-h/CPU-h should not appear in TUI watch:\n{frame}"
+        );
         assert!(
             frame
                 .chars()

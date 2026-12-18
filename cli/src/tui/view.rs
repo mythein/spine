@@ -12,8 +12,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
 use super::lists::{self, Table};
 use super::logo;
+use super::mascot::{self, MascotSize, MascotState};
 use super::palette::COMMANDS;
 use super::theme::Theme;
+use super::usage;
 use super::watch;
 use super::workspace;
 use crate::commands::format::{finished, percent, stage_label, status_label};
@@ -25,6 +27,7 @@ use crate::output::cell;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
+    let tick = mascot::anim_tick(app.born);
     match &app.screen {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
@@ -33,6 +36,15 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             state,
             theme,
             spinner(app),
+            tick,
+            app.update_banner.as_ref(),
+        ),
+        Screen::Usage(state) => usage::draw(
+            frame,
+            state,
+            theme,
+            spinner(app),
+            tick,
             app.update_banner.as_ref(),
         ),
         Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
@@ -417,13 +429,14 @@ fn notice(app: &App, theme: &Theme) -> Option<Line<'static>> {
     None
 }
 
-/// The welcome card: the mark on the left, who is signed in and the shortcuts on the right.
+/// The welcome card: the half-block mascot on the left, account & shortcuts on the right.
 /// It is the first thing in the transcript, so it scrolls away as work comes in.
 pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>> {
     let card = room.min(92);
     let inner = card.saturating_sub(2);
-    let show_mark = inner >= 64;
-    let (left, gap) = if show_mark { (2 + 16, 4) } else { (2, 0) };
+    let mark_w = MascotSize::Hero.cols();
+    let show_mark = inner >= 66;
+    let (left, gap) = if show_mark { (2 + mark_w, 4) } else { (2, 0) };
     let text_w = inner.saturating_sub(left + gap + 2);
 
     let (greeting, under) = match &app.profile {
@@ -443,6 +456,7 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
     let shortcuts: &[(&str, &str)] = if app.signed_in() {
         &[
             ("Workspace", "/workspace"),
+            ("Token usage", "/usage"),
             ("Projects", "/projects"),
             ("Experiences", "/experiences"),
             ("Follow status", "/watch <id>"),
@@ -482,20 +496,32 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
     }
 
     text.push(vec![]);
+    let mascot_state = match &app.profile {
+        Some(p) if p.experiences_needs_input.unwrap_or(0) > 0 => MascotState::NeedsInput,
+        Some(p) if p.experiences_learning.unwrap_or(0) > 0 => MascotState::Learning,
+        Some(p) if p.experiences_live.unwrap_or(0) > 0 => MascotState::Serving,
+        _ => MascotState::Idle,
+    };
+    let mascot_art = mascot::render(
+        mascot_state,
+        MascotSize::Hero,
+        mascot::anim_tick(app.born),
+        theme,
+    );
     let border = theme.border();
     let mut lines = vec![Line::styled(format!("╭{}╮", "─".repeat(inner)), border)];
     let rows = text
         .len()
-        .max(if show_mark { logo::SMALL.len() + 2 } else { 0 });
-    let mark_top = rows.saturating_sub(logo::SMALL.len()) / 2;
+        .max(if show_mark { mascot_art.len() + 2 } else { 0 });
+    let mark_top = rows.saturating_sub(mascot_art.len()) / 2;
     for row in 0..rows {
         let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
         if show_mark {
-            let mark = row
-                .checked_sub(mark_top)
-                .and_then(|at| logo::SMALL.get(at))
-                .map_or_else(|| " ".repeat(16), |line| (*line).to_string());
-            spans.push(Span::styled(mark, theme.faint()));
+            if let Some(mark_line) = row.checked_sub(mark_top).and_then(|at| mascot_art.get(at)) {
+                spans.extend(mark_line.spans.clone());
+            } else {
+                spans.push(Span::raw(" ".repeat(mark_w)));
+            }
             spans.push(Span::raw(" ".repeat(gap)));
         }
         spans.extend(fill(text.get(row).cloned().unwrap_or_default(), text_w));

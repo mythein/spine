@@ -9,7 +9,17 @@ not part of it yet.
 """
 
 from .auth import ENV_API_KEY, get_api_key, has_credentials, resolve_api_key
-from .client import Balance, Client, Price, WhoAmI
+from .client import (
+    Balance,
+    Client,
+    ExperienceTokenUsage,
+    Price,
+    TokenUsage,
+    TokenUsageDay,
+    TokenUsageTotals,
+    UsageClient,
+    WhoAmI,
+)
 from .config import DEFAULT_BASE_URL, ENV_BASE_URL, resolve_base_url
 from .credentials import (
     ENV_CREDENTIALS_FILE,
@@ -67,6 +77,7 @@ __all__ = [
     "ExperienceServing",
     "ExperienceStatus",
     "ExperienceSummary",
+    "ExperienceTokenUsage",
     "ExperienceUpdateResult",
     "ImportResult",
     "Improvement",
@@ -75,6 +86,10 @@ __all__ = [
     "ProjectsClient",
     "SpineError",
     "StoredKey",
+    "TokenUsage",
+    "TokenUsageDay",
+    "TokenUsageTotals",
+    "UsageClient",
     "WhoAmI",
     "__version__",
     "default_credentials_path",

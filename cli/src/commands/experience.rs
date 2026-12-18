@@ -1326,24 +1326,6 @@ fn show_status(status: &Value, format: Format) {
         }
     }
 
-    if let Some(budget) = status.get("budget").and_then(Value::as_object) {
-        let used = budget
-            .get("used_gpu_hours")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let cap = budget.get("cap_gpu_hours").and_then(Value::as_f64);
-        let reached = budget
-            .get("cap_reached")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let text = match cap {
-            Some(c) if reached => format!("{used:.2} / {c:.2} GPU-hours (cap reached)"),
-            Some(c) => format!("{used:.2} / {c:.2} GPU-hours"),
-            None => format!("{used:.2} GPU-hours (no cap)"),
-        };
-        view.property("Budget", text);
-    }
-
     let auto_serve = status
         .get("auto_serve")
         .and_then(Value::as_bool)
@@ -1366,7 +1348,15 @@ fn show_status(status: &Value, format: Format) {
     if let Some(started) = status.get("started_at").and_then(Value::as_str) {
         view.property("Started", format_time(started));
     }
-    view.property("Updated", format_time(&cell(status.get("updated_at"), "")));
+    let updated_raw = cell(status.get("updated_at"), "");
+    let updated_rel = crate::output::format_relative_time(&updated_raw);
+    let updated_utc = format_time(&updated_raw);
+    let updated_display = if updated_rel.is_empty() || updated_rel == updated_utc {
+        updated_utc
+    } else {
+        format!("{updated_rel} ({updated_utc})")
+    };
+    view.property("Updated", updated_display);
     view.print();
 
     if let Some(training) = TrainingMetrics::from_experience(status) {

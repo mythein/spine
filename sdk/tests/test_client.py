@@ -55,6 +55,61 @@ class _Handler(BaseHTTPRequestHandler):
             )
         if url.path == "/v1/billing/usage":
             return self._send(200, {"rows": [{"hour": "2026-01-01T00:00:00Z", "gpu_hours": "1.5", "cost_micros": 3750000}]})
+        if url.path == "/v1/usage/tokens":
+            days = int((parse_qs(url.query).get("days") or ["14"])[0])
+            return self._send(
+                200,
+                {
+                    "organization_id": "o1",
+                    "window_days": days,
+                    "totals": {
+                        "all_time_tokens": 1248500,
+                        "today_tokens": 84200,
+                        "week_tokens": 412900,
+                        "serving_tokens": 318400,
+                        "serving_today_tokens": 24600,
+                        "serving_week_tokens": 148200,
+                        "training_tokens": 930100,
+                        "training_today_tokens": 59600,
+                        "training_week_tokens": 264700,
+                        "serving_requests_all_time": 2340,
+                        "serving_requests_today": 142,
+                        "serving_requests_week": 890,
+                    },
+                    "daily": [
+                        {
+                            "date": "2026-12-17",
+                            "total_tokens": 41200,
+                            "prompt_tokens": 28400,
+                            "completion_tokens": 12800,
+                            "serving_tokens": 11500,
+                            "training_tokens": 29700,
+                            "serving_requests": 64,
+                        },
+                        {
+                            "date": "2026-12-18",
+                            "total_tokens": 84200,
+                            "prompt_tokens": 52000,
+                            "completion_tokens": 32200,
+                            "serving_tokens": 24600,
+                            "training_tokens": 59600,
+                            "serving_requests": 142,
+                        },
+                    ],
+                    "by_experience": [
+                        {
+                            "experience_id": "exp-1",
+                            "experience_name": "Lean 4 Mathlib Premise & Proof Planner",
+                            "served": True,
+                            "updated_at": "2026-12-18T20:16:21Z",
+                            "total_tokens": 182400,
+                            "serving_tokens": 64200,
+                            "serving_requests": 412,
+                            "last_used_at": "2026-12-18T20:16:21Z",
+                        }
+                    ],
+                },
+            )
         if url.path == "/v1/broken":
             return self._send(200, b"not json")
         return self._send(404, {"detail": "Not Found"})
@@ -140,3 +195,36 @@ def test_plain_http_to_another_machine_is_refused() -> None:
         spine.Client(GOOD_KEY, base_url="http://api.example.com")
     with pytest.raises(spine.SpineError, match="not an http"):
         spine.Client(GOOD_KEY, base_url="ftp://api.example.com")
+
+
+def test_usage_tokens_parses_totals_daily_and_experiences(server: str) -> None:
+    client = spine.Client(GOOD_KEY, base_url=server)
+    usage = client.usage.tokens(days=7)
+    assert _Handler.seen[-1]["path"] == "/v1/usage/tokens"
+    assert _Handler.seen[-1]["query"] == {"days": ["7"]}
+    assert usage.organization_id == "o1"
+    assert usage.window_days == 7
+    assert usage.today_tokens == 84200
+    assert usage.week_tokens == 412900
+    assert usage.all_time_tokens == 1248500
+    assert usage.serving_tokens == 318400
+    assert usage.serving_today_tokens == 24600
+    assert usage.serving_week_tokens == 148200
+    assert usage.training_tokens == 930100
+    assert usage.serving_requests_all_time == 2340
+    assert usage.serving_requests_today == 142
+    assert usage.serving_requests_week == 890
+    assert len(usage.daily) == 2
+    assert usage.daily[0].date == "2026-12-17"
+    assert usage.daily[1].serving_requests == 142
+    assert len(usage.by_experience) == 1
+    assert usage.by_experience[0].experience_name == "Lean 4 Mathlib Premise & Proof Planner"
+    assert usage.by_experience[0].served is True
+    assert usage.by_experience[0].updated_at == "2026-12-18T20:16:21Z"
+
+    with pytest.raises(spine.SpineError, match="between 1 and 90"):
+        client.usage.tokens(days=0)
+    with pytest.raises(spine.SpineError, match="between 1 and 90"):
+        client.usage.tokens(days=91)
+    with pytest.raises(spine.SpineError, match="between 1 and 90"):
+        client.usage.tokens(days=True)  # type: ignore[arg-type]

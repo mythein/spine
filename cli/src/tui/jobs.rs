@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::commands::auth::{store_key_checked, SignedIn, StoreKeyError};
+use crate::commands::usage::TokenUsageReport;
 use crate::config::{Settings, ENV_NO_AUTO_UPDATE};
 use crate::http::{ApiClient, ApiError};
 use crate::output::{cell, format_micros};
@@ -34,9 +35,11 @@ pub struct Profile {
     pub experiences_needs_input: Option<usize>,
 }
 
+pub type WorkspaceSnapshot = (Vec<Value>, Vec<Value>, Option<TokenUsageReport>);
+
 #[derive(Debug)]
 pub enum WorkspaceMsg {
-    Loaded(Result<(Vec<Value>, Vec<Value>), String>),
+    Loaded(Result<WorkspaceSnapshot, String>),
     ExperienceLoaded {
         experience_id: String,
         result: Result<(Value, Vec<Value>), String>,
@@ -53,6 +56,13 @@ pub enum WorkspaceMsg {
         experience_id: String,
         result: Result<Value, String>,
     },
+}
+
+#[derive(Debug)]
+pub enum UsageMsg {
+    Loaded(TokenUsageReport),
+    Unsupported,
+    Error(String),
 }
 
 #[derive(Debug)]
@@ -93,6 +103,8 @@ pub enum Msg {
     },
     /// Background update for the Projects -> Experiences workspace.
     Workspace(Box<WorkspaceMsg>),
+    /// Background update for the `/usage` screen.
+    Usage(Box<UsageMsg>),
     /// Result of a quiet startup background update check/install.
     UpdateBanner(Option<UpdateBanner>),
     /// Result of an explicit `/update` invocation.
@@ -501,9 +513,32 @@ pub fn workspace_load(settings: Settings, key: String, tx: Sender<Msg>) {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                Ok((projects, experiences))
+                // Non-fatal optional token usage fetch: 404/501 or transient errors degrade calmly.
+                let usage = client
+                    .get_json(&["v1", "usage", "tokens"], &[("days", "14")])
+                    .ok()
+                    .map(|raw| TokenUsageReport::from_value(&raw));
+                Ok((projects, experiences, usage))
             });
         let _ = tx.send(Msg::Workspace(Box::new(WorkspaceMsg::Loaded(result))));
+    });
+}
+
+pub fn load_usage(settings: Settings, key: String, days: u16, tx: Sender<Msg>) {
+    thread::spawn(move || {
+        let days_str = days.clamp(1, 90).to_string();
+        let msg = match ApiClient::new(&settings.base_url, &key) {
+            Err(error) => UsageMsg::Error(safe_client_error(error)),
+            Ok(client) => match client.get_json(&["v1", "usage", "tokens"], &[("days", &days_str)])
+            {
+                Ok(raw) => UsageMsg::Loaded(TokenUsageReport::from_value(&raw)),
+                Err(ApiError::Status {
+                    status: 404 | 501, ..
+                }) => UsageMsg::Unsupported,
+                Err(error) => UsageMsg::Error(error.tui_summary()),
+            },
+        };
+        let _ = tx.send(Msg::Usage(Box::new(msg)));
     });
 }
 

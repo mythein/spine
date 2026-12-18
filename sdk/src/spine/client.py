@@ -94,6 +94,198 @@ class Price:
         return Decimal(self.micros_per_gpu_hour) / Decimal(1_000_000)
 
 
+@dataclass(frozen=True)
+class TokenUsageTotals:
+    """Aggregate token and serving request counts for an organization."""
+
+    all_time_tokens: int
+    today_tokens: int
+    week_tokens: int
+    serving_tokens: int
+    serving_today_tokens: int
+    serving_week_tokens: int
+    training_tokens: int
+    training_today_tokens: int
+    training_week_tokens: int
+    serving_requests_all_time: int
+    serving_requests_today: int
+    serving_requests_week: int
+
+
+@dataclass(frozen=True)
+class TokenUsageDay:
+    """One UTC calendar day in the contiguous token usage window."""
+
+    date: str
+    total_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
+    serving_tokens: int
+    training_tokens: int
+    serving_requests: int
+
+
+@dataclass(frozen=True)
+class ExperienceTokenUsage:
+    """Per-experience token and serving usage summary."""
+
+    experience_id: str
+    experience_name: str
+    served: bool
+    updated_at: Optional[str]
+    total_tokens: int
+    serving_tokens: int
+    serving_requests: int
+    last_used_at: Optional[str]
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """Organization token usage breakdown from ``GET /v1/usage/tokens``."""
+
+    organization_id: str
+    window_days: int
+    totals: TokenUsageTotals
+    daily: Tuple[TokenUsageDay, ...]
+    by_experience: Tuple[ExperienceTokenUsage, ...]
+
+    @property
+    def all_time_tokens(self) -> int:
+        return self.totals.all_time_tokens
+
+    @property
+    def today_tokens(self) -> int:
+        return self.totals.today_tokens
+
+    @property
+    def week_tokens(self) -> int:
+        return self.totals.week_tokens
+
+    @property
+    def serving_tokens(self) -> int:
+        return self.totals.serving_tokens
+
+    @property
+    def serving_today_tokens(self) -> int:
+        return self.totals.serving_today_tokens
+
+    @property
+    def serving_week_tokens(self) -> int:
+        return self.totals.serving_week_tokens
+
+    @property
+    def training_tokens(self) -> int:
+        return self.totals.training_tokens
+
+    @property
+    def serving_requests_all_time(self) -> int:
+        return self.totals.serving_requests_all_time
+
+    @property
+    def serving_requests_today(self) -> int:
+        return self.totals.serving_requests_today
+
+    @property
+    def serving_requests_week(self) -> int:
+        return self.totals.serving_requests_week
+
+
+class UsageClient:
+    """Token and billing usage access on :class:`Client`.
+
+    Call ``client.usage.tokens(days=14)`` for daily, weekly, all-time, serving,
+    and per-experience token usage. Calling ``client.usage(start, end)``
+    directly continues to query hourly billing usage for backwards compatibility.
+    """
+
+    def __init__(self, client: Client) -> None:
+        self._client = client
+
+    def __call__(self, starting_on: Moment, ending_before: Moment) -> List[Dict[str, Any]]:
+        """Return GPU usage by the hour between two moments."""
+        data = self._client._get(
+            "/v1/billing/usage",
+            {"starting_on": _hour(starting_on), "ending_before": _hour(ending_before)},
+        )
+        return list(data.get("rows", []))
+
+    def tokens(self, days: int = 14) -> TokenUsage:
+        """Return organization token and serving usage for the past ``days`` UTC days (1..90)."""
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 90:
+            raise SpineError("days must be an integer between 1 and 90")
+        data = self._client._get("/v1/usage/tokens", {"days": str(days)})
+        if not isinstance(data, Mapping):
+            raise APIError("The Spine API sent an unexpected token usage response")
+        raw_totals = data.get("totals") if isinstance(data.get("totals"), Mapping) else {}
+        totals = TokenUsageTotals(
+            all_time_tokens=_parse_nonneg_int(raw_totals.get("all_time_tokens")),
+            today_tokens=_parse_nonneg_int(raw_totals.get("today_tokens")),
+            week_tokens=_parse_nonneg_int(raw_totals.get("week_tokens")),
+            serving_tokens=_parse_nonneg_int(raw_totals.get("serving_tokens")),
+            serving_today_tokens=_parse_nonneg_int(raw_totals.get("serving_today_tokens")),
+            serving_week_tokens=_parse_nonneg_int(raw_totals.get("serving_week_tokens")),
+            training_tokens=_parse_nonneg_int(raw_totals.get("training_tokens")),
+            training_today_tokens=_parse_nonneg_int(raw_totals.get("training_today_tokens")),
+            training_week_tokens=_parse_nonneg_int(raw_totals.get("training_week_tokens")),
+            serving_requests_all_time=_parse_nonneg_int(raw_totals.get("serving_requests_all_time")),
+            serving_requests_today=_parse_nonneg_int(raw_totals.get("serving_requests_today")),
+            serving_requests_week=_parse_nonneg_int(raw_totals.get("serving_requests_week")),
+        )
+        daily_rows: List[TokenUsageDay] = []
+        for row in data.get("daily") or []:
+            if not isinstance(row, Mapping):
+                continue
+            daily_rows.append(
+                TokenUsageDay(
+                    date=str(row.get("date") or ""),
+                    total_tokens=_parse_nonneg_int(row.get("total_tokens")),
+                    prompt_tokens=_parse_nonneg_int(row.get("prompt_tokens")),
+                    completion_tokens=_parse_nonneg_int(row.get("completion_tokens")),
+                    serving_tokens=_parse_nonneg_int(row.get("serving_tokens")),
+                    training_tokens=_parse_nonneg_int(row.get("training_tokens")),
+                    serving_requests=_parse_nonneg_int(row.get("serving_requests")),
+                )
+            )
+        exp_rows: List[ExperienceTokenUsage] = []
+        for row in data.get("by_experience") or []:
+            if not isinstance(row, Mapping):
+                continue
+            raw_name = str(row.get("experience_name") or "").strip()
+            exp_id = str(row.get("experience_id") or "")
+            safe_name = raw_name or exp_id or "Experience"
+            updated_at = row.get("updated_at")
+            last_used_at = row.get("last_used_at")
+            exp_rows.append(
+                ExperienceTokenUsage(
+                    experience_id=exp_id,
+                    experience_name=safe_name,
+                    served=bool(row.get("served", False)),
+                    updated_at=str(updated_at) if isinstance(updated_at, str) and updated_at else None,
+                    total_tokens=_parse_nonneg_int(row.get("total_tokens")),
+                    serving_tokens=_parse_nonneg_int(row.get("serving_tokens")),
+                    serving_requests=_parse_nonneg_int(row.get("serving_requests")),
+                    last_used_at=str(last_used_at) if isinstance(last_used_at, str) and last_used_at else None,
+                )
+            )
+        return TokenUsage(
+            organization_id=str(data.get("organization_id") or ""),
+            window_days=_parse_nonneg_int(data.get("window_days"), default=days),
+            totals=totals,
+            daily=tuple(daily_rows),
+            by_experience=tuple(exp_rows),
+        )
+
+
+def _parse_nonneg_int(value: Any, *, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Never follow a redirect: the API key must not travel to another address."""
 
@@ -139,6 +331,7 @@ class Client:
         self._opener = urllib.request.build_opener(_NoRedirect)
         self.projects = ProjectsClient(self)
         self.experiences = ExperiencesClient(self)
+        self.usage = UsageClient(self)
 
     def __repr__(self) -> str:
         return f"Client(base_url={self.base_url!r})"
@@ -187,6 +380,7 @@ class Client:
                     "/v1/projects",
                     "/v1/experiences",
                     "/v1/outcomes",
+                    "/v1/usage",
                 )
             ):
                 allowed = (
@@ -246,19 +440,6 @@ class Client:
             )
             for row in self._get("/v1/billing/prices").get("prices", [])
         ]
-
-    def usage(self, starting_on: Moment, ending_before: Moment) -> List[Dict[str, Any]]:
-        """Return GPU usage by the hour between two moments.
-
-        Both ends must lie on a UTC hour boundary and be at most 14 days
-        apart. A ``date`` means midnight UTC. Each row is the server's own:
-        the hour, the kind of work, the GPU type, GPU-hours and cost.
-        """
-        data = self._get(
-            "/v1/billing/usage",
-            {"starting_on": _hour(starting_on), "ending_before": _hour(ending_before)},
-        )
-        return list(data.get("rows", []))
 
     # -- imports -----------------------------------------------------------
 

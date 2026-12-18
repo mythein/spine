@@ -155,6 +155,84 @@ pub fn format_time(raw: &str) -> String {
     }
 }
 
+/// An RFC 3339 timestamp as compact UTC `18 Dec 20:16`; anything else is returned as-is.
+pub fn format_short_utc(raw: &str) -> String {
+    match OffsetDateTime::parse(raw, &Rfc3339) {
+        Ok(parsed) => {
+            let utc = parsed.to_offset(UtcOffset::UTC);
+            let month = utc.month().to_string();
+            format!(
+                "{} {} {:02}:{:02}",
+                utc.day(),
+                &month[..3],
+                utc.hour(),
+                utc.minute()
+            )
+        }
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// Relative time (`just now`, `12m ago`, `3h ago`, `2d ago`), falling back to `18 Dec 20:16`
+/// when older than 30 days or unparseable.
+pub fn format_relative_time(raw: &str) -> String {
+    format_relative_time_from(raw, OffsetDateTime::now_utc())
+}
+
+pub fn format_relative_time_from(raw: &str, now: OffsetDateTime) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(parsed) = OffsetDateTime::parse(trimmed, &Rfc3339) else {
+        return trimmed.to_string();
+    };
+    let secs = (now - parsed).whole_seconds();
+    if secs < 0 {
+        return format_short_utc(trimmed);
+    }
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else if secs < 30 * 86_400 {
+        format!("{}d ago", secs / 86_400)
+    } else {
+        format_short_utc(trimmed)
+    }
+}
+
+/// Exact integer with thousands separators: `1,248,500`.
+pub fn format_tokens_exact(value: u64) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Compact token count: `940`, `84.2k`, `1.25M`, `2.10B`.
+pub fn format_tokens_compact(value: u64) -> String {
+    if value >= 1_000_000_000 {
+        format!("{:.2}B", value as f64 / 1_000_000_000.0)
+    } else if value >= 1_000_000 {
+        format!("{:.2}M", value as f64 / 1_000_000.0)
+    } else if value >= 10_000 {
+        format!("{:.1}k", value as f64 / 1_000.0)
+    } else if value >= 1_000 {
+        format!("{:.2}k", value as f64 / 1_000.0)
+    } else {
+        value.to_string()
+    }
+}
+
 /// Micro-units (millionths) as a decimal number with at least two decimals:
 /// `1250000` is `1.25`, `1234567` is `1.234567`.
 pub fn format_micros(micros: i128) -> String {

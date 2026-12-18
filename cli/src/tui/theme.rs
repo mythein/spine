@@ -3,8 +3,16 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorDepth {
+    Mono,
+    Indexed,
+    Truecolor,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
+    pub depth: ColorDepth,
     /// Headings and what was typed.
     pub ink: Color,
     /// Secondary text: descriptions, hints, the mark.
@@ -15,6 +23,8 @@ pub struct Theme {
     pub border: Color,
     /// Unfilled progress bar track.
     pub track: Color,
+    /// Soft area-fill tint beneath chart curves.
+    pub fill: Color,
     /// What is under way or chosen: the prompt, the progress bar, the chip.
     pub accent: Color,
     /// Secondary metric series (selection score).
@@ -43,11 +53,13 @@ impl Theme {
 
     pub fn mono() -> Self {
         Self {
+            depth: ColorDepth::Mono,
             ink: Color::Reset,
             faint: Color::Reset,
             dim: Color::Reset,
             border: Color::Reset,
             track: Color::Reset,
+            fill: Color::Reset,
             accent: Color::Reset,
             orange: Color::Reset,
             green: Color::Reset,
@@ -59,11 +71,13 @@ impl Theme {
 
     pub fn truecolor() -> Self {
         Self {
+            depth: ColorDepth::Truecolor,
             ink: Color::Rgb(237, 237, 237),
             faint: Color::Rgb(161, 161, 161),
             dim: Color::Rgb(112, 112, 112),
             border: Color::Rgb(78, 82, 90),
             track: Color::Rgb(56, 58, 64),
+            fill: Color::Rgb(42, 72, 108),
             accent: Color::Rgb(82, 168, 255),
             orange: Color::Rgb(235, 130, 82),
             green: Color::Rgb(98, 192, 115),
@@ -75,11 +89,13 @@ impl Theme {
 
     pub fn indexed() -> Self {
         Self {
+            depth: ColorDepth::Indexed,
             ink: Color::Indexed(255),
             faint: Color::Indexed(247),
             dim: Color::Indexed(243),
             border: Color::Indexed(240),
             track: Color::Indexed(238),
+            fill: Color::Indexed(24),
             accent: Color::Indexed(75),
             orange: Color::Indexed(209),
             green: Color::Indexed(71),
@@ -87,6 +103,10 @@ impl Theme {
             red: Color::Indexed(203),
             selected: Color::Indexed(236),
         }
+    }
+
+    pub fn fill(&self) -> Style {
+        Style::new().fg(self.fill)
     }
 
     pub fn ink(&self) -> Style {

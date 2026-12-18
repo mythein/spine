@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod org;
 pub mod project;
 pub mod update;
+pub mod usage;
 
 use crate::config::Settings;
 use crate::error::Result;

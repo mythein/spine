@@ -35,6 +35,7 @@ struct StubState {
     exp_updates: Vec<Value>,
     uploaded_blobs: Vec<(String, Vec<u8>)>,
     watch_calls: usize,
+    usage_supported: bool,
 }
 
 struct StubServer {
@@ -99,6 +100,7 @@ impl StubServer {
             })],
             uploaded_blobs: Vec::new(),
             watch_calls: 0,
+            usage_supported: true,
         }));
 
         let reqs_ref = Arc::clone(&requests);
@@ -447,6 +449,72 @@ impl StubServer {
                                 }
                             }),
                         )
+                    }
+                    ("GET", p) if p == "/v1/usage/tokens" || p.starts_with("/v1/usage/tokens?") => {
+                        let st = state_ref.lock().unwrap();
+                        if !st.usage_supported {
+                            (404, json!({"detail": "Not Found"}))
+                        } else {
+                            let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+                            let days = query
+                                .split('&')
+                                .find_map(|pair| pair.strip_prefix("days="))
+                                .and_then(|v| v.parse::<u64>().ok())
+                                .unwrap_or(14);
+                            (
+                                200,
+                                json!({
+                                    "organization_id": "org-1",
+                                    "window_days": days,
+                                    "totals": {
+                                        "all_time_tokens": 1248500,
+                                        "today_tokens": 84200,
+                                        "week_tokens": 412900,
+                                        "serving_tokens": 318400,
+                                        "serving_today_tokens": 24600,
+                                        "serving_week_tokens": 148200,
+                                        "training_tokens": 930100,
+                                        "training_today_tokens": 59600,
+                                        "training_week_tokens": 264700,
+                                        "serving_requests_all_time": 2340,
+                                        "serving_requests_today": 142,
+                                        "serving_requests_week": 890
+                                    },
+                                    "daily": [
+                                        {
+                                            "date": "2026-12-17",
+                                            "total_tokens": 41200,
+                                            "prompt_tokens": 28400,
+                                            "completion_tokens": 12800,
+                                            "serving_tokens": 11500,
+                                            "training_tokens": 29700,
+                                            "serving_requests": 64
+                                        },
+                                        {
+                                            "date": "2026-12-18",
+                                            "total_tokens": 84200,
+                                            "prompt_tokens": 52000,
+                                            "completion_tokens": 32200,
+                                            "serving_tokens": 24600,
+                                            "training_tokens": 59600,
+                                            "serving_requests": 142
+                                        }
+                                    ],
+                                    "by_experience": [
+                                        {
+                                            "experience_id": EXPERIENCE_ID,
+                                            "experience_name": "Delivery routing",
+                                            "served": true,
+                                            "updated_at": "2026-12-18T20:16:21Z",
+                                            "total_tokens": 182400,
+                                            "serving_tokens": 64200,
+                                            "serving_requests": 412,
+                                            "last_used_at": "2026-12-18T20:16:21Z"
+                                        }
+                                    ]
+                                }),
+                            )
+                        }
                     }
                     ("POST", p)
                         if p.starts_with(&format!("/v1/experiences/{EXPERIENCE_ID}/files/"))
@@ -1357,4 +1425,43 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
             line["id"], line
         );
     }
+}
+
+#[test]
+fn cli_usage_renders_table_json_and_degrades_calmly_on_404() {
+    let stub = StubServer::start();
+
+    let (code, stdout, stderr) = run_spine(&stub.url, &["usage", "--days", "7"], "");
+    assert_eq!(code, 0, "stderr: {stderr}");
+    for want in [
+        "Token Usage (last 7 days)",
+        "84,200 tokens",
+        "412,900 tokens",
+        "1,248,500 tokens",
+        "318,400 tokens · 2,340 requests",
+        "2026-12-18",
+        "Delivery routing",
+        "● Live",
+    ] {
+        assert!(stdout.contains(want), "missing {want:?}:\n{stdout}");
+    }
+
+    let (code, stdout, stderr) = run_spine(&stub.url, &["usage", "--days", "14", "--json"], "");
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["window_days"], 14);
+    assert_eq!(parsed["totals"]["today_tokens"], 84200);
+    assert_eq!(parsed["totals"]["serving_requests_all_time"], 2340);
+    assert_eq!(parsed["by_experience"][0]["served"], true);
+
+    stub.state.lock().unwrap().usage_supported = false;
+    let (code, stdout, stderr) = run_spine(&stub.url, &["usage"], "");
+    assert_eq!(
+        code, 0,
+        "404 table mode should degrade calmly; stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("not available on this server yet"),
+        "stdout: {stdout}"
+    );
 }
