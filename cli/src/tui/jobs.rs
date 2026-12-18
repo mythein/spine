@@ -22,6 +22,8 @@ use crate::output::{cell, format_micros};
 pub struct Profile {
     pub email: String,
     pub organization: String,
+    pub org_kind: Option<String>,
+    pub org_role: Option<String>,
     /// `$12.50`, when the balance could be read.
     pub balance: Option<String>,
     pub projects: Option<usize>,
@@ -196,6 +198,14 @@ pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
         let _ = tx.send(Msg::Profile(Ok(Profile {
             email: cell(who.get("email"), ""),
             organization: cell(who.get("org_name"), ""),
+            org_kind: who
+                .get("org_kind")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            org_role: who
+                .get("org_role")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             balance,
             projects,
             experiences,

@@ -81,11 +81,57 @@ fn login_refuses_when_a_default_credential_is_stored() {
         .failure(1);
     assert_eq!(
         outcome.stderr,
-        "Error: Already logged in\nRun 'spine auth logout' before logging in again.\n"
+        "Error: Already logged in\nRun 'spine auth logout' before logging in again, or pass '--add' to store another organization's API key.\n"
     );
     assert_eq!(read(&sandbox.credentials_file()), before);
     // The refusal comes before any request.
     assert_eq!(sandbox.server.requests().len(), 1);
+}
+
+#[test]
+fn login_add_list_switch_and_org_commands() {
+    let sandbox = Sandbox::logged_in();
+    // --add stores without refusing when already logged in.
+    sandbox
+        .run_with_input(&["auth", "login", "--add"], &format!("{VALID_KEY}\n"))
+        .success();
+
+    let listed = sandbox.run(&["--json", "auth", "list"]).success().json();
+    assert_eq!(listed["credentials"].as_array().unwrap().len(), 1);
+    assert!(listed["credentials"][0].get("key").is_none());
+
+    let switched = sandbox
+        .run(&["auth", "switch", "Example Lab"])
+        .success()
+        .stdout;
+    assert!(switched.contains("Example Lab"), "{switched}");
+
+    let info = sandbox.run(&["org", "info"]).success().stdout;
+    assert!(
+        info.contains("Example Lab") && info.contains("owner"),
+        "{info}"
+    );
+
+    let orgs = sandbox.run(&["org", "list"]).success().stdout;
+    assert!(orgs.contains("Example Lab"), "{orgs}");
+
+    let members = sandbox.run(&["org", "members"]).success().stdout;
+    assert!(members.contains("ada@example.com"), "{members}");
+
+    let invite = sandbox
+        .run(&["org", "invite", "bob@example.com", "--role", "member"])
+        .success()
+        .stdout;
+    assert!(
+        invite.contains("https://mythein.com/invite/tok_test_1234567890"),
+        "{invite}"
+    );
+
+    let revoked = sandbox
+        .run(&["org", "revoke-invite", "inv-0001"])
+        .success()
+        .stdout;
+    assert!(revoked.contains("Revoked invitation inv-0001"), "{revoked}");
 }
 
 #[test]
@@ -217,7 +263,7 @@ fn status_reports_credentials_and_access() {
     let outcome = sandbox.run(&["auth", "status"]).success();
     assert_eq!(
         outcome.stdout,
-        "Credentials available: yes\nSpine accessible: yes\n"
+        "Credentials available: yes\nSpine accessible: yes\nOrganization: Example Lab\n"
     );
 }
 

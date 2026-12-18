@@ -313,10 +313,15 @@ fn top_bar(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 spans.push(Span::styled(balance.clone(), theme.ink()));
                 spans.push(Span::styled(" balance  ", theme.faint()));
             }
-            spans.push(Span::styled(
-                format!("[{}]", profile.organization),
-                theme.dim(),
-            ));
+            let badge = match profile.org_role.as_deref() {
+                Some(role)
+                    if !role.is_empty() && profile.org_kind.as_deref() == Some("organization") =>
+                {
+                    format!("[{} · {role}]", profile.organization)
+                }
+                _ => format!("[{}]", profile.organization),
+            };
+            spans.push(Span::styled(badge, theme.dim()));
             Line::from(spans)
         }
         None if app.signed_in() => Line::styled("[…]", theme.dim()),

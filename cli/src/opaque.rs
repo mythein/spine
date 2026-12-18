@@ -292,9 +292,13 @@ pub(crate) fn contains_forbidden(text: &str) -> bool {
         return true;
     }
 
-    // Multi-word internal phrases (normalized across `-` and spaces).
+    // Multi-word internal phrases (normalized across `-` and spaces) on non-alphanumeric boundaries
+    // so e.g. "improved model" (`improved_model`) does not falsely match `d_model`.
     let underscored = lower.replace(['-', ' '], "_");
-    if FORBIDDEN_PHRASES.iter().any(|p| underscored.contains(p)) {
+    if FORBIDDEN_PHRASES
+        .iter()
+        .any(|p| contains_bounded_phrase(&underscored, p))
+    {
         return true;
     }
 
@@ -322,6 +326,25 @@ pub(crate) fn contains_forbidden(text: &str) -> bool {
             tok.strip_prefix("abi_")
                 .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
         })
+}
+
+fn contains_bounded_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
 }
 
 fn has_localhost_port(lower: &str) -> bool {
@@ -1898,5 +1921,21 @@ mod tests {
         assert!(is_sensitive_path(Path::new("/etc/passwd")));
         assert!(is_sensitive_path(Path::new("/private/etc/hosts")));
         assert!(is_sensitive_path(Path::new("/dev/null")));
+    }
+
+    #[test]
+    fn improved_model_phrase_does_not_match_d_model() {
+        assert!(is_safe_public_text(
+            "Training finished with an improved model.",
+            240,
+            false
+        ));
+        assert!(is_safe_public_text(
+            "Training finished. Preparing the winning model to go live.",
+            240,
+            false
+        ));
+        assert!(!is_safe_public_text("Set d_model = 512", 240, false));
+        assert!(!is_safe_public_text("Set d model to 512", 240, false));
     }
 }

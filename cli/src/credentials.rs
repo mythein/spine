@@ -43,6 +43,10 @@ pub struct OrgDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -285,6 +289,8 @@ mod tests {
                 org_details: OrgDetails {
                     id: Some("org-1".to_string()),
                     name: "Example Lab".to_string(),
+                    kind: None,
+                    role: None,
                     extra: Map::new(),
                 },
                 user_details: UserDetails {

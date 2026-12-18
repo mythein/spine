@@ -64,6 +64,9 @@ class WhoAmI:
     user_id: str
     org_id: str
     org_name: str
+    org_kind: Optional[str] = None
+    org_role: Optional[str] = None
+    onboarding_completed: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,13 @@ class Client:
         """Return the user and organization of the key. The quickest check that a key works."""
         data = self._get("/v1/auth/whoami")
         return WhoAmI(
-            email=data["email"], user_id=data["user_id"], org_id=data["org_id"], org_name=data["org_name"]
+            email=data["email"],
+            user_id=data["user_id"],
+            org_id=data["org_id"],
+            org_name=data["org_name"],
+            org_kind=data.get("org_kind"),
+            org_role=data.get("org_role"),
+            onboarding_completed=data.get("onboarding_completed"),
         )
 
     def api_key_info(self) -> Dict[str, Any]:

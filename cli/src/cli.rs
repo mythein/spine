@@ -118,6 +118,10 @@ pub enum Command {
     #[command(subcommand)]
     Auth(AuthCommand),
 
+    /// Manage organizations, members, and team invitations
+    #[command(subcommand)]
+    Org(OrgCommand),
+
     /// View the balance, GPU prices and usage
     #[command(subcommand)]
     Billing(BillingCommand),
@@ -754,9 +758,22 @@ pub enum AuthCommand {
     ///
     /// Prints the web console page that creates an API key named after this
     /// machine, asks for the key (the input is hidden), checks it with the
-    /// server and stores it as the default credential. Refuses when a default
-    /// credential is already stored: log out first.
-    Login,
+    /// server and stores it as the default credential. Pass --add to add
+    /// another organization's API key without logging out first.
+    Login {
+        /// Add another organization's API key without logging out of existing keys
+        #[arg(long)]
+        add: bool,
+    },
+
+    /// List stored API key credentials on this machine
+    List,
+
+    /// Switch the active default stored credential
+    Switch {
+        /// Key ID, key name, organization ID, or organization name (case-insensitive)
+        selector: String,
+    },
 
     /// Clear stored Spine credentials
     ///
@@ -777,6 +794,34 @@ pub enum AuthCommand {
 
     /// Show the user and organization of the active credential
     Whoami,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OrgCommand {
+    /// Show the active organization, type, role, and member count
+    Info,
+
+    /// List organizations you belong to and pending invitations
+    List,
+
+    /// List members (and pending invitations for owners/admins) of the active organization
+    Members,
+
+    /// Invite a teammate to the active organization
+    Invite {
+        /// Email address to invite
+        email: String,
+
+        /// Role to assign (member or admin; only owners can invite admins)
+        #[arg(long, default_value = "member", value_parser = ["member", "admin"])]
+        role: String,
+    },
+
+    /// Revoke a pending invitation by ID
+    RevokeInvite {
+        /// Invitation ID
+        invite_id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -172,7 +172,9 @@ def test_the_cli_reads_what_the_sdk_wrote(cli: Cli, credentials_path: Path) -> N
     # The tool uses the stored key for a live request...
     status = cli.run("auth", "status")
     assert status.returncode == 0, status.stderr
-    assert status.stdout == "Credentials available: yes\nSpine accessible: yes\n"
+    assert status.stdout == (
+        "Credentials available: yes\nSpine accessible: yes\nOrganization: Example Lab\n"
+    )
     assert Handler.seen[-1] == ("GET", "/v1/auth/whoami", VALID_KEY)
 
     # ...sees that a default credential exists...

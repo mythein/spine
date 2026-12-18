@@ -25,6 +25,7 @@ const SPINE_WORDS: &[&str] = &[
     "ask",
     "outcome",
     "auth",
+    "org",
     "billing",
     "version",
     "help",
@@ -513,12 +514,17 @@ impl App {
                         .ok()
                         .flatten()
                         .map(|credential| credential.key);
+                    self.profile = None;
                     if self.key.is_none() {
-                        self.profile = None;
                         self.screen = Screen::SignIn(SignIn {
                             choice: 0,
                             stage: Stage::Choose,
                         });
+                    } else {
+                        self.refresh_profile();
+                        if matches!(self.screen, Screen::Workspace(_)) {
+                            self.refresh_workspace();
+                        }
                     }
                 }
             }
@@ -1117,6 +1123,14 @@ impl App {
                 "That is spine with nothing after it. Type / to see the commands.",
             ),
             Some("auth") if words.get(1).map(String::as_str) == Some("login") => self.go_sign_in(),
+            Some("auth")
+                if matches!(
+                    words.get(1).map(String::as_str),
+                    Some("switch") | Some("logout")
+                ) =>
+            {
+                self.spine(words, true)
+            }
             Some(word) if SPINE_WORDS.contains(&word) => self.spine(words, false),
             Some(_) => self.say(
                 Tone::Error,
@@ -1165,13 +1179,24 @@ impl App {
                         .unwrap_or_default();
                     self.say(
                         Tone::Note,
-                        format!("Already signed in{who}. /logout first to use another key."),
+                        format!(
+                            "Already signed in{who}. Run /logout first, or 'spine auth login --add' to store another organization's key."
+                        ),
                     );
                 } else {
                     self.go_sign_in();
                 }
             }
             Action::Logout => self.spine(vec!["auth".into(), "logout".into()], true),
+            Action::Switch => {
+                if rest.is_empty() {
+                    self.spine(vec!["auth".into(), "list".into()], false);
+                } else {
+                    let mut words = vec!["auth".into(), "switch".into()];
+                    words.push(rest.join(" "));
+                    self.spine(words, true);
+                }
+            }
             Action::Clear => {
                 self.items.clear();
                 self.scroll = 0;

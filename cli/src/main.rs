@@ -89,6 +89,7 @@ fn run(cli: Cli) -> Result<()> {
             outcome,
         } => commands::experience::run_top_outcome(decision_id, reward, outcome, format, &settings),
         Command::Auth(command) => commands::auth::run(command, format, &settings),
+        Command::Org(command) => commands::org::run(command, format, &settings),
         Command::Billing(command) => commands::billing::run(command, format, &settings),
         Command::Mcp => commands::mcp::run(&settings),
         Command::Version => {

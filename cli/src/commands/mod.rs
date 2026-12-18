@@ -5,6 +5,7 @@ pub mod billing;
 pub mod experience;
 pub mod format;
 pub mod mcp;
+pub mod org;
 pub mod project;
 
 use crate::config::Settings;

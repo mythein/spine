@@ -580,6 +580,60 @@ fn route(
             "org_id": ORG_ID,
             "org_name": state.org_name,
         })),
+        (Method::Get, ["v1", "orgs"]) => ok(json!({
+            "organizations": [{
+                "id": ORG_ID,
+                "name": state.org_name,
+                "kind": "organization",
+                "role": "owner",
+                "member_count": 2,
+                "active": true,
+                "created_at": "2026-12-01T00:00:00Z",
+            }],
+            "pending_invitations": [],
+        })),
+        (Method::Get, ["v1", "orgs", org_id, "members"]) if *org_id == ORG_ID => ok(json!({
+            "organization": {
+                "id": ORG_ID,
+                "name": state.org_name,
+                "kind": "organization",
+                "role": "owner",
+            },
+            "members": [{
+                "user_id": USER_ID,
+                "email": state.user_email,
+                "name": "Ada",
+                "avatar_url": null,
+                "role": "owner",
+                "joined_at": "2026-12-01T00:00:00Z",
+                "is_you": true,
+            }],
+            "invitations": [],
+        })),
+        (Method::Post, ["v1", "orgs", org_id, "invitations"]) if *org_id == ORG_ID => {
+            let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let email = parsed["email"].as_str().unwrap_or("bob@example.com");
+            let role = parsed["role"].as_str().unwrap_or("member");
+            created(json!({
+                "invitation": {
+                    "id": "inv-0001",
+                    "organization_id": ORG_ID,
+                    "email": email,
+                    "role": role,
+                    "invited_by_email": state.user_email,
+                    "invited_by_name": "Ada",
+                    "created_at": "2026-12-18T10:00:00Z",
+                    "expires_at": "2026-12-25T10:00:00Z",
+                },
+                "invite_token": "tok_test_1234567890",
+                "invite_url": "https://mythein.com/invite/tok_test_1234567890",
+            }))
+        }
+        (Method::Delete, ["v1", "orgs", org_id, "invitations", "inv-0001"])
+            if *org_id == ORG_ID =>
+        {
+            no_content()
+        }
         (Method::Get, ["v1", "billing", "balance"]) => ok(json!({
             "currency": "USD",
             "balance_micros": state.balance_micros,
