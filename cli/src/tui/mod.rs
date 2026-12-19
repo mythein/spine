@@ -30,7 +30,8 @@ use crate::error::{CliError, Result};
 pub use app::App;
 pub use theme::Theme;
 pub(crate) use watch::{
-    fmt_compact_count, fmt_duration_compact, fmt_rate, fmt_score, fmt_signed, TrainingMetrics,
+    adaptive_phase_label, fmt_compact_count, fmt_duration_compact, fmt_rate, fmt_score, fmt_signed,
+    TrainingMetrics,
 };
 
 pub fn run(settings: Settings, accept_terms: bool) -> Result<()> {

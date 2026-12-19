@@ -983,6 +983,8 @@ fn sanitize_training(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
         "total_rounds",
         "step",
         "total_steps",
+        "episodes",
+        "stale_rounds",
         "actors",
         "rollouts",
         "simulations",
@@ -990,6 +992,19 @@ fn sanitize_training(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
         if let Some(n) = obj.get(key).and_then(Value::as_u64) {
             clean.insert(key.into(), json!(n));
         }
+    }
+    for key in ["adaptive", "beats_baseline"] {
+        if let Some(b) = obj.get(key).and_then(Value::as_bool) {
+            clean.insert(key.into(), json!(b));
+        }
+    }
+    if let Some(phase) = obj.get("phase").and_then(Value::as_str).filter(|s| {
+        matches!(
+            *s,
+            "warmup" | "improving" | "plateau_watch" | "converged" | "plateau" | "budget_limit"
+        )
+    }) {
+        clean.insert("phase".into(), json!(phase));
     }
     for key in [
         "elapsed_seconds",
@@ -2073,5 +2088,43 @@ mod tests {
         ));
         assert!(!is_safe_public_text("Set d_model = 512", 240, false));
         assert!(!is_safe_public_text("Set d model to 512", 240, false));
+    }
+
+    #[test]
+    fn sanitize_training_preserves_adaptive_fields_and_drops_invalid_phase() {
+        let raw = json!({
+            "experience_id": "11111111-1111-4111-8111-111111111111",
+            "stage": "training",
+            "progress_percent": 42,
+            "summary": "Training in progress: round 3, 640 steps, 5120 episodes (improving).",
+            "training": {
+                "round": 3,
+                "step": 640,
+                "episodes": 5120,
+                "episodes_per_sec": 32.5,
+                "elapsed_seconds": 157.0,
+                "adaptive": true,
+                "phase": "improving",
+                "beats_baseline": true,
+                "stale_rounds": 0
+            }
+        });
+        let clean = sanitize_experience_status(&raw);
+        let t = clean["training"].as_object().unwrap();
+        assert_eq!(t["adaptive"], true);
+        assert_eq!(t["phase"], "improving");
+        assert_eq!(t["beats_baseline"], true);
+        assert_eq!(t["episodes"], 5120);
+        assert_eq!(t["stale_rounds"], 0);
+
+        let bad_phase = json!({
+            "stage": "training",
+            "training": {
+                "round": 1,
+                "phase": "muzero_internal"
+            }
+        });
+        let clean_bad = sanitize_experience_status(&bad_phase);
+        assert!(clean_bad["training"].get("phase").is_none());
     }
 }

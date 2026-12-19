@@ -24,7 +24,7 @@ use crate::opaque::{
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-const SERVER_INSTRUCTIONS: &str = "Mythein is an always-on training companion organized as Projects -> Experiences. At the start of a project or optimization problem, call `list_projects` first and create a project with `create_project` if none matches. Create one `create_experience` per distinct decision or optimization problem, sharing a clear brief of the goal, constraints, and what has been tried so far. Whenever your coding session learns something new (an approach fails, a bottleneck shifts, requirements change, or new data appears), send a short update via `update_experience` so Mythein adapts and continues improving in the background. Check `get_experience_status` to monitor high-level progress or answer `needs_input` questions. Once `serving.live` is true, query the live model with `decide` or `ask_experience` and report real results with `report_outcome`.";
+const SERVER_INSTRUCTIONS: &str = "Mythein is an always-on training companion organized as Projects -> Experiences. At the start of a project or optimization problem, call `list_projects` first and create a project with `create_project` if none matches. Create one `create_experience` per distinct decision or optimization problem, sharing a clear brief of the goal, constraints, and what has been tried so far. Whenever your coding session learns something new (an approach fails, a bottleneck shifts, requirements change, or new data appears), send a short update via `update_experience` so Mythein adapts and continues improving in the background. Training runs adaptively across rounds until the model outperforms the baseline and converges (or reaches its budget cap). While `stage` is `setting_up`, `updating`, or `training`, training is actively running in the background; poll `get_experience_status` and check `progress_percent`, `summary`, `started_at`, `updated_at`, and `training` (`round`, `step`, `episodes`, `episodes_per_sec`, `elapsed_seconds`, `phase`, `beats_baseline`, `best`, `points`, `events`) rather than assuming a stall, or answer `needs_input` questions. Once `serving.live` is true, query the live model with `decide` or `ask_experience` and report real results with `report_outcome`.";
 
 pub fn run(settings: &Settings) -> Result<()> {
     let stdin = io::stdin();
@@ -1055,7 +1055,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_experiences",
-            "description": "List Experiences across your organization or inside one Project with high-level status badges.",
+            "description": "List Experiences across your organization or inside one Project with live stage, progress_percent, plain-language summary, and serving status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1067,7 +1067,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_experience_status",
-            "description": "Poll an Experience's high-level status, plain-language summary, clarifying questions (when stage is needs_input), live serving state, budget, and input/output schemas.",
+            "description": "Poll an Experience's live status: stage (setting_up, updating, or training means training is actively running), progress_percent, plain-language summary, started_at/updated_at, live training telemetry (round, step, episodes, episodes_per_sec, elapsed_seconds, phase, beats_baseline, best score, evaluation points, recent events, learned takeaways), clarifying questions (when stage is needs_input), live serving state, budget, and input/output schemas.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1184,6 +1184,8 @@ mod tests {
         let instructions = init["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains("Projects -> Experiences"));
         assert!(instructions.contains("update_experience"));
+        assert!(instructions.contains("get_experience_status"));
+        assert!(!contains_forbidden(instructions));
 
         let list = handle_line(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,

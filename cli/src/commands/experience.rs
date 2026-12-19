@@ -1361,6 +1361,12 @@ fn show_status(status: &Value, format: Format) {
 
     if let Some(training) = TrainingMetrics::from_experience(status) {
         let mut tview = TableView::properties("Training");
+        if let Some(phase) = training.phase.as_deref() {
+            tview.property(
+                "Mode",
+                format!("Adaptive ({})", crate::tui::adaptive_phase_label(phase)),
+            );
+        }
         if let Some((r, tr)) = training.round.zip(training.total_rounds) {
             tview.property("Round", format!("{r} / {tr}"));
         } else if let Some(r) = training.round {
@@ -1370,6 +1376,9 @@ fn show_status(status: &Value, format: Format) {
             tview.property("Step", format!("{s} / {ts}"));
         } else if let Some(s) = training.step {
             tview.property("Step", s.to_string());
+        }
+        if let Some(episodes) = training.episodes {
+            tview.property("Episodes", fmt_compact_count(episodes));
         }
         if let Some(actors) = training.actors {
             tview.property("Actors", fmt_compact_count(actors));

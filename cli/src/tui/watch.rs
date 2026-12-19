@@ -43,6 +43,11 @@ pub struct TrainingMetrics {
     pub total_rounds: Option<u64>,
     pub step: Option<u64>,
     pub total_steps: Option<u64>,
+    pub episodes: Option<u64>,
+    pub adaptive: bool,
+    pub phase: Option<String>,
+    pub beats_baseline: Option<bool>,
+    pub stale_rounds: Option<u64>,
     pub elapsed_seconds: Option<f64>,
     pub eta_seconds: Option<f64>,
     pub actors: Option<u64>,
@@ -181,6 +186,14 @@ impl TrainingMetrics {
             total_rounds: obj.get("total_rounds").and_then(Value::as_u64),
             step: obj.get("step").and_then(Value::as_u64),
             total_steps: obj.get("total_steps").and_then(Value::as_u64),
+            episodes: obj.get("episodes").and_then(Value::as_u64),
+            adaptive: obj
+                .get("adaptive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            phase: obj.get("phase").and_then(Value::as_str).map(String::from),
+            beats_baseline: obj.get("beats_baseline").and_then(Value::as_bool),
+            stale_rounds: obj.get("stale_rounds").and_then(Value::as_u64),
             elapsed_seconds: nonneg_f64(obj.get("elapsed_seconds")),
             eta_seconds: nonneg_f64(obj.get("eta_seconds")),
             actors: obj.get("actors").and_then(Value::as_u64),
@@ -203,10 +216,24 @@ impl TrainingMetrics {
 
     pub fn has_stats_row(&self, is_finished: bool) -> bool {
         self.actors.is_some()
+            || self.episodes.is_some()
+            || self.phase.is_some()
             || self.rollouts.is_some()
             || self.simulations.is_some()
             || self.episodes_per_sec.is_some_and(|r| r > 0.0)
             || (!is_finished && self.eta_seconds.is_some_and(|e| e > 0.0))
+    }
+}
+
+pub(crate) fn adaptive_phase_label(phase: &str) -> &'static str {
+    match phase {
+        "warmup" => "warmup",
+        "improving" => "improving",
+        "plateau_watch" => "converging",
+        "converged" => "converged",
+        "plateau" => "plateaued",
+        "budget_limit" => "budget cap",
+        _ => "running",
     }
 }
 
@@ -865,17 +892,23 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
         frame.render_widget(Paragraph::new(right1), line1);
     }
 
-    // Line 2: stage pill + optional serving/verdict | round X/Y  elapsed <dur>
+    // Line 2: stage pill + optional serving/verdict | round X[/Y]  elapsed <dur>
     let mut right2_spans: Vec<Span<'static>> = Vec::new();
-    if let Some((round, total)) = state
-        .training
-        .as_ref()
-        .and_then(|t| t.round.zip(t.total_rounds))
-        .filter(|(_, total)| *total > 0)
-    {
-        right2_spans.push(Span::styled("round ", theme.dim()));
-        right2_spans.push(Span::styled(format!("{round}/{total}"), theme.ink()));
-        right2_spans.push(Span::raw("   "));
+    if let Some(t) = state.training.as_ref() {
+        if let Some(round) = t.round {
+            right2_spans.push(Span::styled("round ", theme.dim()));
+            if let Some(total) = t.total_rounds.filter(|n| *n > 0) {
+                right2_spans.push(Span::styled(format!("{round}/{total}"), theme.ink()));
+            } else if let Some(phase) = t.phase.as_deref() {
+                right2_spans.push(Span::styled(
+                    format!("{round} ({})", adaptive_phase_label(phase)),
+                    theme.ink(),
+                ));
+            } else {
+                right2_spans.push(Span::styled(round.to_string(), theme.ink()));
+            }
+            right2_spans.push(Span::raw("   "));
+        }
     }
     right2_spans.push(Span::styled("elapsed ", theme.dim()));
     right2_spans.push(Span::styled(
@@ -972,7 +1005,7 @@ fn draw_progress_bars(
         .and_then(Value::as_str)
         .unwrap_or("");
 
-    // Progress bar: step X / Y or stage P%
+    // Progress bar: step X / Y, open-ended adaptive step X, or stage P%
     let (left1_label, left1_val, frac1, pct1) = match training
         .and_then(|t| t.step.zip(t.total_steps))
         .filter(|(_, total)| *total > 0)
@@ -990,12 +1023,21 @@ fn draw_progress_bars(
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
                 .min(100);
-            (
-                "stage ",
-                format!("{p}%"),
-                (p as f64 / 100.0).clamp(0.0, 1.0),
-                p,
-            )
+            if let Some(step) = training.and_then(|t| t.step) {
+                (
+                    "step  ",
+                    fmt_compact_count(step),
+                    (p as f64 / 100.0).clamp(0.0, 1.0),
+                    p,
+                )
+            } else {
+                (
+                    "stage ",
+                    format!("{p}%"),
+                    (p as f64 / 100.0).clamp(0.0, 1.0),
+                    p,
+                )
+            }
         }
     };
 
@@ -1041,6 +1083,21 @@ fn draw_progress_bars(
 fn draw_stats_row(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme) {
     let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
     if let Some(t) = &state.training {
+        if let Some(phase) = t.phase.as_deref() {
+            parts.push(vec![
+                Span::styled("Mode ", theme.dim()),
+                Span::styled(
+                    format!("adaptive ({})", adaptive_phase_label(phase)),
+                    theme.ink(),
+                ),
+            ]);
+        }
+        if let Some(episodes) = t.episodes {
+            parts.push(vec![
+                Span::styled("Episodes ", theme.dim()),
+                Span::styled(fmt_compact_count(episodes), theme.ink()),
+            ]);
+        }
         if let Some(actors) = t.actors {
             parts.push(vec![
                 Span::styled("Actors ", theme.dim()),
