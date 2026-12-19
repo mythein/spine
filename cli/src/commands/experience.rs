@@ -1406,7 +1406,7 @@ fn show_status(status: &Value, format: Format) {
             tview.property("Best score", text);
         }
         if !training.checkpoints.is_empty() {
-            tview.property("Checkpoints", training.checkpoints.len().to_string());
+            tview.property("Saved versions", training.checkpoints.len().to_string());
         }
         out("");
         tview.print();

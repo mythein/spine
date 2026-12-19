@@ -579,7 +579,7 @@ pub(crate) fn sanitize_experience_summary(raw: &Value) -> Value {
             clean.insert(key.into(), v.clone());
         }
     }
-    for key in ["project_id", "project_slug"] {
+    for key in ["project_id", "project_slug", "served_model_id"] {
         if let Some(v) = obj.get(key) {
             if v.is_string() || v.is_null() {
                 clean.insert(key.into(), v.clone());
@@ -648,7 +648,7 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
             clean.insert("started_at".into(), Value::Null);
         }
     }
-    for key in ["project_id", "project_slug"] {
+    for key in ["project_id", "project_slug", "served_model_id"] {
         if let Some(v) = obj.get(key) {
             if v.is_string() || v.is_null() {
                 clean.insert(key.into(), v.clone());

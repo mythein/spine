@@ -112,6 +112,26 @@ impl WorkspaceState {
             .and_then(Value::as_str)
     }
 
+    pub fn listed_experiences(&self) -> Vec<&Value> {
+        if self.projects.is_empty() {
+            return self.experiences.iter().collect();
+        }
+        self.experiences
+            .iter()
+            .filter(|e| {
+                let Some(pid) = e.get("project_id").and_then(Value::as_str) else {
+                    return false;
+                };
+                self.projects.iter().any(|p| {
+                    p.get("project_id")
+                        .or_else(|| p.get("id"))
+                        .and_then(Value::as_str)
+                        == Some(pid)
+                })
+            })
+            .collect()
+    }
+
     pub fn visible_experiences(&self) -> Vec<&Value> {
         if let Some(pid) = self.current_project_id() {
             self.experiences
@@ -574,13 +594,14 @@ fn workspace_status(state: &WorkspaceState, theme: &Theme) -> (&'static str, &'s
     if matches!(state.notice, Some((Tone::Error, _))) {
         return ("●", "Attention", theme.red());
     }
-    if state.experiences.iter().any(|e| {
+    let listed = state.listed_experiences();
+    if listed.iter().any(|e| {
         e.get("needs_input").and_then(Value::as_bool) == Some(true)
             || e.get("stage").and_then(Value::as_str) == Some("needs_input")
     }) {
         return ("●", "Needs input", theme.amber());
     }
-    if state.experiences.iter().any(|e| {
+    if listed.iter().any(|e| {
         matches!(
             e.get("stage").and_then(Value::as_str),
             Some("setting_up" | "training" | "updating")
@@ -588,11 +609,11 @@ fn workspace_status(state: &WorkspaceState, theme: &Theme) -> (&'static str, &'s
     }) {
         return ("◎", "Training", theme.accent());
     }
-    if state.experiences.iter().any(is_experience_live) {
+    if listed.iter().any(|e| is_experience_live(e)) {
         return ("●", "Live", theme.green());
     }
-    if !state.experiences.is_empty()
-        && state.experiences.iter().all(|e| {
+    if !listed.is_empty()
+        && listed.iter().all(|e| {
             matches!(
                 e.get("stage").and_then(Value::as_str),
                 Some("paused" | "archived")
@@ -606,8 +627,8 @@ fn workspace_status(state: &WorkspaceState, theme: &Theme) -> (&'static str, &'s
 
 fn latest_activity_entry(state: &WorkspaceState) -> Option<(String, String, String)> {
     state
-        .experiences
-        .iter()
+        .listed_experiences()
+        .into_iter()
         .filter_map(|exp| {
             let raw_ts = exp.get("updated_at").and_then(Value::as_str)?;
             let parsed = OffsetDateTime::parse(raw_ts, &Rfc3339).ok();
@@ -778,8 +799,8 @@ fn format_exp_relative(exp: &Value) -> Option<String> {
 }
 
 fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
-    let live_entries: Vec<(String, Option<String>)> = state
-        .experiences
+    let listed = state.listed_experiences();
+    let live_entries: Vec<(String, Option<String>)> = listed
         .iter()
         .filter(|e| is_experience_live(e))
         .filter_map(|e| {
@@ -790,8 +811,7 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
             Some((name, format_exp_relative(e)))
         })
         .collect();
-    let training_count = state
-        .experiences
+    let training_count = listed
         .iter()
         .filter(|e| {
             matches!(
@@ -800,8 +820,7 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
             )
         })
         .count();
-    let needs_input_count = state
-        .experiences
+    let needs_input_count = listed
         .iter()
         .filter(|e| {
             e.get("needs_input").and_then(Value::as_bool) == Some(true)
@@ -816,17 +835,17 @@ fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
         ),
         Span::styled("  ·  ", theme.dim()),
         Span::styled(
-            plural(state.experiences.len(), "experience", "experiences"),
+            plural(listed.len(), "experience", "experiences"),
             theme.bold(),
         ),
         Span::styled("  ·  ", theme.dim()),
     ];
     if live_entries.is_empty() {
-        counts.push(Span::styled("0 live", theme.dim()));
+        counts.push(Span::styled("0 serving", theme.dim()));
     } else {
         counts.push(Span::styled("● ", theme.green()));
         counts.push(Span::styled(
-            format!("{} live", live_entries.len()),
+            format!("{} serving", live_entries.len()),
             theme.green().add_modifier(Modifier::BOLD),
         ));
     }
@@ -1657,7 +1676,7 @@ mod tests {
             "Overview",
             "2 projects",
             "3 experiences",
-            "2 live",
+            "2 serving",
             "Serving",
             "Lean4 Proof Search",
             "Order Routing",
@@ -1689,6 +1708,36 @@ mod tests {
             ws.handle_key(press(KeyCode::Enter)),
             WorkspaceAction::WatchExperience("e1".into())
         );
+    }
+
+    #[test]
+    fn overview_excludes_orphaned_experiences_not_in_listed_projects() {
+        let mut ws = WorkspaceState::new();
+        ws.apply_loaded(
+            vec![
+                json!({"project_id": "p1", "slug": "math", "name": "Math", "experience_count": 1}),
+            ],
+            vec![
+                json!({
+                    "experience_id": "e1", "project_id": "p1", "name": "Listed Exp",
+                    "stage": "ready", "served": false, "summary": "Ready."
+                }),
+                json!({
+                    "experience_id": "e2", "project_id": "orphan", "name": "Orphan GPU Test",
+                    "stage": "ready", "served": true, "summary": "Serving live."
+                }),
+                json!({
+                    "experience_id": "e3", "name": "Missing Project",
+                    "stage": "idle", "served": false, "summary": "Idle."
+                }),
+            ],
+        );
+        let text = render(&ws, 110, 28);
+        assert!(text.contains("1 project"), "{text}");
+        assert!(text.contains("1 experience"), "{text}");
+        assert!(!text.contains("3 experiences"), "{text}");
+        assert!(text.contains("0 serving"), "{text}");
+        assert!(!text.contains("Orphan GPU Test"), "{text}");
     }
 
     #[test]

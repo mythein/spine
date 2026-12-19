@@ -1,5 +1,5 @@
 //! The full-screen live training watch dashboard: high-resolution 2x4 Unicode Braille
-//! metric charts, dual progress bars, Superlearner stats, checkpoints, events, learned
+//! metric charts, dual progress bars, training stats, saved versions, events, learned
 //! takeaways, interactive pause/cancel, logs/details view, and help overlay.
 //! Zero external chart crates.
 //!
@@ -1891,7 +1891,7 @@ fn draw_checkpoints_box(frame: &mut Frame, state: &WatchState, area: Rect, theme
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme.border())
-        .title_top(panel_title("Checkpoints", theme));
+        .title_top(panel_title("Saved versions", theme));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1907,7 +1907,7 @@ fn draw_checkpoints_box(frame: &mut Frame, state: &WatchState, area: Rect, theme
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled("No checkpoints yet", theme.dim()),
+                Span::styled("No saved versions yet", theme.dim()),
             ])),
             inner,
         );
@@ -2566,7 +2566,7 @@ fn build_logs_lines(state: &WatchState, room: usize, theme: &Theme) -> Vec<Line<
             lines.push(Line::raw(""));
         }
         if !training.checkpoints.is_empty() {
-            lines.push(section_heading("Checkpoints", theme));
+            lines.push(section_heading("Saved versions", theme));
             for c in &training.checkpoints {
                 let name = c
                     .name
@@ -3049,7 +3049,7 @@ mod tests {
             "best -844.0 (+68.0 vs base) @ 36",
             "base -912.0",
             "◆",
-            "Checkpoints",
+            "Saved versions",
             "Events",
             "00:52",
             "Learned",

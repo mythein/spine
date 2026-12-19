@@ -451,13 +451,22 @@ fn draw_daily_panel(
             theme.ink(),
         ),
     ]);
-    let legend = Line::from(vec![
+    let has_other = report
+        .daily
+        .iter()
+        .any(|d| d.total_tokens > d.serving_tokens.saturating_add(d.training_tokens));
+    let mut legend_spans = vec![
         Span::styled(" ━━ ", theme.green()),
         Span::styled("serving  ", theme.faint()),
         Span::styled("━━ ", theme.accent()),
-        Span::styled("training ─", theme.faint()),
-    ])
-    .right_aligned();
+        Span::styled("training", theme.faint()),
+    ];
+    if has_other {
+        legend_spans.push(Span::styled("  ━━ ", theme.faint()));
+        legend_spans.push(Span::styled("other", theme.faint()));
+    }
+    legend_spans.push(Span::styled(" ─", theme.faint()));
+    let legend = Line::from(legend_spans).right_aligned();
 
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -481,9 +490,16 @@ fn draw_daily_panel(
         .map(|d| d.total_tokens)
         .max()
         .unwrap_or(0);
-    // Reserve columns for date (11), totals (10), serving (9), reqs (8), padding (6)
+    // 1 leading space + Date (11) + bar + "  Total" (11) + "  Serving" (10) + "  Training" (10) + "  Reqs" (8) + 1 trailing space
+    let show_training = inner.width >= 82;
     let show_extra = inner.width >= 74;
-    let fixed = if show_extra { 44 } else { 28 };
+    let fixed = if show_training {
+        52
+    } else if show_extra {
+        42
+    } else {
+        26
+    };
     let bar_w = (inner.width as usize).saturating_sub(fixed).clamp(8, 44);
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(report.daily.len() + 1);
@@ -494,32 +510,50 @@ fn draw_daily_panel(
     ];
     if show_extra {
         header_spans.push(Span::styled(format!("  {:>8}", "Serving"), theme.dim()));
+        if show_training {
+            header_spans.push(Span::styled(format!("  {:>8}", "Training"), theme.dim()));
+        }
         header_spans.push(Span::styled(format!("  {:>6}", "Reqs"), theme.dim()));
     }
     lines.push(Line::from(header_spans));
 
-    // Show newest days first or oldest -> newest; contract specifies oldest -> newest.
-    // Let's keep chronological order (oldest -> newest) so trends read naturally downward,
-    // with today cleanly highlighted at the bottom!
+    // Keep chronological order (oldest -> newest) so trends read naturally downward,
+    // with today cleanly highlighted at the bottom.
     let last_idx = report.daily.len().saturating_sub(1);
     for (idx, row) in report.daily.iter().enumerate() {
         let is_today = idx == last_idx;
-        let (serv_cols, train_cols) = if max_day == 0 || row.total_tokens == 0 {
-            (0usize, 0usize)
+        let other_tokens = row
+            .total_tokens
+            .saturating_sub(row.serving_tokens.saturating_add(row.training_tokens));
+        let (serv_cols, train_cols, other_cols) = if max_day == 0 || row.total_tokens == 0 {
+            (0usize, 0usize, 0usize)
         } else {
             let total_cols = ((row.total_tokens as f64 / max_day as f64) * bar_w as f64)
                 .round()
                 .clamp(1.0, bar_w as f64) as usize;
-            let serv = if row.serving_tokens == 0 {
-                0
-            } else {
-                let s = ((row.serving_tokens as f64 / row.total_tokens as f64) * total_cols as f64)
-                    .round() as usize;
-                s.clamp(1, total_cols)
+            let alloc = |val: u64| -> usize {
+                if val == 0 {
+                    0
+                } else {
+                    (((val as f64 / row.total_tokens as f64) * total_cols as f64).round() as usize)
+                        .max(1)
+                }
             };
-            (serv, total_cols.saturating_sub(serv))
+            let mut serv = alloc(row.serving_tokens).min(total_cols);
+            let mut train = alloc(row.training_tokens).min(total_cols.saturating_sub(serv));
+            let mut other = alloc(other_tokens).min(total_cols.saturating_sub(serv + train));
+            if serv == 0 && train == 0 && other == 0 {
+                if row.serving_tokens > 0 {
+                    serv = 1;
+                } else if row.training_tokens > 0 {
+                    train = 1;
+                } else {
+                    other = 1;
+                }
+            }
+            (serv, train, other)
         };
-        let empty_cols = bar_w.saturating_sub(serv_cols + train_cols);
+        let empty_cols = bar_w.saturating_sub(serv_cols + train_cols + other_cols);
 
         let date_style = if is_today {
             theme.bold()
@@ -530,6 +564,7 @@ fn draw_daily_panel(
             Span::styled(format!(" {:<11}", row.date), date_style),
             Span::styled("━".repeat(serv_cols), theme.green()),
             Span::styled("━".repeat(train_cols), theme.accent()),
+            Span::styled("━".repeat(other_cols), theme.faint()),
             Span::styled("─".repeat(empty_cols), theme.track()),
             Span::styled(
                 format!("  {:>9}", format_tokens_compact(row.total_tokens)),
@@ -549,6 +584,16 @@ fn draw_daily_panel(
                     theme.dim()
                 },
             ));
+            if show_training {
+                spans.push(Span::styled(
+                    format!("  {:>8}", format_tokens_compact(row.training_tokens)),
+                    if row.training_tokens > 0 {
+                        theme.accent()
+                    } else {
+                        theme.dim()
+                    },
+                ));
+            }
             spans.push(Span::styled(
                 format!("  {:>6}", format_tokens_exact(row.serving_requests)),
                 if row.serving_requests > 0 {
@@ -782,6 +827,8 @@ mod tests {
             "318.4k",
             "2,340 requests",
             "Daily Token Usage (14d)",
+            "Training",
+            "59.6k",
             "2026-12-18",
             "By Experience",
             "TEKNOFEST AKS Circuit Optimizer",
@@ -789,6 +836,48 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?}:\n{text}");
         }
+    }
+
+    #[test]
+    fn daily_table_keeps_other_tokens_out_of_training_column() {
+        let mut state = UsageState::new(7, false);
+        state.apply_loaded(TokenUsageReport::from_value(&json!({
+            "window_days": 7,
+            "totals": {
+                "all_time_tokens": 10000,
+                "today_tokens": 10000,
+                "week_tokens": 10000,
+                "serving_tokens": 2000,
+                "serving_today_tokens": 2000,
+                "serving_week_tokens": 2000,
+                "training_tokens": 3000,
+                "training_today_tokens": 3000,
+                "training_week_tokens": 3000,
+                "serving_requests_all_time": 4,
+                "serving_requests_today": 4,
+                "serving_requests_week": 4
+            },
+            "daily": [
+                {
+                    "date": "2026-12-19",
+                    "total_tokens": 10000,
+                    "prompt_tokens": 6000,
+                    "completion_tokens": 4000,
+                    "serving_tokens": 2000,
+                    "training_tokens": 3000,
+                    "serving_requests": 4
+                }
+            ],
+            "by_experience": []
+        })));
+        let text = render_usage(&state, 100, 26);
+        assert!(text.contains("Training"), "{text}");
+        assert!(text.contains("other"), "{text}");
+        assert!(text.contains("3.00k"), "{text}");
+        assert!(
+            !text.contains("8.00k"),
+            "must not lump remainder into training:\n{text}"
+        );
     }
 
     #[test]
