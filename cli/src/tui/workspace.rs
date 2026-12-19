@@ -16,7 +16,6 @@ use time::{OffsetDateTime, UtcOffset};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{Input, Tone};
-use super::mascot::{self, MascotSize, MascotState};
 use super::theme::Theme;
 use super::watch::{fmt_compact_count, fmt_rate, fmt_score, fmt_signed, TrainingMetrics};
 use crate::commands::usage::TokenUsageReport;
@@ -630,39 +629,11 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-fn workspace_mascot_state(state: &WorkspaceState) -> MascotState {
-    if matches!(state.notice, Some((Tone::Error, _))) {
-        return MascotState::Error;
-    }
-    if state.experiences.iter().any(|e| {
-        e.get("needs_input").and_then(Value::as_bool) == Some(true)
-            || e.get("stage").and_then(Value::as_str) == Some("needs_input")
-    }) {
-        return MascotState::NeedsInput;
-    }
-    if state.loading
-        || state.busy
-        || state.experiences.iter().any(|e| {
-            matches!(
-                e.get("stage").and_then(Value::as_str),
-                Some("setting_up" | "training" | "updating")
-            )
-        })
-    {
-        return MascotState::Learning;
-    }
-    if state.experiences.iter().any(is_experience_live) {
-        return MascotState::Serving;
-    }
-    MascotState::Idle
-}
-
 pub fn draw(
     frame: &mut Frame,
     state: &WorkspaceState,
     theme: &Theme,
     spinner: &str,
-    tick: usize,
     update_banner: Option<&UpdateBanner>,
 ) {
     let area = frame.area();
@@ -723,16 +694,15 @@ pub fn draw(
     frame.render_widget(Paragraph::new(header_right), header);
 
     if overview_h > 0 {
-        draw_overview(frame, state, overview, theme, tick);
+        draw_overview(frame, state, overview, theme);
     }
 
     let has_error = matches!(state.notice, Some((Tone::Error, _)));
     if is_empty && has_error && main.height >= 8 {
-        draw_centered_aperture(
+        draw_centered_empty_state(
             frame,
             main,
-            MascotState::Error,
-            tick,
+            theme.red(),
             "Unable to load workspace",
             "Check your connection and press r to retry.",
             None,
@@ -749,22 +719,20 @@ pub fn draw(
             Span::styled("spine mcp", theme.ink()),
         ])
         .centered();
-        draw_centered_aperture(
+        draw_centered_empty_state(
             frame,
             main,
-            MascotState::Idle,
-            tick,
+            theme.faint(),
             "MYTHEIN · SPINE",
             "No projects yet. Create a project to start an always-on experience.",
             Some(hint),
             theme,
         );
     } else if state.loading && state.projects.is_empty() && main.height >= 8 {
-        draw_centered_aperture(
+        draw_centered_empty_state(
             frame,
             main,
-            MascotState::Learning,
-            tick,
+            theme.accent(),
             "MYTHEIN · SPINE",
             &format!("{spinner} Syncing your workspace…"),
             None,
@@ -809,13 +777,7 @@ fn format_exp_relative(exp: &Value) -> Option<String> {
     }
 }
 
-fn draw_overview(
-    frame: &mut Frame,
-    state: &WorkspaceState,
-    area: Rect,
-    theme: &Theme,
-    tick: usize,
-) {
+fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
     let live_entries: Vec<(String, Option<String>)> = state
         .experiences
         .iter()
@@ -892,31 +854,8 @@ fn draw_overview(
         .border_type(BorderType::Rounded)
         .border_style(theme.border())
         .title(Span::styled(" Overview ", theme.faint()));
-    let inner = block.inner(area);
+    let text_area = block.inner(area);
     frame.render_widget(block, area);
-
-    let show_mascot = inner.height >= MascotSize::Mini.rows() as u16 && inner.width >= 66;
-    let text_area = if show_mascot {
-        let [mascot_area, _, text_area] = Layout::horizontal([
-            Constraint::Length(MascotSize::Mini.cols() as u16 + 1),
-            Constraint::Length(1),
-            Constraint::Min(20),
-        ])
-        .areas(inner);
-        let mascot_lines =
-            mascot::render(workspace_mascot_state(state), MascotSize::Mini, tick, theme);
-        let padded: Vec<Line<'static>> = mascot_lines
-            .into_iter()
-            .map(|mut line| {
-                line.spans.insert(0, Span::raw(" "));
-                line
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(padded), mascot_area);
-        text_area
-    } else {
-        inner
-    };
 
     let room = text_area.width as usize;
 
@@ -999,56 +938,29 @@ fn draw_overview(
     frame.render_widget(Paragraph::new(rows), text_area);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_centered_aperture(
+fn draw_centered_empty_state(
     frame: &mut Frame,
     area: Rect,
-    mascot_state: MascotState,
-    tick: usize,
+    mark_style: ratatui::style::Style,
     heading: &str,
     caption: &str,
     hint: Option<Line<'static>>,
     theme: &Theme,
 ) {
-    let show_mark = area.height >= 16 && area.width >= 24;
-    let mark_h = if show_mark {
-        MascotSize::Hero.rows() as u16 + 1
-    } else {
-        2
-    };
     let hint_h = if hint.is_some() { 2 } else { 0 };
-    let total_h = mark_h + 3 + hint_h;
+    let total_h = 4 + hint_h;
     let mut y = area.y + area.height.saturating_sub(total_h) / 2;
 
-    if show_mark {
-        let mark_lines: Vec<Line<'static>> =
-            mascot::render(mascot_state, MascotSize::Hero, tick, theme)
-                .into_iter()
-                .map(Line::centered)
-                .collect();
-        let h = MascotSize::Hero.rows() as u16;
-        frame.render_widget(
-            Paragraph::new(mark_lines),
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: h,
-            },
-        );
-        y += h + 1;
-    } else {
-        frame.render_widget(
-            Paragraph::new(Line::styled("◎", theme.faint()).centered()),
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: 1,
-            },
-        );
-        y += 2;
-    }
+    frame.render_widget(
+        Paragraph::new(Line::styled("◎", mark_style).centered()),
+        Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        },
+    );
+    y += 2;
 
     frame.render_widget(
         Paragraph::new(Line::styled(heading.to_string(), theme.bold()).centered()),
@@ -1577,7 +1489,7 @@ mod tests {
     fn render(state: &WorkspaceState, cols: u16, rows: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
         terminal
-            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋", 0, None))
+            .draw(|frame| draw(frame, state, &Theme::indexed(), "⠋", None))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let mut out = String::new();
@@ -1787,7 +1699,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let banner = UpdateBanner::Installed("0.10.1".into());
         terminal
-            .draw(|frame| draw(frame, &ws, &Theme::indexed(), "⠋", 0, Some(&banner)))
+            .draw(|frame| draw(frame, &ws, &Theme::indexed(), "⠋", Some(&banner)))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut text = String::new();

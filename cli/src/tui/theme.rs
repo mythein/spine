@@ -3,16 +3,8 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColorDepth {
-    Mono,
-    Indexed,
-    Truecolor,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
-    pub depth: ColorDepth,
     /// Headings and what was typed.
     pub ink: Color,
     /// Secondary text: descriptions, hints, the mark.
@@ -53,7 +45,6 @@ impl Theme {
 
     pub fn mono() -> Self {
         Self {
-            depth: ColorDepth::Mono,
             ink: Color::Reset,
             faint: Color::Reset,
             dim: Color::Reset,
@@ -71,7 +62,6 @@ impl Theme {
 
     pub fn truecolor() -> Self {
         Self {
-            depth: ColorDepth::Truecolor,
             ink: Color::Rgb(237, 237, 237),
             faint: Color::Rgb(161, 161, 161),
             dim: Color::Rgb(112, 112, 112),
@@ -89,7 +79,6 @@ impl Theme {
 
     pub fn indexed() -> Self {
         Self {
-            depth: ColorDepth::Indexed,
             ink: Color::Indexed(255),
             faint: Color::Indexed(247),
             dim: Color::Indexed(243),

@@ -12,7 +12,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
 use super::lists::{self, Table};
 use super::logo;
-use super::mascot::{self, MascotSize, MascotState};
 use super::palette::COMMANDS;
 use super::theme::Theme;
 use super::usage;
@@ -27,7 +26,6 @@ use crate::output::cell;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
-    let tick = mascot::anim_tick(app.born);
     match &app.screen {
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
@@ -36,7 +34,6 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             state,
             theme,
             spinner(app),
-            tick,
             app.update_banner.as_ref(),
         ),
         Screen::Usage(state) => usage::draw(
@@ -44,7 +41,6 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             state,
             theme,
             spinner(app),
-            tick,
             app.update_banner.as_ref(),
         ),
         Screen::Watch(state) => watch::draw(frame, state, theme, spinner(app)),
@@ -429,15 +425,12 @@ fn notice(app: &App, theme: &Theme) -> Option<Line<'static>> {
     None
 }
 
-/// The welcome card: the half-block mascot on the left, account & shortcuts on the right.
+/// The welcome card: account summary on the left, shortcuts on the right.
 /// It is the first thing in the transcript, so it scrolls away as work comes in.
 pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>> {
     let card = room.min(92);
     let inner = card.saturating_sub(2);
-    let mark_w = MascotSize::Hero.cols();
-    let show_mark = inner >= 66;
-    let (left, gap) = if show_mark { (2 + mark_w, 4) } else { (2, 0) };
-    let text_w = inner.saturating_sub(left + gap + 2);
+    let two_col = inner >= 66;
 
     let (greeting, under) = match &app.profile {
         Some(profile) => (
@@ -471,64 +464,110 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
             ("Quit", "ctrl+q"),
         ]
     };
-    let mut text: Vec<Vec<Span<'static>>> = vec![
-        vec![],
-        vec![
-            Span::styled("Spine", theme.bold()),
-            Span::styled(format!(" {}", app.version), theme.dim()),
-        ],
-        vec![],
-        vec![Span::styled(
-            greeting,
-            theme.accent().add_modifier(Modifier::BOLD),
-        )],
-        vec![Span::styled(clip(&under, text_w), theme.faint())],
-        summary(app, theme),
-        vec![],
-    ];
-    for (name, key) in shortcuts {
-        let gap = text_w.saturating_sub(width(name) + width(key)).max(1);
-        text.push(vec![
-            Span::styled(name.to_string(), theme.ink()),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(key.to_string(), theme.faint()),
-        ]);
-    }
 
-    text.push(vec![]);
-    let mascot_state = match &app.profile {
-        Some(p) if p.experiences_needs_input.unwrap_or(0) > 0 => MascotState::NeedsInput,
-        Some(p) if p.experiences_learning.unwrap_or(0) > 0 => MascotState::Learning,
-        Some(p) if p.experiences_live.unwrap_or(0) > 0 => MascotState::Serving,
-        _ => MascotState::Idle,
-    };
-    let mascot_art = mascot::render(
-        mascot_state,
-        MascotSize::Hero,
-        mascot::anim_tick(app.born),
-        theme,
-    );
     let border = theme.border();
     let mut lines = vec![Line::styled(format!("╭{}╮", "─".repeat(inner)), border)];
-    let rows = text
-        .len()
-        .max(if show_mark { mascot_art.len() + 2 } else { 0 });
-    let mark_top = rows.saturating_sub(mascot_art.len()) / 2;
-    for row in 0..rows {
-        let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
-        if show_mark {
-            if let Some(mark_line) = row.checked_sub(mark_top).and_then(|at| mascot_art.get(at)) {
-                spans.extend(mark_line.spans.clone());
-            } else {
-                spans.push(Span::raw(" ".repeat(mark_w)));
-            }
-            spans.push(Span::raw(" ".repeat(gap)));
+
+    if two_col {
+        let divider_w = 5; // "  │  "
+        let usable = inner.saturating_sub(4 + divider_w);
+        let left_w = (usable * 48 / 100).max(24);
+        let right_w = usable.saturating_sub(left_w);
+
+        let left_rows: Vec<Vec<Span<'static>>> = vec![
+            vec![
+                Span::styled("Spine", theme.bold()),
+                Span::styled(format!(" {}", app.version), theme.dim()),
+            ],
+            vec![],
+            vec![Span::styled(
+                greeting,
+                theme.accent().add_modifier(Modifier::BOLD),
+            )],
+            vec![Span::styled(clip(&under, left_w), theme.faint())],
+            summary(app, theme),
+        ];
+
+        let mut right_rows: Vec<Vec<Span<'static>>> = Vec::with_capacity(shortcuts.len());
+        for (name, key) in shortcuts {
+            let gap = right_w.saturating_sub(width(name) + width(key)).max(1);
+            right_rows.push(vec![
+                Span::styled(name.to_string(), theme.ink()),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(key.to_string(), theme.faint()),
+            ]);
         }
-        spans.extend(fill(text.get(row).cloned().unwrap_or_default(), text_w));
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled("│", border));
-        lines.push(Line::from(spans));
+
+        let body_rows = left_rows.len().max(right_rows.len());
+        let left_top = body_rows.saturating_sub(left_rows.len()) / 2;
+        let right_top = body_rows.saturating_sub(right_rows.len()) / 2;
+
+        // Top and bottom padding rows for crisp card breathing room
+        lines.push(Line::from(vec![
+            Span::styled("│", border),
+            Span::raw(" ".repeat(inner)),
+            Span::styled("│", border),
+        ]));
+        for row in 0..body_rows {
+            let left_cell = row
+                .checked_sub(left_top)
+                .and_then(|i| left_rows.get(i))
+                .cloned()
+                .unwrap_or_default();
+            let right_cell = row
+                .checked_sub(right_top)
+                .and_then(|i| right_rows.get(i))
+                .cloned()
+                .unwrap_or_default();
+
+            let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
+            spans.extend(fill(left_cell, left_w));
+            spans.push(Span::styled("  │  ", border));
+            spans.extend(fill(right_cell, right_w));
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled("│", border));
+            lines.push(Line::from(spans));
+        }
+        lines.push(Line::from(vec![
+            Span::styled("│", border),
+            Span::raw(" ".repeat(inner)),
+            Span::styled("│", border),
+        ]));
+    } else {
+        let text_w = inner.saturating_sub(4);
+        let mut text: Vec<Vec<Span<'static>>> = vec![
+            vec![],
+            vec![
+                Span::styled("Spine", theme.bold()),
+                Span::styled(format!(" {}", app.version), theme.dim()),
+            ],
+            vec![],
+            vec![Span::styled(
+                greeting,
+                theme.accent().add_modifier(Modifier::BOLD),
+            )],
+            vec![Span::styled(clip(&under, text_w), theme.faint())],
+            summary(app, theme),
+            vec![],
+        ];
+        for (name, key) in shortcuts {
+            let gap = text_w.saturating_sub(width(name) + width(key)).max(1);
+            text.push(vec![
+                Span::styled(name.to_string(), theme.ink()),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(key.to_string(), theme.faint()),
+            ]);
+        }
+        text.push(vec![]);
+        for row in text {
+            let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
+            spans.extend(fill(row, text_w));
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled("│", border));
+            lines.push(Line::from(spans));
+        }
     }
+
     lines.push(Line::styled(format!("╰{}╯", "─".repeat(inner)), border));
     lines
 }

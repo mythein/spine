@@ -8,7 +8,6 @@ mod app;
 mod jobs;
 mod lists;
 mod logo;
-mod mascot;
 mod palette;
 mod theme;
 mod usage;
@@ -407,7 +406,7 @@ mod showcase_export {
 
         let mut frames: Vec<Value> = Vec::new();
 
-        // Act 1: Workspace Overview + Mini Half-Block Mascot + Live Serving List + Last Updated + Token Usage
+        // Act 1: Workspace Overview + Live Serving List + Last Updated + Token Usage
         let mut ws = WorkspaceState::new();
         ws.apply_loaded_with_usage(
             vec![
@@ -495,7 +494,7 @@ mod showcase_export {
             })],
         );
 
-        for (i, tick) in [0usize, 4, 8, 19, 20].iter().enumerate() {
+        for i in 0..5usize {
             let sp = spinners[i % spinners.len()];
             let delay = if i == 4 { 1100 } else { 520 };
             let tag = if i == 0 {
@@ -504,7 +503,7 @@ mod showcase_export {
                 None
             };
             frames.push(dump_frame(cols, rows, delay, tag, |f| {
-                workspace::draw(f, &ws, &theme, sp, *tick, None);
+                workspace::draw(f, &ws, &theme, sp, None);
             }));
         }
 
@@ -536,7 +535,7 @@ mod showcase_export {
             }));
         }
 
-        // Act 3: Hero Half-Block Mascot Welcome Card + Live Serving (`decide` & `ask`)
+        // Act 3: Clean Welcome Card + Live Serving (`decide` & `ask`)
         let dir = tempfile::tempdir().unwrap();
         let creds = dir.path().join("credentials.json");
         let settings = Settings::from_lookup(
@@ -606,7 +605,7 @@ mod showcase_export {
         for (i, delay) in [900u32, 2200].iter().enumerate() {
             let tag = if i == 1 { Some("05-token-usage") } else { None };
             frames.push(dump_frame(cols, rows, *delay, tag, |f| {
-                usage::draw(f, &usage_state, &theme, "⠋", i * 4, None);
+                usage::draw(f, &usage_state, &theme, "⠋", None);
             }));
         }
 

@@ -10,7 +10,6 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::mascot::{self, MascotSize, MascotState};
 use super::theme::Theme;
 use crate::commands::usage::TokenUsageReport;
 use crate::output::{
@@ -153,7 +152,6 @@ pub fn draw(
     state: &UsageState,
     theme: &Theme,
     spinner: &str,
-    tick: usize,
     update_banner: Option<&UpdateBanner>,
 ) {
     let area = frame.area();
@@ -175,8 +173,7 @@ pub fn draw(
         draw_empty_state(
             frame,
             body,
-            MascotState::Idle,
-            tick,
+            theme.faint(),
             "Token usage is not available on this server yet",
             "Serving and workspace commands continue to work normally.",
             theme,
@@ -185,8 +182,7 @@ pub fn draw(
         draw_empty_state(
             frame,
             body,
-            MascotState::Error,
-            tick,
+            theme.red(),
             "Could not load token usage",
             err,
             theme,
@@ -195,8 +191,7 @@ pub fn draw(
         draw_empty_state(
             frame,
             body,
-            MascotState::Learning,
-            tick,
+            theme.accent(),
             "Token Usage",
             &format!("{spinner} Loading token usage…"),
             theme,
@@ -256,38 +251,24 @@ fn draw_header(
 fn draw_empty_state(
     frame: &mut Frame,
     area: Rect,
-    mascot_state: MascotState,
-    tick: usize,
+    mark_style: ratatui::style::Style,
     heading: &str,
     caption: &str,
     theme: &Theme,
 ) {
-    let show_mascot = area.height >= 14 && area.width >= 24;
-    let mascot_h = if show_mascot {
-        MascotSize::Hero.rows() as u16 + 1
-    } else {
-        0
-    };
-    let total_h = mascot_h + 3;
+    let total_h = 4u16;
     let mut y = area.y + area.height.saturating_sub(total_h) / 2;
 
-    if show_mascot {
-        let lines: Vec<Line<'static>> = mascot::render(mascot_state, MascotSize::Hero, tick, theme)
-            .into_iter()
-            .map(Line::centered)
-            .collect();
-        let h = MascotSize::Hero.rows() as u16;
-        frame.render_widget(
-            Paragraph::new(lines),
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: h,
-            },
-        );
-        y += h + 1;
-    }
+    frame.render_widget(
+        Paragraph::new(Line::styled("◎", mark_style).centered()),
+        Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        },
+    );
+    y += 2;
 
     frame.render_widget(
         Paragraph::new(Line::styled(heading.to_string(), theme.bold()).centered()),
@@ -721,7 +702,7 @@ mod tests {
     fn render_usage(state: &UsageState, cols: u16, rows: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
         terminal
-            .draw(|frame| draw(frame, state, &Theme::truecolor(), "⠋", 0, None))
+            .draw(|frame| draw(frame, state, &Theme::truecolor(), "⠋", None))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut out = String::new();
