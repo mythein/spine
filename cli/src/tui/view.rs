@@ -9,7 +9,7 @@ use ratatui::Frame;
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::app::{App, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
+use super::app::{App, ConsentState, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
 use super::lists::{self, Table};
 use super::logo;
 use super::palette::COMMANDS;
@@ -18,6 +18,7 @@ use super::usage;
 use super::watch;
 use super::workspace;
 use crate::commands::format::{finished, percent, stage_label, status_label};
+use crate::consent::{CONSENT_CHECKBOX_LABEL, CONSENT_HEADING, DISCLOSURES, LEGAL_POLICY_VERSION};
 use crate::opaque::{
     default_summary_for_stage, is_safe_public_text, stage_label as exp_stage_label,
 };
@@ -27,6 +28,7 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     match &app.screen {
+        Screen::Consent(state) => consent_screen(frame, app, state, theme),
         Screen::SignIn(state) => sign_in(frame, app, state, theme),
         Screen::Home => home(frame, app, theme),
         Screen::Workspace(state) => workspace::draw(
@@ -82,6 +84,145 @@ fn centred(area: Rect, w: u16, y: u16, h: u16) -> Rect {
         width: w,
         height: h.min(area.bottom().saturating_sub(y)),
     }
+}
+
+fn consent_screen(frame: &mut Frame, app: &App, state: &ConsentState, theme: &Theme) {
+    let area = frame.area();
+    let [body, footer, _] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    let card_w = body.width.saturating_sub(4).clamp(40, 88).min(body.width);
+    let inner_w = card_w.saturating_sub(6).max(20) as usize;
+
+    let mut content: Vec<Line<'static>> = Vec::new();
+    content.push(Line::from(vec![
+        Span::styled(CONSENT_HEADING, theme.bold()),
+        Span::styled(format!("  ·  v{LEGAL_POLICY_VERSION}"), theme.dim()),
+    ]));
+    content.push(Line::raw(""));
+    for (label, text) in DISCLOSURES {
+        let full = format!("{label}: {text}");
+        let wrapped = wrap(&full, inner_w.saturating_sub(2));
+        for (idx, part) in wrapped.into_iter().enumerate() {
+            if idx == 0 {
+                let prefix = format!("{label}:");
+                if let Some(rest) = part.strip_prefix(&prefix) {
+                    content.push(Line::from(vec![
+                        Span::styled("• ", theme.accent()),
+                        Span::styled(prefix, theme.bold()),
+                        Span::styled(rest.to_string(), theme.ink()),
+                    ]));
+                } else {
+                    content.push(Line::from(vec![
+                        Span::styled("• ", theme.accent()),
+                        Span::styled(part, theme.ink()),
+                    ]));
+                }
+            } else {
+                content.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(part, theme.ink()),
+                ]));
+            }
+        }
+    }
+    content.push(Line::raw(""));
+    content.push(Line::from(vec![
+        Span::styled("Terms of Use     ", theme.dim()),
+        Span::styled(app.settings.terms_url(), theme.accent()),
+    ]));
+    content.push(Line::from(vec![
+        Span::styled("Privacy Policy   ", theme.dim()),
+        Span::styled(app.settings.privacy_url(), theme.accent()),
+    ]));
+    content.push(Line::raw(""));
+
+    let box_glyph = if state.checked { "[x]" } else { "[ ]" };
+    let box_style = if state.checked {
+        theme.green().add_modifier(Modifier::BOLD)
+    } else {
+        theme.accent().add_modifier(Modifier::BOLD)
+    };
+    let check_bg = Style::new().bg(theme.selected);
+    content.push(
+        Line::from(vec![
+            Span::styled(format!(" {box_glyph} "), box_style),
+            Span::styled(
+                CONSENT_CHECKBOX_LABEL,
+                if state.checked {
+                    theme.bold()
+                } else {
+                    theme.ink()
+                },
+            ),
+            Span::raw(" "),
+        ])
+        .style(check_bg),
+    );
+    content.push(Line::raw(""));
+
+    if state.checked {
+        content.push(Line::from(vec![
+            Span::styled(
+                "▶ Accept & continue ",
+                theme.green().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Enter", theme.dim()),
+            Span::styled("     ", theme.dim()),
+            Span::styled("Decline & exit ", theme.faint()),
+            Span::styled("d / q", theme.dim()),
+        ]));
+    } else {
+        content.push(Line::from(vec![
+            Span::styled("  Accept & continue ", theme.dim()),
+            Span::styled("(check box with Space first)", theme.dim()),
+            Span::styled("     ", theme.dim()),
+            Span::styled("Decline & exit ", theme.faint()),
+            Span::styled("d / q", theme.dim()),
+        ]));
+    }
+
+    if let Some(error) = &state.error {
+        content.push(Line::raw(""));
+        for part in wrap(error, inner_w) {
+            content.push(Line::styled(part, theme.amber()));
+        }
+    }
+
+    let card_h = (content.len() as u16 + 4).min(body.height);
+    let y = body.y + body.height.saturating_sub(card_h) / 2;
+    let card = centred(body, card_w, y, card_h);
+
+    let title = Line::from(vec![
+        Span::styled(" Spine ", theme.bold()),
+        Span::styled(format!("v{} ", app.version), theme.dim()),
+    ]);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border())
+        .title_top(title);
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+
+    let padded = Rect {
+        x: inner.x + 2,
+        y: inner.y + 1,
+        width: inner.width.saturating_sub(4),
+        height: inner.height.saturating_sub(2),
+    };
+    frame.render_widget(Paragraph::new(content), padded);
+
+    let keys = [
+        ("Toggle", "Space"),
+        ("Accept", "Enter"),
+        ("Decline", "d / q"),
+        ("Quit", "Ctrl+c"),
+    ];
+    frame.render_widget(Paragraph::new(hints(&keys, theme)), pad(footer));
 }
 
 fn sign_in(frame: &mut Frame, app: &App, state: &SignIn, theme: &Theme) {
@@ -1212,6 +1353,7 @@ mod tests {
             |name| match name {
                 "SPINE_CREDENTIALS_FILE" => Some(file.display().to_string()),
                 "SPINE_BASE_URL" => Some("http://127.0.0.1:9".into()),
+                "SPINE_ACCEPT_TERMS" => Some(LEGAL_POLICY_VERSION.into()),
                 _ => None,
             },
             None,
@@ -1371,5 +1513,42 @@ mod tests {
         app.screen = Screen::Workspace(Box::new(ws));
         let composing = screen(&app, 110, 32);
         assert!(composing.contains("Send update"), "{composing}");
+    }
+
+    #[test]
+    fn consent_screen_renders_disclosures_urls_and_checkbox_at_80x24() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credentials.json");
+        let settings = Settings::from_lookup(
+            |name| match name {
+                "SPINE_CREDENTIALS_FILE" => Some(file.display().to_string()),
+                "SPINE_BASE_URL" => Some("http://127.0.0.1:9".into()),
+                _ => None,
+            },
+            None,
+        );
+        let mut app = App::new(settings);
+        let unchecked = screen(&app, 80, 24);
+        for want in [
+            "Terms of Use & Privacy Policy",
+            LEGAL_POLICY_VERSION,
+            "Gemini by Google",
+            "Claude by Anthropic",
+            "Codex by OpenAI",
+            "https://mythein.com/terms",
+            "https://mythein.com/privacy",
+            "[ ]",
+            "I have read and agree to the Terms of Use and Privacy Policy.",
+            "Toggle Space",
+            "Accept Enter",
+            "Decline d / q",
+        ] {
+            assert!(unchecked.contains(want), "{want:?} missing:\n{unchecked}");
+        }
+
+        app.key(KeyEvent::from(KeyCode::Char(' ')));
+        let checked = screen(&app, 114, 32);
+        assert!(checked.contains("[x]"), "{checked}");
+        assert!(checked.contains("Accept & continue"), "{checked}");
     }
 }

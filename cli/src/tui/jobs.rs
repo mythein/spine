@@ -263,7 +263,17 @@ pub fn sign_in(settings: Settings, key: String, tx: Sender<Msg>) {
                 safe_client_error(cli_err)
             }
         });
+        if result.is_ok() {
+            crate::consent::sync_backend_with_key(&settings, key.trim(), "tui");
+        }
         let _ = tx.send(Msg::SignedIn(result));
+    });
+}
+
+/// Best-effort background sync of legal acceptance after accepting in the TUI.
+pub fn sync_legal_consent(settings: Settings, key: String, surface: &'static str) {
+    thread::spawn(move || {
+        crate::consent::sync_backend_with_key(&settings, &key, surface);
     });
 }
 

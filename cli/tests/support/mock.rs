@@ -579,7 +579,22 @@ fn route(
             "user_id": USER_ID,
             "org_id": ORG_ID,
             "org_name": state.org_name,
+            "legal_accepted_version": null,
+            "legal_accepted_at": null,
+            "required_legal_version": "2026-12-19",
         })),
+        (Method::Post, ["v1", "auth", "legal", "accept"]) => {
+            let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let version = parsed["version"].as_str().unwrap_or("");
+            if version != "2026-12-19" {
+                return error(422, "Unsupported legal policy version");
+            }
+            ok(json!({
+                "legal_accepted_version": "2026-12-19",
+                "legal_accepted_at": "2026-12-19T08:00:00Z",
+                "required_legal_version": "2026-12-19",
+            }))
+        }
         (Method::Get, ["v1", "orgs"]) => ok(json!({
             "organizations": [{
                 "id": ORG_ID,

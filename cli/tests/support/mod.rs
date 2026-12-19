@@ -54,7 +54,15 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    /// A sandbox with `SPINE_ACCEPT_TERMS=2026-12-19` pre-set for tests that
+    /// exercise non-consent commands. Use `Sandbox::unaccepted()` to test the
+    /// mandatory legal consent gate.
     pub fn new() -> Self {
+        Self::unaccepted().env("SPINE_ACCEPT_TERMS", "2026-12-19")
+    }
+
+    /// A clean sandbox with no legal consent accepted yet.
+    pub fn unaccepted() -> Self {
         Self {
             server: MockServer::start(),
             home: tempfile::tempdir().expect("a temporary directory"),
@@ -78,6 +86,10 @@ impl Sandbox {
 
     pub fn credentials_file(&self) -> PathBuf {
         self.home.path().join(".spine").join("credentials.json")
+    }
+
+    pub fn consent_file(&self) -> PathBuf {
+        self.home.path().join(".spine").join("consent.json")
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {

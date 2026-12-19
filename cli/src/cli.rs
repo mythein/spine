@@ -12,6 +12,7 @@ Environment:
   SPINE_BASE_URL          API base URL (default: https://api.mythein.com)
   SPINE_CONSOLE_URL       Web console base URL (default: https://mythein.com)
   SPINE_CREDENTIALS_FILE  Credentials file (default: ~/.spine/credentials.json)
+  SPINE_ACCEPT_TERMS      Set to 2026-12-19 to accept Terms of Use and Privacy Policy non-interactively
   SPINE_NO_AUTO_UPDATE    Set to 1 to disable automatic background updates
   LANGFUSE_PUBLIC_KEY     Langfuse public key for 'spine experience import langfuse'
   LANGFUSE_SECRET_KEY     Langfuse secret key for 'spine experience import langfuse'
@@ -44,6 +45,10 @@ pub struct Cli {
     /// Output JSON (shorthand for --format json)
     #[arg(long, global = true, conflicts_with = "format")]
     pub json: bool,
+
+    /// Accept the current Mythein Terms of Use and Privacy Policy (2026-12-19)
+    #[arg(long, global = true)]
+    pub accept_terms: bool,
 
     /// Without a command, a terminal opens the full-screen interface.
     #[command(subcommand)]

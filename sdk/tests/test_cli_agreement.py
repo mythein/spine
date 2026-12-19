@@ -104,13 +104,22 @@ def server() -> Iterator[str]:
 
 
 class Cli:
-    def __init__(self, binary: Path, home: Path, base_url: str) -> None:
+    def __init__(
+        self,
+        binary: Path,
+        home: Path,
+        base_url: str,
+        *,
+        accept_terms: bool = True,
+    ) -> None:
         self.binary = binary
         self.environment: Dict[str, str] = {
             "HOME": str(home),
             "USERPROFILE": str(home),
             "SPINE_BASE_URL": base_url,
         }
+        if accept_terms:
+            self.environment["SPINE_ACCEPT_TERMS"] = "2026-12-19"
 
     def run(self, *arguments: str, stdin: str = "") -> "subprocess.CompletedProcess[str]":
         return subprocess.run(
@@ -231,3 +240,77 @@ def test_both_honour_the_environment_key_and_the_file_override(
     assert status.returncode == 1
     assert Handler.seen[-1] == ("GET", "/v1/auth/whoami", "key-from-the-environment")
     assert get_api_key() == "key-from-the-environment"
+
+
+def test_cli_fails_closed_without_legal_consent(isolated_home: Path, server: str) -> None:
+    unaccepted = Cli(find_cli(), isolated_home, server, accept_terms=False)
+    unaccepted.environment["SPINE_API_KEY"] = VALID_KEY
+    consent_path = isolated_home / ".spine" / "consent.json"
+
+    # Non-TTY calls fail closed with exit 1 and zero API requests.
+    denied = unaccepted.run("auth", "whoami")
+    assert denied.returncode == 1
+    assert "Terms not accepted" in denied.stderr
+    assert "https://mythein.com/terms" in denied.stderr
+    assert "https://mythein.com/privacy" in denied.stderr
+    assert "--accept-terms" in denied.stderr
+    assert "SPINE_ACCEPT_TERMS=2026-12-19" in denied.stderr
+    assert not consent_path.exists()
+    assert Handler.seen == []
+
+    # Interactive TTY prompt defaults to No and exits 1 when declined.
+    if sys.platform != "win32":
+        import pty
+        import select
+
+        def run_pty(answer: bytes, *args: str) -> Tuple[int, str]:
+            master_fd, slave_fd = pty.openpty()
+            proc = subprocess.Popen(
+                [str(unaccepted.binary), *args],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=unaccepted.environment,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            chunks: List[bytes] = []
+            sent = False
+            try:
+                while True:
+                    ready, _, _ = select.select([master_fd], [], [], 0.2)
+                    if ready:
+                        try:
+                            data = os.read(master_fd, 4096)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        chunks.append(data)
+                        if not sent and b"[y/N]:" in b"".join(chunks):
+                            os.write(master_fd, answer)
+                            sent = True
+                    elif proc.poll() is not None:
+                        break
+            finally:
+                os.close(master_fd)
+            return proc.wait(timeout=30), b"".join(chunks).decode("utf-8", errors="replace")
+
+        code, output = run_pty(b"n\n", "auth", "whoami")
+        assert code == 1, output
+        assert "Accept Terms of Use and Privacy Policy? [y/N]:" in output
+        assert "Terms not accepted" in output
+        assert not consent_path.exists()
+        assert Handler.seen == []
+
+        code, output = run_pty(b"y\n", "auth", "whoami")
+        assert code == 0, output
+        assert consent_path.is_file()
+        assert stat.S_IMODE(consent_path.stat().st_mode) == 0o600
+        saved = json.loads(consent_path.read_text(encoding="utf-8"))
+        assert saved["accepted_version"] == "2026-12-19"
+        assert saved["accepted_at"].endswith("Z")
+    else:
+        accepted = unaccepted.run("--accept-terms", "auth", "whoami")
+        assert accepted.returncode == 0, accepted.stderr
+        assert consent_path.is_file()

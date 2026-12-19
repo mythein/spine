@@ -33,10 +33,20 @@ pub(crate) use watch::{
     fmt_compact_count, fmt_duration_compact, fmt_rate, fmt_score, fmt_signed, TrainingMetrics,
 };
 
-pub fn run(settings: Settings) -> Result<()> {
+pub fn run(settings: Settings, accept_terms: bool) -> Result<()> {
+    if !crate::consent::is_accepted(&settings)
+        && (accept_terms || crate::consent::env_accepts_current(&settings))
+    {
+        crate::consent::record_acceptance(&settings)?;
+        if let Ok(Some(cred)) = settings.resolve_credential() {
+            jobs::sync_legal_consent(settings.clone(), cred.key, "tui");
+        }
+    }
     let theme = Theme::detect();
     let mut app = App::new(settings);
-    app.start_auto_update();
+    if !matches!(app.screen, app::Screen::Consent(_)) {
+        app.start_auto_update();
+    }
     // `init` also restores the terminal if anything panics.
     let mut terminal = ratatui::init();
     let _ = execute!(io::stdout(), EnableBracketedPaste);
@@ -44,7 +54,16 @@ pub fn run(settings: Settings) -> Result<()> {
     app.shutdown();
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
-    result.map_err(|error| CliError::new(format!("The terminal stopped answering: {error}")))
+    result.map_err(|error| CliError::new(format!("The terminal stopped answering: {error}")))?;
+    if app.declined_consent {
+        crate::output::note(crate::consent::DECLINED_MESSAGE);
+        return Err(CliError {
+            message: String::new(),
+            details: None,
+            exit_code: crate::error::EXIT_FAILURE,
+        });
+    }
+    Ok(())
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, theme: &Theme) -> io::Result<()> {

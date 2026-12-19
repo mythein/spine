@@ -31,12 +31,20 @@ fn login_checks_the_key_and_stores_it_as_the_default() {
     assert!(!outcome.stdout.contains(VALID_KEY));
     assert!(!outcome.stderr.contains(VALID_KEY));
 
-    // It was verified with the key itself.
+    // It was verified with the key itself, then synced legal consent best-effort.
     let requests = sandbox.server.requests();
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].target, "/v1/auth/apikey/me");
     assert_eq!(requests[0].api_key.as_deref(), Some(VALID_KEY));
+    assert_eq!(requests[1].method, "POST");
+    assert_eq!(requests[1].target, "/v1/auth/legal/accept");
+    assert_eq!(requests[1].api_key.as_deref(), Some(VALID_KEY));
+    let legal_body: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(
+        legal_body,
+        json!({"version": "2026-12-19", "surface": "cli"})
+    );
 
     let stored: Value = serde_json::from_str(&read(&sandbox.credentials_file())).unwrap();
     assert_eq!(
@@ -84,8 +92,8 @@ fn login_refuses_when_a_default_credential_is_stored() {
         "Error: Already logged in\nRun 'spine auth logout' before logging in again, or pass '--add' to store another organization's API key.\n"
     );
     assert_eq!(read(&sandbox.credentials_file()), before);
-    // The refusal comes before any request.
-    assert_eq!(sandbox.server.requests().len(), 1);
+    // The refusal comes before any new request (only the initial login's 2 calls).
+    assert_eq!(sandbox.server.requests().len(), 2);
 }
 
 #[test]
@@ -388,7 +396,10 @@ fn whoami_prints_the_server_response_as_json() {
         "email": "ada@example.com",
         "user_id": mock::USER_ID,
         "org_id": mock::ORG_ID,
-        "org_name": "Example Lab"
+        "org_name": "Example Lab",
+        "legal_accepted_version": null,
+        "legal_accepted_at": null,
+        "required_legal_version": "2026-12-19"
     });
     assert_eq!(
         sandbox
@@ -1177,4 +1188,158 @@ fn update_auto_check_is_suppressed_for_mcp_version_and_json_modes() {
     server.unblock();
     let _ = handle.join();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+// ------------------------------------------------------------ legal consent
+
+#[test]
+fn unaccepted_cli_fails_closed_for_operational_commands_and_auth_login() {
+    let sandbox = Sandbox::unaccepted().env("SPINE_API_KEY", VALID_KEY);
+
+    for args in [
+        &["auth", "login"][..],
+        &["auth", "status"][..],
+        &["auth", "whoami"][..],
+        &["auth", "list"][..],
+        &["project", "list"][..],
+        &["experience", "list"][..],
+        &["usage"][..],
+        &["org", "list"][..],
+        &["billing", "balance"][..],
+    ] {
+        let outcome = sandbox.run(args).failure(1);
+        assert!(
+            outcome.stderr.contains("Terms not accepted"),
+            "{args:?} stderr: {}",
+            outcome.stderr
+        );
+        assert!(
+            outcome.stderr.contains("https://mythein.com/terms"),
+            "{args:?} stderr: {}",
+            outcome.stderr
+        );
+        assert!(
+            outcome.stderr.contains("https://mythein.com/privacy"),
+            "{args:?} stderr: {}",
+            outcome.stderr
+        );
+        assert!(
+            outcome.stderr.contains("--accept-terms"),
+            "{args:?} stderr: {}",
+            outcome.stderr
+        );
+        assert!(
+            outcome.stderr.contains("SPINE_ACCEPT_TERMS=2026-12-19"),
+            "{args:?} stderr: {}",
+            outcome.stderr
+        );
+    }
+
+    assert!(sandbox.server.requests().is_empty());
+    assert!(!sandbox.consent_file().exists());
+}
+
+#[test]
+fn exempt_commands_still_work_without_legal_consent() {
+    let sandbox = Sandbox::unaccepted();
+
+    sandbox.run(&["--help"]).success();
+    sandbox.run(&["--version"]).success();
+    sandbox.run(&["version"]).success();
+    sandbox.run(&["update", "--help"]).success();
+
+    // `spine auth logout` removes a stored key without requiring consent.
+    std::fs::create_dir_all(sandbox.credentials_file().parent().unwrap()).unwrap();
+    std::fs::write(
+        sandbox.credentials_file(),
+        json!({
+            "version": 1,
+            "default": mock::KEY_ID,
+            "keys": {
+                mock::KEY_ID: {
+                    "type": "manual",
+                    "key": VALID_KEY,
+                    "name": "spine-cli-mock"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = sandbox.run(&["auth", "logout"]).success();
+    assert!(out.stdout.contains("Removed credential 'spine-cli-mock'"));
+    assert!(!sandbox.consent_file().exists());
+}
+
+#[test]
+fn accept_terms_flag_and_env_persist_consent_and_sync_backend() {
+    let sandbox = Sandbox::unaccepted().env("SPINE_API_KEY", VALID_KEY);
+
+    // Wrong version in SPINE_ACCEPT_TERMS fails closed.
+    let bad_env = Sandbox::unaccepted()
+        .env("SPINE_API_KEY", VALID_KEY)
+        .env("SPINE_ACCEPT_TERMS", "2025-01-01");
+    bad_env.run(&["auth", "whoami"]).failure(1);
+    assert!(!bad_env.consent_file().exists());
+    assert!(bad_env.server.requests().is_empty());
+
+    // `--accept-terms` writes consent.json (0600), calls POST /v1/auth/legal/accept, and proceeds.
+    let who = sandbox
+        .run(&["--accept-terms", "--json", "auth", "whoami"])
+        .success()
+        .json();
+    assert_eq!(who["email"], mock::USER_EMAIL);
+
+    let consent_path = sandbox.consent_file();
+    assert!(consent_path.is_file());
+    let stored: Value = serde_json::from_str(&read(&consent_path)).unwrap();
+    assert_eq!(stored["accepted_version"], "2026-12-19");
+    assert!(stored["accepted_at"].as_str().unwrap().ends_with('Z'));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&consent_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    assert_eq!(
+        sandbox.server.calls("/v1/auth"),
+        ["POST /v1/auth/legal/accept", "GET /v1/auth/whoami"]
+    );
+    let accept_req = sandbox
+        .server
+        .requests()
+        .into_iter()
+        .find(|r| r.target == "/v1/auth/legal/accept")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&accept_req.body).unwrap(),
+        json!({"version": "2026-12-19", "surface": "cli"})
+    );
+
+    // Subsequent commands succeed without needing --accept-terms again and don't re-post.
+    sandbox.run(&["auth", "whoami"]).success();
+    assert_eq!(sandbox.server.calls("/v1/auth/legal/accept").len(), 1);
+}
+
+#[test]
+fn consent_file_follows_spine_credentials_file_parent_directory() {
+    let sandbox = Sandbox::unaccepted().env("SPINE_ACCEPT_TERMS", "2026-12-19");
+    let custom_creds = sandbox.path("custom-state/creds.json");
+    let sandbox = sandbox.env("SPINE_CREDENTIALS_FILE", custom_creds.to_str().unwrap());
+
+    sandbox
+        .run_with_input(&["auth", "login"], &format!("{VALID_KEY}\n"))
+        .success();
+
+    let expected_consent = sandbox.path("custom-state/consent.json");
+    assert!(expected_consent.is_file());
+    assert!(!sandbox.consent_file().exists());
+    let stored: Value = serde_json::from_str(&read(&expected_consent)).unwrap();
+    assert_eq!(stored["accepted_version"], "2026-12-19");
 }

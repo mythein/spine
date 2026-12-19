@@ -18,6 +18,8 @@ pub const ENV_CREDENTIALS_FILE: &str = "SPINE_CREDENTIALS_FILE";
 pub const ENV_NO_BROWSER: &str = "SPINE_NO_BROWSER";
 /// Opt out of automatic background update checks and installs.
 pub const ENV_NO_AUTO_UPDATE: &str = "SPINE_NO_AUTO_UPDATE";
+/// Non-interactive legal consent acceptance (must equal `LEGAL_POLICY_VERSION`).
+pub const ENV_ACCEPT_TERMS: &str = "SPINE_ACCEPT_TERMS";
 /// Test hook: override the release discovery endpoint URL.
 pub const ENV_UPDATE_URL: &str = "SPINE_UPDATE_URL";
 /// Test hook: how long to wait between polls of a server-side job.
@@ -45,6 +47,7 @@ pub struct Settings {
     pub poll_interval: Duration,
     pub no_browser: bool,
     pub no_auto_update: bool,
+    pub accept_terms_env: Option<String>,
     pub update_url: Option<String>,
     env_api_key: Option<String>,
     credentials_path: Option<PathBuf>,
@@ -88,6 +91,7 @@ impl Settings {
             poll_interval,
             no_browser,
             no_auto_update,
+            accept_terms_env: non_empty(ENV_ACCEPT_TERMS),
             update_url: non_empty(ENV_UPDATE_URL),
             env_api_key: non_empty(ENV_API_KEY),
             credentials_path,
@@ -103,12 +107,18 @@ impl Settings {
         })
     }
 
-    /// Directory where Spine keeps local state (credentials, update cache, lockfile).
+    /// Directory where Spine keeps local state (credentials, consent, update cache, lockfile).
     pub fn state_dir(&self) -> Option<PathBuf> {
         self.credentials_path
             .as_deref()
             .and_then(Path::parent)
-            .map(Path::to_path_buf)
+            .map(|parent| {
+                if parent.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    parent.to_path_buf()
+                }
+            })
     }
 
     pub fn credential_store(&self) -> Result<CredentialStore> {
@@ -151,6 +161,16 @@ impl Settings {
     /// `<console>/platform/keys`.
     pub fn api_keys_url(&self) -> String {
         format!("{}/platform/keys", self.console_url)
+    }
+
+    /// Canonical Terms of Use URL (`<console>/terms`).
+    pub fn terms_url(&self) -> String {
+        format!("{}/terms", self.console_url)
+    }
+
+    /// Canonical Privacy Policy URL (`<console>/privacy`).
+    pub fn privacy_url(&self) -> String {
+        format!("{}/privacy", self.console_url)
     }
 }
 

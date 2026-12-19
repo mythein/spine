@@ -3,6 +3,7 @@
 mod cli;
 mod commands;
 mod config;
+mod consent;
 mod credentials;
 mod error;
 mod http;
@@ -48,7 +49,7 @@ fn run(cli: Cli) -> Result<()> {
         // Bare `spine` at a terminal is the full-screen interface. Piped or scripted, it is
         // the usage error it always was.
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            return tui::run(settings);
+            return tui::run(settings, cli.accept_terms);
         }
         Cli::command().subcommand_required(true).get_matches();
         return Err(crate::error::CliError {
@@ -57,6 +58,9 @@ fn run(cli: Cli) -> Result<()> {
             exit_code: 2,
         });
     };
+    if consent::command_requires_consent(&command) {
+        consent::ensure_cli_consent(&settings, cli.accept_terms)?;
+    }
     let auto_update = update::is_cli_auto_update_allowed(
         &command,
         format,

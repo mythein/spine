@@ -834,6 +834,7 @@ fn run_spine_in(cwd: &Path, base_url: &str, args: &[&str], stdin: &str) -> (i32,
         .env("HOME", cwd)
         .env("SPINE_BASE_URL", base_url)
         .env("SPINE_API_KEY", KEY)
+        .env("SPINE_ACCEPT_TERMS", "2026-12-19")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -14,6 +14,7 @@ use super::watch::{WatchAction, WatchState};
 use super::workspace::{WorkspaceAction, WorkspaceState};
 use crate::commands::auth::{api_key_name, machine_name};
 use crate::config::Settings;
+use crate::consent;
 use crate::update::{self, UpdateBanner, UpdateOutcome};
 
 pub const DOCS_URL: &str = "https://cookbook.mythein.com";
@@ -69,8 +70,15 @@ pub enum Item {
     Table(Table),
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConsentState {
+    pub checked: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
+    Consent(ConsentState),
     SignIn(SignIn),
     Home,
     Workspace(Box<WorkspaceState>),
@@ -294,6 +302,7 @@ pub struct App {
     pub update_banner: Option<UpdateBanner>,
     pub born: Instant,
     pub quit: bool,
+    pub declined_consent: bool,
     next_job: u64,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -302,12 +311,18 @@ pub struct App {
 impl App {
     pub fn new(settings: Settings) -> Self {
         let (tx, rx) = mpsc::channel();
+        if !consent::is_accepted(&settings) && consent::env_accepts_current(&settings) {
+            let _ = consent::record_acceptance(&settings);
+        }
+        let accepted = consent::is_accepted(&settings);
         let key = settings
             .resolve_credential()
             .ok()
             .flatten()
             .map(|credential| credential.key);
-        let screen = if key.is_some() {
+        let screen = if !accepted {
+            Screen::Consent(ConsentState::default())
+        } else if key.is_some() {
             Screen::Workspace(Box::new(WorkspaceState::new()))
         } else {
             Screen::SignIn(SignIn {
@@ -336,13 +351,16 @@ impl App {
             update_banner: None,
             born: Instant::now(),
             quit: false,
+            declined_consent: false,
             next_job: 0,
             tx,
             rx,
         };
-        app.refresh_profile();
-        if matches!(app.screen, Screen::Workspace(_)) {
-            app.refresh_workspace();
+        if accepted {
+            app.refresh_profile();
+            if matches!(app.screen, Screen::Workspace(_)) {
+                app.refresh_workspace();
+            }
         }
         app
     }
@@ -773,6 +791,7 @@ impl App {
 
     pub fn paste(&mut self, text: &str) {
         match &mut self.screen {
+            Screen::Consent(_) => {}
             Screen::SignIn(SignIn {
                 stage: Stage::Paste {
                     checking: false, ..
@@ -791,6 +810,16 @@ impl App {
 
     pub fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Consent screen is an unbypassable gate: handle every key here first so
+        // Ctrl+Q / Ctrl+C / d / q exit with declined_consent = true, and Esc / Tab /
+        // g / / cannot escape into SignIn, Workspace, Usage, or Home.
+        if let Screen::Consent(mut state) = self.screen.clone() {
+            self.consent_key(&mut state, key, ctrl);
+            if !self.quit && matches!(self.screen, Screen::Consent(_)) {
+                self.screen = Screen::Consent(state);
+            }
+            return;
+        }
         if ctrl && key.code == KeyCode::Char('q') {
             self.quit = true;
             return;
@@ -862,9 +891,58 @@ impl App {
             return;
         }
         match self.screen.clone() {
+            Screen::Consent(_) => {}
             Screen::SignIn(sign_in) => self.sign_in_key(sign_in, key, ctrl),
             Screen::Home => self.home_key(key, ctrl),
             Screen::Watch(_) | Screen::Workspace(_) | Screen::Usage(_) => {}
+        }
+    }
+
+    fn consent_key(&mut self, state: &mut ConsentState, key: KeyEvent, ctrl: bool) {
+        match key.code {
+            KeyCode::Char('c') | KeyCode::Char('q') if ctrl => {
+                self.declined_consent = true;
+                self.quit = true;
+            }
+            KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Char('q') | KeyCode::Char('Q')
+                if !ctrl =>
+            {
+                self.declined_consent = true;
+                self.quit = true;
+            }
+            KeyCode::Char(' ') => {
+                state.checked = !state.checked;
+                state.error = None;
+            }
+            KeyCode::Enter => {
+                if !state.checked {
+                    state.error = Some(
+                        "Press Space to agree to the Terms of Use and Privacy Policy first, or press d / q to decline."
+                            .into(),
+                    );
+                    return;
+                }
+                match consent::record_acceptance(&self.settings) {
+                    Ok(_) => {
+                        if let Some(key) = self.key.clone() {
+                            jobs::sync_legal_consent(self.settings.clone(), key, "tui");
+                            self.screen = Screen::Workspace(Box::new(WorkspaceState::new()));
+                            self.refresh_profile();
+                            self.refresh_workspace();
+                        } else {
+                            self.screen = Screen::SignIn(SignIn {
+                                choice: 0,
+                                stage: Stage::Choose,
+                            });
+                        }
+                        self.start_auto_update();
+                    }
+                    Err(err) => {
+                        state.error = Some(err.message);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1560,6 +1638,7 @@ mod tests {
             |name| match name {
                 "SPINE_CREDENTIALS_FILE" => Some(file.display().to_string()),
                 "SPINE_BASE_URL" => Some("http://127.0.0.1:9".into()),
+                "SPINE_ACCEPT_TERMS" => Some(consent::LEGAL_POLICY_VERSION.into()),
                 _ => None,
             },
             None,
@@ -2087,6 +2166,7 @@ mod tests {
                 "SPINE_API_KEY" => Some("mock-key-alpha-0000".into()),
                 "SPINE_POLL_INTERVAL_MS" => Some("20".into()),
                 "SPINE_NO_BROWSER" => Some("1".into()),
+                "SPINE_ACCEPT_TERMS" => Some(consent::LEGAL_POLICY_VERSION.into()),
                 _ => None,
             },
             None,
@@ -2222,5 +2302,187 @@ mod tests {
             item,
             Item::Line(Tone::Done, text) if text.contains("Updated spine from v0.10.0 to v0.10.1")
         )));
+    }
+
+    #[test]
+    fn consent_screen_blocks_bypass_and_declines_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = dir.path().join("credentials.json");
+        let consent_file = dir.path().join("consent.json");
+        let make_app = || {
+            let settings = Settings::from_lookup(
+                |name| match name {
+                    "SPINE_CREDENTIALS_FILE" => Some(creds.display().to_string()),
+                    "SPINE_BASE_URL" => Some("http://127.0.0.1:9".into()),
+                    "SPINE_API_KEY" => Some("mock-key".into()),
+                    _ => None,
+                },
+                None,
+            );
+            App::new(settings)
+        };
+
+        let mut app = make_app();
+        assert_eq!(app.screen, Screen::Consent(ConsentState::default()));
+        assert!(!app.declined_consent);
+        assert!(!app.quit);
+
+        // Esc, Tab, g, /, Enter while unchecked cannot bypass Screen::Consent.
+        for code in [
+            KeyCode::Esc,
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Char('g'),
+            KeyCode::Char('/'),
+            KeyCode::Char('a'),
+            KeyCode::Enter,
+        ] {
+            app.key(press(code));
+            assert!(
+                matches!(app.screen, Screen::Consent(_)),
+                "key {code:?} bypassed consent screen"
+            );
+            assert!(!app.quit);
+        }
+        assert!(matches!(
+            &app.screen,
+            Screen::Consent(ConsentState {
+                checked: false,
+                error: Some(_)
+            })
+        ));
+        assert!(!consent_file.exists());
+
+        // Declining with 'd' exits cleanly with declined_consent = true.
+        app.key(press(KeyCode::Char('d')));
+        assert!(app.quit);
+        assert!(app.declined_consent);
+        assert!(!consent_file.exists());
+
+        // Declining with 'q' exits cleanly with declined_consent = true.
+        let mut app_q = make_app();
+        app_q.key(press(KeyCode::Char('q')));
+        assert!(app_q.quit);
+        assert!(app_q.declined_consent);
+        assert!(!consent_file.exists());
+
+        // Declining with Ctrl+C exits cleanly with declined_consent = true.
+        let mut app_ctrlc = make_app();
+        app_ctrlc.key(KeyEvent {
+            code: KeyCode::Char('c'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: ratatui::crossterm::event::KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+        assert!(app_ctrlc.quit);
+        assert!(app_ctrlc.declined_consent);
+        assert!(!consent_file.exists());
+    }
+
+    #[test]
+    fn consent_screen_space_and_enter_saves_syncs_and_enters_workspace() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        use tiny_http::{Header, Response, Server};
+
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let seen = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+
+        let srv = server.clone();
+        let seen_c = seen.clone();
+        let worker = std::thread::spawn(move || {
+            for mut req in srv.incoming_requests() {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let method = req.method().as_str().to_string();
+                let url = req.url().to_string();
+                seen_c
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), url.clone(), body.clone()));
+                let reply = match (method.as_str(), url.as_str()) {
+                    ("POST", "/v1/auth/legal/accept") => serde_json::json!({
+                        "legal_accepted_version": consent::LEGAL_POLICY_VERSION,
+                        "legal_accepted_at": "2026-12-19T08:00:00Z",
+                        "required_legal_version": consent::LEGAL_POLICY_VERSION,
+                    }),
+                    ("GET", "/v1/auth/whoami") => serde_json::json!({
+                        "email": "ada@example.com", "user_id": "u", "org_id": "o", "org_name": "Lab"
+                    }),
+                    ("GET", "/v1/billing/balance") => serde_json::json!({"balance_micros": 0}),
+                    ("GET", "/v1/projects") => serde_json::json!({"projects": []}),
+                    ("GET", "/v1/experiences") => serde_json::json!({"experiences": []}),
+                    ("GET", u) if u.starts_with("/v1/usage/tokens") => serde_json::json!({
+                        "organization_id": "o", "window_days": 14, "totals": {}, "daily": [], "by_experience": []
+                    }),
+                    _ => serde_json::json!({}),
+                };
+                let mut resp = Response::from_string(reply.to_string()).with_status_code(200);
+                resp.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+                let _ = req.respond(resp);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let creds = dir.path().join("credentials.json");
+        let consent_file = dir.path().join("consent.json");
+        let settings = Settings::from_lookup(
+            |name| match name {
+                "SPINE_CREDENTIALS_FILE" => Some(creds.display().to_string()),
+                "SPINE_BASE_URL" => Some(base_url.clone()),
+                "SPINE_API_KEY" => Some("mock-key-tui".into()),
+                "SPINE_NO_AUTO_UPDATE" => Some("1".into()),
+                _ => None,
+            },
+            None,
+        );
+
+        let mut app = App::new(settings);
+        assert!(matches!(app.screen, Screen::Consent(_)));
+        // No workspace/profile requests are sent before acceptance.
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(seen.lock().unwrap().is_empty());
+
+        // Toggle checkbox with Space, then accept with Enter.
+        app.key(press(KeyCode::Char(' ')));
+        assert_eq!(
+            app.screen,
+            Screen::Consent(ConsentState {
+                checked: true,
+                error: None
+            })
+        );
+        app.key(press(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::Workspace(_)));
+        assert!(!app.declined_consent);
+        assert!(consent_file.is_file());
+
+        let stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&consent_file).unwrap()).unwrap();
+        assert_eq!(stored["accepted_version"], consent::LEGAL_POLICY_VERSION);
+
+        // Wait for background POST /v1/auth/legal/accept and workspace load.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_accept = false;
+        while Instant::now() < deadline {
+            app.pump();
+            if seen.lock().unwrap().iter().any(|(m, u, b)| {
+                m == "POST"
+                    && u == "/v1/auth/legal/accept"
+                    && b.contains("\"surface\":\"tui\"")
+                    && b.contains(consent::LEGAL_POLICY_VERSION)
+            }) {
+                saw_accept = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(saw_accept, "expected POST /v1/auth/legal/accept for tui");
+
+        app.shutdown();
+        server.unblock();
+        let _ = worker.join();
     }
 }

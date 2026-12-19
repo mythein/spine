@@ -65,6 +65,7 @@ fn login(settings: &Settings, add: bool) -> Result<()> {
 
     let key = prompt::read_api_key()?;
     let signed = store_key(settings, &key)?;
+    crate::consent::sync_backend_with_key(settings, key.trim(), "cli");
     out(format!(
         "Logged in as {} ({}). Stored API key '{}' as the default credential.",
         signed.email, signed.organization, signed.key_name
