@@ -1,0 +1,189 @@
+//! Factory Floor palette & shared editorial chrome helpers for the Spine TUI.
+//!
+//! Mirrors Mythein Web Console's dark tokens (`Console.module.css`): warm charcoal
+//! neutrals, crisp 1px hairlines, a single orange brand signal (`#f27a3d`), emerald
+//! (`#22c55e`) for superhuman / serving success, amber (`#f59e0b`) for baseline /
+//! queued / attention, and rose (`#f43f5e`) for errors. Falls back cleanly to 256
+//! colours when `COLORTERM` is not truecolor, and to unstyled `Reset` under `NO_COLOR`.
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Theme {
+    /// Headings, primary figures, and what was typed.
+    pub ink: Color,
+    /// Secondary body copy slightly quieter than ivory headings.
+    pub secondary: Color,
+    /// Muted labels, hints, and supporting descriptions.
+    pub faint: Color,
+    /// Tertiary text: placeholders, brackets, inactive ticks, key names.
+    pub dim: Color,
+    /// Crisp 1px hairline box borders.
+    pub border: Color,
+    /// Slightly lifted hairline for axis rules, registration ticks, and dividers.
+    pub border_strong: Color,
+    /// Unfilled progress bar track and subtle background gridlines.
+    pub track: Color,
+    /// Subtle warm tint beneath the curve below baseline.
+    pub fill: Color,
+    /// Soft emerald tint in the superhuman zone above baseline.
+    pub fill_above: Color,
+    /// Single orange brand signal: active learning, focus borders, prompt.
+    pub accent: Color,
+    /// Secondary metric series (selection score) in muted warm sandstone.
+    pub orange: Color,
+    /// Superhuman zone, live serving, peak markers, verified states.
+    pub green: Color,
+    /// Baseline reference, queued work, needs-input attention.
+    pub amber: Color,
+    /// Errors and stopped failures.
+    pub red: Color,
+    /// Elevated row background for focused selection.
+    pub selected: Color,
+}
+
+impl Theme {
+    pub fn detect() -> Self {
+        if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+            return Self::mono();
+        }
+        let deep = std::env::var("COLORTERM")
+            .map(|value| matches!(value.to_ascii_lowercase().as_str(), "truecolor" | "24bit"))
+            .unwrap_or(false);
+        if deep {
+            Self::truecolor()
+        } else {
+            Self::indexed()
+        }
+    }
+
+    pub fn mono() -> Self {
+        Self {
+            ink: Color::Reset,
+            secondary: Color::Reset,
+            faint: Color::Reset,
+            dim: Color::Reset,
+            border: Color::Reset,
+            border_strong: Color::Reset,
+            track: Color::Reset,
+            fill: Color::Reset,
+            fill_above: Color::Reset,
+            accent: Color::Reset,
+            orange: Color::Reset,
+            green: Color::Reset,
+            amber: Color::Reset,
+            red: Color::Reset,
+            selected: Color::Reset,
+        }
+    }
+
+    pub fn truecolor() -> Self {
+        Self {
+            ink: Color::Rgb(244, 241, 238),        // #f4f1ee
+            secondary: Color::Rgb(208, 202, 196),  // #d0cac4
+            faint: Color::Rgb(155, 148, 141),      // #9b948d
+            dim: Color::Rgb(107, 101, 95),         // #6b655f
+            border: Color::Rgb(54, 50, 47),        // #36322f (lifted slightly from #2b2826)
+            border_strong: Color::Rgb(92, 86, 80), // #5c5650 (axis ticks & strong rules)
+            track: Color::Rgb(43, 40, 38),         // #2b2826
+            fill: Color::Rgb(62, 36, 22),          // warm brand tint below baseline
+            fill_above: Color::Rgb(21, 72, 41),    // emerald tint above baseline (superhuman)
+            accent: Color::Rgb(242, 122, 61),      // #f27a3d (brand orange signal)
+            orange: Color::Rgb(176, 142, 118),     // muted sandstone for secondary series
+            green: Color::Rgb(34, 197, 94),        // #22c55e (emerald)
+            amber: Color::Rgb(245, 158, 11),       // #f59e0b (amber)
+            red: Color::Rgb(244, 63, 94),          // #f43f5e (rose)
+            selected: Color::Rgb(32, 29, 27),      // lifted #1b1917 for visible selection
+        }
+    }
+
+    pub fn indexed() -> Self {
+        Self {
+            ink: Color::Indexed(255),
+            secondary: Color::Indexed(252),
+            faint: Color::Indexed(246),
+            dim: Color::Indexed(241),
+            border: Color::Indexed(238),
+            border_strong: Color::Indexed(242),
+            track: Color::Indexed(236),
+            fill: Color::Indexed(52),
+            fill_above: Color::Indexed(22),
+            accent: Color::Indexed(208),
+            orange: Color::Indexed(137),
+            green: Color::Indexed(41),
+            amber: Color::Indexed(214),
+            red: Color::Indexed(204),
+            selected: Color::Indexed(235),
+        }
+    }
+
+    pub fn fill(&self) -> Style {
+        Style::new().fg(self.fill)
+    }
+    pub fn fill_above(&self) -> Style {
+        Style::new().fg(self.fill_above)
+    }
+    pub fn ink(&self) -> Style {
+        Style::new().fg(self.ink)
+    }
+    pub fn secondary(&self) -> Style {
+        Style::new().fg(self.secondary)
+    }
+    pub fn bold(&self) -> Style {
+        Style::new().fg(self.ink).add_modifier(Modifier::BOLD)
+    }
+    pub fn faint(&self) -> Style {
+        Style::new().fg(self.faint)
+    }
+    pub fn dim(&self) -> Style {
+        Style::new().fg(self.dim)
+    }
+    pub fn border(&self) -> Style {
+        Style::new().fg(self.border)
+    }
+    pub fn border_strong(&self) -> Style {
+        Style::new().fg(self.border_strong)
+    }
+    pub fn track(&self) -> Style {
+        Style::new().fg(self.track)
+    }
+    pub fn accent(&self) -> Style {
+        Style::new().fg(self.accent)
+    }
+    pub fn orange(&self) -> Style {
+        Style::new().fg(self.orange)
+    }
+    pub fn green(&self) -> Style {
+        Style::new().fg(self.green)
+    }
+    pub fn amber(&self) -> Style {
+        Style::new().fg(self.amber)
+    }
+    pub fn red(&self) -> Style {
+        Style::new().fg(self.red)
+    }
+
+    /// Bracketed uppercase mono eyebrow used as section & panel titles: `[ LABEL ]`.
+    pub fn eyebrow(&self, label: &str, active: bool) -> Line<'static> {
+        let text_style = if active { self.bold() } else { self.faint() };
+        Line::from(vec![
+            Span::styled(" [ ", self.dim()),
+            Span::styled(label.to_ascii_uppercase(), text_style),
+            Span::styled(" ] ", self.dim()),
+        ])
+    }
+
+    /// Bracketed uppercase status pill with square signal dot: `[ ▪ LABEL ]`.
+    pub fn status_chip(&self, glyph: &str, label: &str, tone: Style) -> Vec<Span<'static>> {
+        vec![
+            Span::styled("[ ", self.dim()),
+            Span::styled(format!("{glyph} "), tone),
+            Span::styled(
+                label.to_ascii_uppercase(),
+                tone.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ]", self.dim()),
+        ]
+    }
+}
