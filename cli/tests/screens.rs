@@ -162,7 +162,7 @@ fn routing_metrics(up_to_step: u64, finished_eval: bool) -> Value {
                 "at": at,
                 "elapsed_seconds": elapsed,
                 "kind": "eval",
-                "message": format!("Eval round {round}: {policy:.1} ({sign}{diff:.1} vs base){suffix}"),
+                "message": format!("Eval round {round}: {policy:.1} ({sign}{diff:.1} vs current){suffix}"),
             }));
         }
     }
@@ -201,7 +201,7 @@ fn routing_metrics(up_to_step: u64, finished_eval: bool) -> Value {
             "at": rfc3339_offset(8, 2, wall_seconds.round() as u64),
             "elapsed_seconds": wall_seconds,
             "kind": "stage",
-            "message": "Held-out eval: +100.0 ± 24.0 (64 scenarios)",
+            "message": "New test cases: +100.0 ± 24.0 (64 test cases)",
         }));
     } else if step == total_iterations {
         wall_seconds += 8.0;
@@ -209,7 +209,7 @@ fn routing_metrics(up_to_step: u64, finished_eval: bool) -> Value {
             "at": rfc3339_offset(8, 2, wall_seconds.round() as u64),
             "elapsed_seconds": wall_seconds,
             "kind": "stage",
-            "message": "Evaluating on 64 held-out delivery days",
+            "message": "Evaluating on 64 new delivery days",
         }));
     }
 

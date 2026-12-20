@@ -121,7 +121,7 @@ fn main() {
     println!("API key: {}", mock::VALID_KEY);
     println!("Hero experience: {HERO_ID} (Lean 4 Multi-Step Proof Planner)");
     println!(
-        "Curve: baseline {HERO_BASELINE:.2} -> peak 4.25 (+2.41 vs base) · live serving 0.14 ms"
+        "Curve: current {HERO_BASELINE:.2} -> peak 4.25 (+2.41 vs current) · live serving 0.14 ms"
     );
 
     let state = Arc::new(Mutex::new(DemoState::new()));
@@ -236,7 +236,7 @@ fn hero_payload(
         events.push(json!({
             "elapsed_seconds": 124.0,
             "kind": "eval",
-            "message": "Eval round 3: crossed 1.84 baseline · ahead of baseline",
+            "message": "Eval round 3: crossed 1.84 current approach · ahead of current",
         }));
     }
     if step >= 48 {
@@ -244,7 +244,7 @@ fn hero_payload(
         events.push(json!({
             "elapsed_seconds": 250.0,
             "kind": "eval",
-            "message": format!("Eval round 6: {score_at_48:.2} (+{d48:.2} vs base) · new best"),
+            "message": format!("Eval round 6: {score_at_48:.2} (+{d48:.2} vs current) · new best"),
         }));
     }
     if step >= 80 {
@@ -252,7 +252,7 @@ fn hero_payload(
         events.push(json!({
             "elapsed_seconds": 416.0,
             "kind": "eval",
-            "message": format!("Eval round 10: {score_at_80:.2} (+{d80:.2} vs base) · new best"),
+            "message": format!("Eval round 10: {score_at_80:.2} (+{d80:.2} vs current) · new best"),
         }));
     }
 
@@ -262,7 +262,7 @@ fn hero_payload(
         events.push(json!({
             "elapsed_seconds": 502.0,
             "kind": "stage",
-            "message": format!("Held-out eval (+{best_diff:.2} vs base) · serving live at 0.14 ms"),
+            "message": format!("New test cases (+{best_diff:.2} vs current) · serving live at 0.14 ms"),
         }));
     }
 
@@ -288,7 +288,7 @@ fn hero_payload(
         "summary": if paused {
             "Paused by user."
         } else if finished && live {
-            "Beats rule-based baseline by +2.41 on held-out theorems and serves live at 0.14 ms."
+            "Beats your current approach by +2.41 on new test cases and serves live at 0.14 ms."
         } else {
             "Training round in progress on 240 Lean 4 olympiad theorems."
         },
@@ -307,9 +307,9 @@ fn hero_payload(
         "improvement": {
             "verdict": if best_diff > 0.0 { "improved" } else { "inconclusive" },
             "headline": if best_diff > 0.0 {
-                format!("Outperforms baseline by +{best_diff:.2} on held-out olympiad proofs.")
+                format!("Beats your current approach by +{best_diff:.2} on new test cases.")
             } else {
-                "Climbing toward the rule-based baseline on held-out proofs.".to_string()
+                "Climbing toward your current approach on new test cases.".to_string()
             },
         },
         "training": {
@@ -571,7 +571,7 @@ fn handle(mut request: Request, state: &Arc<Mutex<DemoState>>) {
                             "stage": hero_stage,
                             "served": demo.serving_live && !demo.paused,
                             "summary": if finished {
-                                "Beats baseline by +2.41 on held-out theorems · serving live."
+                                "Beats your current approach by +2.41 on new test cases · serving live."
                             } else {
                                 "Training round in progress on 240 Lean 4 olympiad theorems."
                             },

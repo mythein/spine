@@ -168,7 +168,7 @@ impl StubServer {
                         },
                         "improvement": {
                             "verdict": "improved",
-                            "headline": "Outperforms your current approach on held-out scenarios.",
+                            "headline": "Beats your current approach on new test cases.",
                             "confidence": "high"
                         },
                         "serving": {
@@ -191,7 +191,7 @@ impl StubServer {
                         "auto_resume_on_update": true,
                         "idle_sleep_hours": 24,
                         "recent_activity": [
-                            {"at": "2026-12-18T08:20:00Z", "actor": "agent", "kind": "milestone", "text": "Evaluated held-out scenarios."},
+                            {"at": "2026-12-18T08:20:00Z", "actor": "agent", "kind": "milestone", "text": "Evaluated on new test cases."},
                             {"at": "2026-12-18T08:21:00Z", "actor": "system", "kind": "debug", "text": "Loaded /tmp/lanes.so on experience_runtime"}
                         ],
                         "files_count": st.exp_files.len(),
@@ -215,7 +215,7 @@ impl StubServer {
                                 {"name": "round-004", "round": 4, "step": 36, "score": -844.0, "difference": 68.0, "best": true}
                             ],
                             "events": [
-                                {"elapsed_seconds": 52.0, "kind": "eval", "message": "Eval round 1: -916.5 (-4.5 vs base) - best"},
+                                {"elapsed_seconds": 52.0, "kind": "eval", "message": "Eval round 1: -916.5 (-4.5 vs current) - best"},
                                 {"elapsed_seconds": 60.0, "kind": "debug", "message": "Adjusted lr=3e-4 with grpo"}
                             ],
                             "learned": [
@@ -1072,14 +1072,24 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
         "Training",
         "4 / 8",
         "36 / 64",
+        "Streams",
+        "Trials",
+        "Decisions",
+        "Speed",
         "12.5k",
         "54.0k",
-        "252 ep/s",
-        "-844.0 (+68.0 vs base)",
+        "252 trials/s",
+        "-844.0 (+68.0 vs current)",
         "Learned:",
         "Grouping nearby stops reduced late deliveries.",
     ] {
         assert!(table_out.contains(want), "missing {want:?}:\n{table_out}");
+    }
+    for old_jargon in ["Actors", "Rollouts", "Simulations", "Throughput", "ep/s", "vs base"] {
+        assert!(
+            !table_out.contains(old_jargon),
+            "old jargon {old_jargon:?} leaked in CLI output:\n{table_out}"
+        );
     }
     assert!(!table_out.contains("lr=1e-4"), "{table_out}");
 

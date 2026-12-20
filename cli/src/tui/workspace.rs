@@ -1325,16 +1325,16 @@ fn draw_detail(
 
         let mut stat_parts = Vec::new();
         if let Some(a) = training.actors {
-            stat_parts.push(format!("Actors {}", fmt_compact_count(a)));
+            stat_parts.push(format!("Streams {}", fmt_compact_count(a)));
         }
         if let Some(r) = training.rollouts {
-            stat_parts.push(format!("Rollouts {}", fmt_compact_count(r)));
+            stat_parts.push(format!("Trials {}", fmt_compact_count(r)));
         }
         if let Some(s) = training.simulations {
-            stat_parts.push(format!("Simulations {}", fmt_compact_count(s)));
+            stat_parts.push(format!("Decisions {}", fmt_compact_count(s)));
         }
         if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
-            stat_parts.push(format!("{} ep/s", fmt_rate(rate)));
+            stat_parts.push(format!("{} trials/s", fmt_rate(rate)));
         }
         if !stat_parts.is_empty() {
             lines.push(Line::styled(
@@ -1347,7 +1347,7 @@ fn draw_detail(
             let score = best.score.unwrap_or(0.0);
             let mut text = format!("best {}", fmt_score(score));
             if let Some(diff) = best.difference {
-                text.push_str(&format!(" ({} vs base)", fmt_signed(diff)));
+                text.push_str(&format!(" ({} vs current)", fmt_signed(diff)));
             }
             if let Some(at) = best.step.or(best.round) {
                 text.push_str(&format!(" @ {at}"));
@@ -1753,10 +1753,10 @@ mod tests {
             "Updated",
             "[ TRAINING ]",
             "round 4/8 · step 36/64",
-            "Actors 64",
-            "Rollouts 12.5k",
-            "Simulations 54.0k",
-            "best -844.0 (+68.0 vs base) @ 36",
+            "Streams 64",
+            "Trials 12.5k",
+            "Decisions 54.0k",
+            "best -844.0 (+68.0 vs current) @ 36",
             "Decomposing algebraic goals improved closure rate.",
             "watch live dashboard",
         ] {

@@ -1350,7 +1350,7 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
             push_chip(
                 &mut left2_spans,
                 &mut used_left2,
-                theme.status_chip("◆", "above base", theme.green()),
+                theme.status_chip("◆", "above current", theme.green()),
             );
         }
         if exp
@@ -1476,10 +1476,10 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
     let delta = t.best_delta();
     let (delta_val, delta_style) = match delta {
         Some(d) if d > 0.0 => (
-            format!("{} vs base", fmt_signed(d)),
+            format!("{} vs current", fmt_signed(d)),
             theme.green().add_modifier(Modifier::BOLD),
         ),
-        Some(d) => (format!("{} vs base", fmt_signed(d)), theme.amber()),
+        Some(d) => (format!("{} vs current", fmt_signed(d)), theme.amber()),
         None => ("—".to_string(), theme.dim()),
     };
     let iter_val = match (t.step, t.total_steps) {
@@ -1494,7 +1494,7 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
     let iter_sub = t
         .episodes
         .map(|e| format!("{} eps", fmt_compact_count(e)))
-        .or_else(|| t.rollouts.map(|r| format!("{} roll", fmt_compact_count(r))));
+        .or_else(|| t.rollouts.map(|r| format!("{} trials", fmt_compact_count(r))));
 
     let (fifth_label, fifth_val, fifth_style) = if serving_live {
         if let Some(ms) = serving_latency {
@@ -1515,8 +1515,8 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
             ("ETA", fmt_duration_compact(eta), theme.ink())
         } else if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
             (
-                "THROUGHPUT",
-                format!("{} ep/s", fmt_rate(rate)),
+                "SPEED",
+                format!("{} trials/s", fmt_rate(rate)),
                 theme.ink(),
             )
         } else {
@@ -1524,8 +1524,8 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         }
     } else if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
         (
-            "THROUGHPUT",
-            format!("{} ep/s", fmt_rate(rate)),
+            "SPEED",
+            format!("{} trials/s", fmt_rate(rate)),
             theme.ink(),
         )
     } else {
@@ -1540,7 +1540,7 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
                 Span::styled(best_val, theme.bold()),
             ],
             vec![
-                Span::styled("BASE ", theme.dim()),
+                Span::styled("CURRENT ", theme.dim()),
                 Span::styled(base_val, theme.amber()),
             ],
             vec![Span::styled(delta_val, delta_style)],
@@ -1624,8 +1624,8 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
                 None => vec![Span::styled(best_val, theme.bold())],
             },
         ),
-        ("BASELINE", vec![Span::styled(base_val, theme.amber())]),
-        ("VS BASELINE", vec![Span::styled(delta_val, delta_style)]),
+        ("CURRENT", vec![Span::styled(base_val, theme.amber())]),
+        ("VS CURRENT", vec![Span::styled(delta_val, delta_style)]),
         (
             if t.step.is_some() {
                 "ITERATION"
@@ -1735,7 +1735,7 @@ fn draw_progress_bars(
         {
             right1_spans.push(Span::raw("   "));
             right1_spans.push(Span::styled(fmt_rate(rate), theme.ink()));
-            right1_spans.push(Span::styled(" ep/s", theme.faint()));
+            right1_spans.push(Span::styled(" trials/s", theme.faint()));
         }
         if !state.is_finished() {
             if let Some(eta) = training.and_then(|t| t.eta_seconds).filter(|e| *e > 0.0) {
@@ -1785,26 +1785,26 @@ fn draw_stats_row(frame: &mut Frame, state: &WatchState, area: Rect, theme: &The
         }
         if let Some(actors) = t.actors {
             parts.push(vec![
-                Span::styled("Actors ", theme.dim()),
+                Span::styled("Streams ", theme.dim()),
                 Span::styled(fmt_compact_count(actors), theme.ink()),
             ]);
         }
         if let Some(rollouts) = t.rollouts {
             parts.push(vec![
-                Span::styled("Rollouts ", theme.dim()),
+                Span::styled("Trials ", theme.dim()),
                 Span::styled(fmt_compact_count(rollouts), theme.ink()),
             ]);
         }
         if let Some(sims) = t.simulations {
             parts.push(vec![
-                Span::styled("Simulations ", theme.dim()),
+                Span::styled("Decisions ", theme.dim()),
                 Span::styled(fmt_compact_count(sims), theme.ink()),
             ]);
         }
         if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
             parts.push(vec![
                 Span::styled(fmt_rate(rate), theme.ink()),
-                Span::styled(" ep/s", theme.dim()),
+                Span::styled(" trials/s", theme.dim()),
             ]);
         }
         if !state.is_finished() {
@@ -2098,7 +2098,7 @@ fn draw_score_chart(
 
     // Inline `BASELINE <val>` label avoiding policy curve and markers.
     if let (Some(base), Some(bpy)) = (baseline_val, base_py) {
-        let tag = format!(" BASELINE {} ", fmt_score(base));
+        let tag = format!(" CURRENT {} ", fmt_score(base));
         canvas.draw_label_right_avoiding(bpy / 4, &tag, theme.amber());
     }
 
@@ -2426,7 +2426,7 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
     if superhuman && base.is_some() {
         let spans = vec![
             Span::styled("░ ", theme.fill_above()),
-            Span::styled("above base", theme.green()),
+            Span::styled("above current", theme.green()),
         ];
         let w = spans.iter().map(|s| width(&s.content)).sum();
         items.push(Item {
@@ -2451,7 +2451,7 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
     if let Some(val) = base {
         let spans = vec![
             Span::styled("┄ ", theme.amber()),
-            Span::styled("base ", theme.faint()),
+            Span::styled("current ", theme.faint()),
             Span::styled(fmt_score(val), theme.faint()),
         ];
         let w = spans.iter().map(|s| width(&s.content)).sum();
@@ -2469,7 +2469,7 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
         ];
         if let Some(d) = diff {
             spans.push(Span::styled(
-                format!(" ({} vs base)", fmt_signed(d)),
+                format!(" ({} vs current)", fmt_signed(d)),
                 if d > 0.0 {
                     theme.green()
                 } else {
@@ -2657,9 +2657,9 @@ fn detect_mini_strip(
             0.0
         };
         return Some(MiniStrip {
-            label: "ep/s",
+            label: "trials/s",
             points: eps_pts,
-            right_label: format!("{} ep/s", fmt_rate(latest)),
+            right_label: format!("{} trials/s", fmt_rate(latest)),
             floor,
         });
     }
@@ -2794,7 +2794,7 @@ fn draw_checkpoints_box(frame: &mut Frame, state: &WatchState, area: Rect, theme
     let show_diff = inner.width >= 26 && ckpts.iter().any(|c| c.difference.is_some());
     let mut lines = Vec::new();
     let header = if show_diff {
-        format!(" {:>5}  {:>8}  {:>8}", "iter", "score", "vs base")
+        format!(" {:>5}  {:>8}  {:>10}", "iter", "score", "vs current")
     } else {
         format!(" {:>6}  {:>9}", "iter", "score")
     };
@@ -3451,7 +3451,7 @@ fn build_logs_lines(state: &WatchState, room: usize, theme: &Theme) -> Vec<Line<
                 let score = c.score.map(fmt_score).unwrap_or_else(|| "-".into());
                 let diff = c
                     .difference
-                    .map(|d| format!(" ({} vs base)", fmt_signed(d)))
+                    .map(|d| format!(" ({} vs current)", fmt_signed(d)))
                     .unwrap_or_default();
                 let mut spans = vec![
                     Span::raw("   "),
@@ -3917,19 +3917,19 @@ mod tests {
             "VERIFY",
             "TRAIN",
             "SERVE",
-            "ABOVE BASE",
+            "ABOVE CURRENT",
             "BEST SCORE",
-            "BASELINE",
+            "CURRENT",
             "36 / 64",
-            "Actors 64",
-            "Rollouts 12.5k",
-            "Simulations 54.0k",
-            "252 ep/s",
+            "Streams 64",
+            "Trials 12.5k",
+            "Decisions 54.0k",
+            "252 trials/s",
             "ETA 2m 48s",
             "LEARNING CURVE",
             "policy -844.0",
-            "best -844.0 (+68.0 vs base) @ 36",
-            "BASELINE -912.0",
+            "best -844.0 (+68.0 vs current) @ 36",
+            "CURRENT -912.0",
             "◆",
             "SAVED VERSIONS",
             "EVENTS",
@@ -3996,12 +3996,12 @@ mod tests {
 
         let wide = render(&state, 120, 32);
         for want in [
-            "ABOVE BASE",
-            "VS BASELINE",
+            "ABOVE CURRENT",
+            "VS CURRENT",
             "SERVING LATENCY",
             "0.14 ms",
-            "+2.41 vs base",
-            "BASELINE 1.84",
+            "+2.41 vs current",
+            "CURRENT 1.84",
             "◆",
             "◉",
             "165.9k eps",
@@ -4016,7 +4016,7 @@ mod tests {
         // Verify compact 80x24 renders cleanly without panic or overflow.
         let compact = render(&state, 80, 24);
         assert!(compact.contains("LEARNING CURVE"), "{compact}");
-        assert!(compact.contains("+2.41 vs base"), "{compact}");
+        assert!(compact.contains("+2.41 vs current"), "{compact}");
         assert!(compact.contains("0.14 ms"), "{compact}");
         for line in compact.lines() {
             assert!(

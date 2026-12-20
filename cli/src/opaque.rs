@@ -494,7 +494,7 @@ fn sanitize_project_experience_brief(raw: &Value) -> Option<Value> {
     let summary = sanitize_text(
         obj.get("summary").and_then(Value::as_str),
         default_summary_for_stage(stage),
-        300,
+        500,
         false,
     );
     let mut clean = Map::new();
@@ -572,7 +572,7 @@ pub(crate) fn sanitize_experience_summary(raw: &Value) -> Value {
     let summary = sanitize_text(
         obj.get("summary").and_then(Value::as_str),
         default_summary_for_stage(stage),
-        300,
+        500,
         false,
     );
     let mut clean = Map::new();
@@ -641,7 +641,7 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
     let summary = sanitize_text(
         obj.get("summary").and_then(Value::as_str),
         default_summary_for_stage(stage),
-        300,
+        500,
         false,
     );
     let mut clean = Map::new();
@@ -697,11 +697,11 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
                 .filter(|c| matches!(*c, "high" | "moderate" | "low"))
                 .unwrap_or("moderate");
             let fallback = match verdict {
-                "improved" => "Outperforms your current approach on held-out scenarios.",
+                "improved" => "Beats your current approach on new test cases.",
                 "no_measurable_gain" => {
-                    "Did not outperform your current approach on held-out scenarios yet."
+                    "Has not beaten your current approach on new test cases yet."
                 }
-                _ => "Results were inconclusive on held-out scenarios; more context or data may help.",
+                _ => "Results on new test cases are too close to call; more context or data may help.",
             };
             let headline = sanitize_text(
                 imp.get("headline").and_then(Value::as_str),
@@ -1381,7 +1381,7 @@ pub(crate) fn sanitize_experience_update_response(raw: &Value) -> Value {
     let summary = sanitize_text(
         obj.get("summary").and_then(Value::as_str),
         default_summary_for_stage(stage),
-        300,
+        500,
         false,
     );
     let mut clean = Map::new();
@@ -1864,7 +1864,8 @@ mod tests {
         for safe in [
             "Training is underway and improving against your current approach.",
             "Ready and live.",
-            "Outperforms your current approach on held-out scenarios.",
+            "Beats your current approach on new test cases.",
+            "Bu istek serbest metin ve Python kodu yazmayı gerektiriyor; şu an yalnızca verilen kayıt ve verilerden doğrudan seçim veya karar üreten işler destekleniyor.",
             "When two orders share a deadline, should fragile orders go first?",
             "Order 2/3 of the stock before 18:00.",
             "This model currently supports the standard latency tier only.",

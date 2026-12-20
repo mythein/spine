@@ -1480,16 +1480,16 @@ fn show_status(status: &Value, format: Format) {
             tview.property("Episodes", fmt_compact_count(episodes));
         }
         if let Some(actors) = training.actors {
-            tview.property("Actors", fmt_compact_count(actors));
+            tview.property("Streams", fmt_compact_count(actors));
         }
         if let Some(rollouts) = training.rollouts {
-            tview.property("Rollouts", fmt_compact_count(rollouts));
+            tview.property("Trials", fmt_compact_count(rollouts));
         }
         if let Some(sims) = training.simulations {
-            tview.property("Simulations", fmt_compact_count(sims));
+            tview.property("Decisions", fmt_compact_count(sims));
         }
         if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
-            tview.property("Throughput", format!("{} ep/s", fmt_rate(rate)));
+            tview.property("Speed", format!("{} trials/s", fmt_rate(rate)));
         }
         if let Some(elapsed) = training.elapsed_seconds {
             tview.property("Elapsed", fmt_duration_compact(elapsed));
@@ -1504,7 +1504,7 @@ fn show_status(status: &Value, format: Format) {
             let score = best.score.unwrap_or(0.0);
             let mut text = fmt_score(score);
             if let Some(diff) = best.difference {
-                text.push_str(&format!(" ({} vs base)", fmt_signed(diff)));
+                text.push_str(&format!(" ({} vs current)", fmt_signed(diff)));
             }
             if let Some(step) = best.step {
                 text.push_str(&format!(" @ step {step}"));

@@ -335,7 +335,7 @@ mod showcase_export {
             events.push(json!({
                 "elapsed_seconds": 124.0,
                 "kind": "eval",
-                "message": "Eval round 3: crossed 1.84 baseline · ahead of baseline",
+                "message": "Eval round 3: crossed 1.84 current approach · ahead of current",
             }));
         }
         if step >= 48 {
@@ -343,7 +343,7 @@ mod showcase_export {
             events.push(json!({
                 "elapsed_seconds": 250.0,
                 "kind": "eval",
-                "message": format!("Eval round 6: {score_at_48:.2} (+{d48:.2} vs base) · new best"),
+                "message": format!("Eval round 6: {score_at_48:.2} (+{d48:.2} vs current) · new best"),
             }));
         }
         if step >= 80 {
@@ -351,7 +351,7 @@ mod showcase_export {
             events.push(json!({
                 "elapsed_seconds": 416.0,
                 "kind": "eval",
-                "message": format!("Eval round 10: {score_at_80:.2} (+{d80:.2} vs base) · new best"),
+                "message": format!("Eval round 10: {score_at_80:.2} (+{d80:.2} vs current) · new best"),
             }));
         }
         let best_diff = ((best_score - base) * 100.0).round() / 100.0;
@@ -359,7 +359,7 @@ mod showcase_export {
             events.push(json!({
                 "elapsed_seconds": 502.0,
                 "kind": "stage",
-                "message": format!("Held-out eval (+{best_diff:.2} vs base) · serving live at 0.14 ms"),
+                "message": format!("New test cases (+{best_diff:.2} vs current) · serving live at 0.14 ms"),
             }));
         }
 
@@ -384,7 +384,7 @@ mod showcase_export {
             "stage": if finished { "ready" } else { "training" },
             "progress_percent": pct,
             "summary": if finished {
-                format!("Beats rule-based baseline by +{best_diff:.2} on held-out theorems and serves live at 0.14 ms.")
+                format!("Beats your current approach by +{best_diff:.2} on new test cases and serves live at 0.14 ms.")
             } else {
                 "Training round in progress on 240 Lean 4 olympiad theorems.".to_string()
             },
@@ -398,7 +398,7 @@ mod showcase_export {
             },
             "improvement": {
                 "verdict": "improved",
-                "headline": format!("Outperforms baseline by +{best_diff:.2} on held-out olympiad proofs."),
+                "headline": format!("Beats your current approach by +{best_diff:.2} on new test cases."),
             },
             "training": {
                 "round": round,
