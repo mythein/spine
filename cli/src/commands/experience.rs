@@ -32,7 +32,7 @@ use crate::opaque::{
     validate_session_id, MAX_EXPERIENCE_FILES, MCP_MAX_LOCAL_FILE_BYTES,
 };
 use crate::output::{
-    cell, eyebrow, format_size, format_time, note, object_rows, out, print_json, status_chip,
+    cell, eyebrow, format_size, format_time, note, object_rows, out, print_json, show, status_chip,
     Format, TableView,
 };
 use crate::tui::{
@@ -1322,17 +1322,17 @@ fn show_status(status: &Value, format: Format) {
         .as_ref()
         .is_some_and(|t| t.best_delta().is_some_and(|d| d > 0.0) || t.beats_baseline == Some(true))
     {
-        header_chips.push(status_chip("◆", "above base"));
+        header_chips.push(status_chip("◆", "above current"));
     }
     if serving_live {
         header_chips.push(status_chip("▪", "serving live"));
     }
-    out(format!(
+    show(&format!(
         "{}  {}",
         eyebrow(&cell(status.get("name"), "Experience")),
         header_chips.join(" ")
     ));
-    out(plain_stage_rail(
+    show(&plain_stage_rail(
         &stage,
         status.get("progress_percent").and_then(Value::as_u64),
         serving_live,
@@ -1476,14 +1476,11 @@ fn show_status(status: &Value, format: Format) {
         } else if let Some(s) = training.step {
             tview.property("Step", s.to_string());
         }
-        if let Some(episodes) = training.episodes {
-            tview.property("Episodes", fmt_compact_count(episodes));
-        }
         if let Some(actors) = training.actors {
             tview.property("Streams", fmt_compact_count(actors));
         }
-        if let Some(rollouts) = training.rollouts {
-            tview.property("Trials", fmt_compact_count(rollouts));
+        if let Some(trials) = training.episodes.or(training.rollouts) {
+            tview.property("Trials", fmt_compact_count(trials));
         }
         if let Some(sims) = training.simulations {
             tview.property("Decisions", fmt_compact_count(sims));

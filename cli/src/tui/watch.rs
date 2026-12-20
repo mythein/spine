@@ -20,6 +20,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::board::{self, Figure};
 use super::theme::Theme;
 use crate::commands::format::{
     finished, percent, sanitize_run, stage_label as run_stage_label, status_label,
@@ -1087,7 +1088,7 @@ fn draw_training_dashboard(
     let telemetry_h: u16 = if !has_telemetry {
         0
     } else if area.width >= 76 && area.height >= 26 {
-        3
+        4
     } else {
         1
     };
@@ -1493,8 +1494,11 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
     };
     let iter_sub = t
         .episodes
-        .map(|e| format!("{} eps", fmt_compact_count(e)))
-        .or_else(|| t.rollouts.map(|r| format!("{} trials", fmt_compact_count(r))));
+        .map(|e| format!("{} trials", fmt_compact_count(e)))
+        .or_else(|| {
+            t.rollouts
+                .map(|r| format!("{} trials", fmt_compact_count(r)))
+        });
 
     let (fifth_label, fifth_val, fifth_style) = if serving_live {
         if let Some(ms) = serving_latency {
@@ -1514,25 +1518,17 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         if let Some(eta) = t.eta_seconds.filter(|e| *e > 0.0) {
             ("ETA", fmt_duration_compact(eta), theme.ink())
         } else if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
-            (
-                "SPEED",
-                format!("{} trials/s", fmt_rate(rate)),
-                theme.ink(),
-            )
+            ("SPEED", format!("{} trials/s", fmt_rate(rate)), theme.ink())
         } else {
             ("STATUS", "TRAINING".to_string(), theme.accent())
         }
     } else if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
-        (
-            "SPEED",
-            format!("{} trials/s", fmt_rate(rate)),
-            theme.ink(),
-        )
+        ("SPEED", format!("{} trials/s", fmt_rate(rate)), theme.ink())
     } else {
         ("SERVING", "OFF".to_string(), theme.dim())
     };
 
-    if area.height < 3 || area.width < 76 {
+    if area.height < 4 || area.width < 76 {
         // Compact single-row telemetry strip for narrow/short terminals.
         let mut parts: Vec<Vec<Span<'static>>> = vec![
             vec![
@@ -1567,46 +1563,6 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
-
-    let [rule_row, label_row, val_row] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-
-    let cols = Layout::horizontal([
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-    ])
-    .split(label_row);
-    let val_cols = Layout::horizontal([
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-    ])
-    .split(val_row);
-
-    // Top hairline rule with vertical column registration ticks (`┬`).
-    let mut rule_chars = vec!['─'; area.width as usize];
-    for c in cols.iter().skip(1) {
-        let rel = c.x.saturating_sub(rule_row.x) as usize;
-        if let Some(slot) = rule_chars.get_mut(rel) {
-            *slot = '┬';
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            rule_chars.into_iter().collect::<String>(),
-            theme.border(),
-        )),
-        rule_row,
-    );
 
     let best_at = t
         .best
@@ -1643,35 +1599,8 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         (fifth_label, vec![Span::styled(fifth_val, fifth_style)]),
     ];
 
-    for (idx, (label, val_spans)) in cells.into_iter().enumerate() {
-        let l_rect = cols[idx];
-        let v_rect = val_cols[idx];
-        let sep = if idx == 0 { "" } else { "│ " };
-        let l_room = (l_rect.width as usize).saturating_sub(width(sep) + 1);
-        let l_line = Line::from(vec![
-            Span::styled(sep, theme.border()),
-            Span::styled(clip(label, l_room), theme.dim()),
-        ]);
-        frame.render_widget(Paragraph::new(l_line), l_rect);
-
-        let v_room = (v_rect.width as usize).saturating_sub(width(sep) + 1);
-        let mut out_spans = vec![Span::styled(sep, theme.border())];
-        let mut used = 0usize;
-        for sp in val_spans {
-            if used >= v_room {
-                break;
-            }
-            let sw = width(&sp.content);
-            if used + sw <= v_room {
-                used += sw;
-                out_spans.push(sp);
-            } else {
-                out_spans.push(Span::styled(clip(&sp.content, v_room - used), sp.style));
-                break;
-            }
-        }
-        frame.render_widget(Paragraph::new(Line::from(out_spans)), v_rect);
-    }
+    let figures = cells.map(|(label, value)| Figure::of(label, value));
+    board::draw(frame, &figures, area, theme);
 }
 
 fn draw_progress_bars(
@@ -1777,22 +1706,16 @@ fn draw_stats_row(frame: &mut Frame, state: &WatchState, area: Rect, theme: &The
                 ),
             ]);
         }
-        if let Some(episodes) = t.episodes {
-            parts.push(vec![
-                Span::styled("Episodes ", theme.dim()),
-                Span::styled(fmt_compact_count(episodes), theme.ink()),
-            ]);
-        }
         if let Some(actors) = t.actors {
             parts.push(vec![
                 Span::styled("Streams ", theme.dim()),
                 Span::styled(fmt_compact_count(actors), theme.ink()),
             ]);
         }
-        if let Some(rollouts) = t.rollouts {
+        if let Some(trials) = t.episodes.or(t.rollouts) {
             parts.push(vec![
                 Span::styled("Trials ", theme.dim()),
-                Span::styled(fmt_compact_count(rollouts), theme.ink()),
+                Span::styled(fmt_compact_count(trials), theme.ink()),
             ]);
         }
         if let Some(sims) = t.simulations {
@@ -2657,7 +2580,7 @@ fn detect_mini_strip(
             0.0
         };
         return Some(MiniStrip {
-            label: "trials/s",
+            label: "speed",
             points: eps_pts,
             right_label: format!("{} trials/s", fmt_rate(latest)),
             floor,
@@ -2696,7 +2619,9 @@ fn draw_mini_strip(
     theme: &Theme,
 ) {
     let right_w = width(&strip.right_label);
-    let bar_cols = plot_cols.saturating_sub(right_w + 2);
+    let actual_left_w = 1 + label_w.max(width(strip.label)) + 2;
+    let avail_cols = (area.width as usize).saturating_sub(actual_left_w);
+    let bar_cols = plot_cols.min(avail_cols).saturating_sub(right_w + 2);
     if bar_cols < 4 {
         return;
     }
@@ -4004,10 +3929,14 @@ mod tests {
             "CURRENT 1.84",
             "◆",
             "◉",
-            "165.9k eps",
+            "165.9k trials",
         ] {
             assert!(wide.contains(want), "missing {want:?} in wide:\n{wide}");
         }
+        assert!(
+            !wide.contains("Episodes") && !wide.contains(" eps"),
+            "old episode jargon should not appear in wide watch:\n{wide}"
+        );
         assert!(
             !wide.to_lowercase().contains("superhuman"),
             "superhuman label should not appear in wide watch:\n{wide}"

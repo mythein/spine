@@ -10,6 +10,7 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, ConsentState, Item, Screen, SignIn, Stage, Tone, SIGN_IN_CHOICES};
+use super::board::{self, Figure, Rows, Top};
 use super::lists::{self, Table};
 use super::logo;
 use super::palette::COMMANDS;
@@ -57,7 +58,7 @@ fn spinner(app: &App) -> &'static str {
     spinner_frame(app.born)
 }
 
-fn width(text: &str) -> usize {
+pub(super) fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
@@ -518,9 +519,12 @@ fn top_bar(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
 }
 
 /// `text` cut to `room` cells, with an ellipsis when it was longer.
-fn clip(text: &str, room: usize) -> String {
+pub(super) fn clip(text: &str, room: usize) -> String {
     if width(text) <= room {
         return text.to_string();
+    }
+    if room == 0 {
+        return String::new();
     }
     let mut out = String::new();
     let mut used = 0;
@@ -537,7 +541,7 @@ fn clip(text: &str, room: usize) -> String {
 }
 
 /// Spans padded with spaces to exactly `room` cells (they are cut first if wider).
-fn fill(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
+pub(super) fn fill(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     let mut used = 0;
     for span in spans {
@@ -619,101 +623,69 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
 
     let border = theme.border();
     let tag = format!(" [ SPINE {} ] ", app.version);
-    let top_fill = inner.saturating_sub(width(&tag) + 2);
     let mut lines = vec![if inner >= width(&tag) + 4 {
         Line::from(vec![
             Span::styled("┌─", border),
             Span::styled(" [ ", theme.dim()),
             Span::styled(format!("SPINE {}", app.version), theme.faint()),
             Span::styled(" ] ", theme.dim()),
-            Span::styled(format!("{}┐", "─".repeat(top_fill)), border),
+            Span::styled(format!("{}┐", "─".repeat(inner - width(&tag) - 1)), border),
         ])
     } else {
         Line::styled(format!("┌{}┐", "─".repeat(inner)), border)
     }];
-
-    if two_col {
-        let divider_w = 5; // "  │  "
-        let usable = inner.saturating_sub(4 + divider_w);
-        let left_w = (usable * 48 / 100).max(24);
-        let right_w = usable.saturating_sub(left_w);
-
-        let left_rows: Vec<Vec<Span<'static>>> = vec![
-            vec![
-                Span::styled("Spine", theme.bold()),
-                Span::styled(format!(" {}", app.version), theme.dim()),
-            ],
-            vec![],
-            vec![Span::styled(
-                greeting,
-                theme.accent().add_modifier(Modifier::BOLD),
-            )],
-            vec![Span::styled(clip(&under, left_w), theme.faint())],
-            summary(app, theme),
-        ];
-
-        let mut right_rows: Vec<Vec<Span<'static>>> = Vec::with_capacity(shortcuts.len());
-        for (name, key) in shortcuts {
-            let gap = right_w.saturating_sub(width(name) + width(key)).max(1);
-            right_rows.push(vec![
-                Span::styled(name.to_string(), theme.ink()),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(key.to_string(), theme.faint()),
-            ]);
-        }
-
-        let body_rows = left_rows.len().max(right_rows.len());
-        let left_top = body_rows.saturating_sub(left_rows.len()) / 2;
-        let right_top = body_rows.saturating_sub(right_rows.len()) / 2;
-
-        // Top and bottom padding rows for crisp card breathing room
-        lines.push(Line::from(vec![
+    let blank = || {
+        Line::from(vec![
             Span::styled("│", border),
             Span::raw(" ".repeat(inner)),
             Span::styled("│", border),
-        ]));
-        for row in 0..body_rows {
-            let left_cell = row
-                .checked_sub(left_top)
-                .and_then(|i| left_rows.get(i))
-                .cloned()
-                .unwrap_or_default();
-            let right_cell = row
-                .checked_sub(right_top)
-                .and_then(|i| right_rows.get(i))
-                .cloned()
-                .unwrap_or_default();
+        ])
+    };
 
+    let greeting = vec![
+        vec![Span::styled(
+            greeting,
+            theme.accent().add_modifier(Modifier::BOLD),
+        )],
+        vec![Span::styled(
+            clip(&under, inner.saturating_sub(4)),
+            theme.faint(),
+        )],
+    ];
+    // The line between the two columns meets the figures below it.
+    let mut divider = None;
+    if two_col {
+        let usable = inner.saturating_sub(4 + 5); // "  │  "
+        let left_w = (usable * 48 / 100).max(24);
+        let right_w = usable.saturating_sub(left_w);
+        divider = Some(1 + 2 + left_w + 2);
+        let left_top = shortcuts.len().saturating_sub(greeting.len()) / 2;
+        for (row, (name, key)) in shortcuts.iter().enumerate() {
+            let left = row
+                .checked_sub(left_top)
+                .and_then(|at| greeting.get(at))
+                .cloned()
+                .unwrap_or_default();
+            let gap = right_w.saturating_sub(width(name) + width(key)).max(1);
             let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
-            spans.extend(fill(left_cell, left_w));
+            spans.extend(fill(left, left_w));
             spans.push(Span::styled("  │  ", border));
-            spans.extend(fill(right_cell, right_w));
+            spans.extend(fill(
+                vec![
+                    Span::styled(name.to_string(), theme.ink()),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(key.to_string(), theme.faint()),
+                ],
+                right_w,
+            ));
             spans.push(Span::raw("  "));
             spans.push(Span::styled("│", border));
             lines.push(Line::from(spans));
         }
-        lines.push(Line::from(vec![
-            Span::styled("│", border),
-            Span::raw(" ".repeat(inner)),
-            Span::styled("│", border),
-        ]));
     } else {
         let text_w = inner.saturating_sub(4);
-        let mut text: Vec<Vec<Span<'static>>> = vec![
-            vec![],
-            vec![
-                Span::styled("Spine", theme.bold()),
-                Span::styled(format!(" {}", app.version), theme.dim()),
-            ],
-            vec![],
-            vec![Span::styled(
-                greeting,
-                theme.accent().add_modifier(Modifier::BOLD),
-            )],
-            vec![Span::styled(clip(&under, text_w), theme.faint())],
-            summary(app, theme),
-            vec![],
-        ];
+        let mut text = greeting;
+        text.push(Vec::new());
         for (name, key) in shortcuts {
             let gap = text_w.saturating_sub(width(name) + width(key)).max(1);
             text.push(vec![
@@ -722,7 +694,7 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
                 Span::styled(key.to_string(), theme.faint()),
             ]);
         }
-        text.push(vec![]);
+        lines.push(blank());
         for row in text {
             let mut spans = vec![Span::styled("│", border), Span::raw("  ")];
             spans.extend(fill(row, text_w));
@@ -730,10 +702,47 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
             spans.push(Span::styled("│", border));
             lines.push(Line::from(spans));
         }
+        lines.push(blank());
     }
 
-    lines.push(Line::styled(format!("└{}┘", "─".repeat(inner)), border));
+    let figures = board::grid(
+        &account_figures(app, theme),
+        card,
+        Rows::Short,
+        Top::Under(divider),
+        theme,
+    );
+    if figures.is_empty() {
+        let mut foot: Vec<char> = "─".repeat(inner).chars().collect();
+        if let Some(slot) = divider.and_then(|at| foot.get_mut(at - 1)) {
+            *slot = '┴';
+        }
+        let foot: String = foot.into_iter().collect();
+        lines.push(Line::styled(format!("└{foot}┘"), border));
+    } else {
+        lines.extend(figures);
+    }
+    if let (Some(at), Some(head)) = (divider, lines.first_mut()) {
+        join_down(head, at);
+    }
     lines
+}
+
+/// Opens the top line of a card at `at`, where the line between its columns starts.
+fn join_down(head: &mut Line<'static>, at: usize) {
+    let mut seen = 0;
+    for span in &mut head.spans {
+        let marks: Vec<char> = span.content.chars().collect();
+        if at < seen + marks.len() {
+            if marks[at - seen] == '─' {
+                let mut marks = marks;
+                marks[at - seen] = '┬';
+                span.content = marks.into_iter().collect::<String>().into();
+            }
+            return;
+        }
+        seen += marks.len();
+    }
 }
 
 /// Lines of `text` no wider than `room` cells, broken at a space where one is near.
@@ -825,7 +834,13 @@ pub fn transcript_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'stat
                     .enumerate()
                 {
                     let _ = index;
-                    lines.push(Line::from(vec![Span::raw("  "), Span::styled(part, style)]));
+                    let mut spans = vec![Span::raw("  ")];
+                    if *tone == Tone::Out {
+                        spans.extend(board::dress(&part, theme).spans);
+                    } else {
+                        spans.push(Span::styled(part, style));
+                    }
+                    lines.push(Line::from(spans));
                 }
             }
             Item::Follow {
@@ -885,7 +900,10 @@ fn follow_lines(
         };
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("● ", colour),
+            Span::styled(
+                format!("{} ", board::state_sign(label).unwrap_or('▪')),
+                colour,
+            ),
             Span::styled(label.to_string(), theme.bold()),
         ]));
         let summary = exp
@@ -1231,43 +1249,40 @@ fn footer_bar(frame: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     );
 }
 
-/// `2 projects · 3 experiences · 1 live`, when the account could be read.
-fn summary(app: &App, theme: &Theme) -> Vec<Span<'static>> {
+/// The account in figures. What could not be read is left out, never shown as nothing.
+fn account_figures(app: &App, theme: &Theme) -> Vec<Figure> {
     let Some(profile) = &app.profile else {
         return Vec::new();
     };
-    let mut spans = Vec::new();
-    let parts = [
-        (profile.projects, "project", "projects"),
-        (profile.experiences, "experience", "experiences"),
-        (profile.experiences_live, "live", "live"),
-    ];
-    for (count, one, many) in parts {
-        let Some(count) = count else { continue };
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", theme.dim()));
-        }
-        spans.push(Span::styled(count.to_string(), theme.ink()));
-        spans.push(Span::styled(
-            format!(" {}", if count == 1 { one } else { many }),
-            theme.faint(),
-        ));
-    }
-    if let Some(n) = profile.experiences_learning.filter(|n| *n > 0) {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", theme.dim()));
-        }
-        spans.push(Span::styled(n.to_string(), theme.accent()));
-        spans.push(Span::styled(" training", theme.faint()));
-    }
-    if let Some(n) = profile.experiences_needs_input.filter(|n| *n > 0) {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", theme.dim()));
-        }
-        spans.push(Span::styled(n.to_string(), theme.amber()));
-        spans.push(Span::styled(" needs input", theme.faint()));
-    }
-    spans
+    let tone = |count: usize, some: Style| if count > 0 { some } else { theme.dim() };
+    [
+        ("Projects", profile.projects, theme.ink(), 3),
+        ("Experiences", profile.experiences, theme.ink(), 2),
+        ("Live", profile.experiences_live, theme.green(), 0),
+        ("Learning", profile.experiences_learning, theme.accent(), 0),
+        (
+            "Needs input",
+            profile.experiences_needs_input,
+            theme.amber(),
+            0,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, count, style, rank)| {
+        let count = count?;
+        let waits = label == "Needs input" && count > 0;
+        let value = if waits {
+            format!("◇ {count}")
+        } else {
+            count.to_string()
+        };
+        Some(
+            Figure::new(label, value, tone(count, style))
+                .alert(waits)
+                .rank(rank),
+        )
+    })
+    .collect()
 }
 
 fn tone_style(tone: lists::Tone, theme: &Theme) -> Style {
@@ -1288,16 +1303,17 @@ fn cell_width(cell: &lists::Cell) -> usize {
     }
 }
 
-/// A list as aligned columns: the count, a quiet header, then one row each.
+/// A list as a card: the count in its frame, a quiet header, then one row each.
 fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme: &Theme) {
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled(table.title.clone(), theme.faint()),
-    ]));
     if table.rows.is_empty() {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(table.title.clone(), theme.faint()),
+        ]));
         return;
     }
-    lines.push(Line::raw(""));
+    // The frame and a space inside it, on both sides.
+    let room = room.saturating_sub(4);
     const GAP: usize = 3;
     let mut widths: Vec<usize> = table
         .columns
@@ -1330,7 +1346,20 @@ fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme
             None => break,
         }
     }
-    let mut header = vec![Span::raw("  ")];
+    let title = format!("[ {} ]", table.title.to_ascii_uppercase());
+    let inside = total(&widths).min(room).max(width(&title) + 2);
+    let framed = |cells: Vec<Span<'static>>| {
+        let mut spans = vec![Span::raw("  "), Span::styled("│ ", theme.border())];
+        spans.extend(fill(cells, inside));
+        spans.push(Span::styled(" │", theme.border()));
+        Line::from(spans)
+    };
+    let mut top = vec![Span::raw("  ")];
+    let rule = "─".repeat(inside.saturating_sub(width(&title) + 1));
+    top.extend(board::dress(&format!("┌─ {title} {rule}┐"), theme).spans);
+    lines.push(Line::from(top));
+
+    let mut header = Vec::new();
     for (at, name) in table.columns.iter().enumerate() {
         let pad = if at + 1 < widths.len() {
             widths[at] - width(name).min(widths[at]) + GAP
@@ -1346,14 +1375,13 @@ fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme
             theme.dim(),
         ));
     }
-    lines.push(Line::from(header));
-    let rule_w = total(&widths).min(room);
+    lines.push(framed(header));
     lines.push(Line::from(vec![
         Span::raw("  "),
-        Span::styled("─".repeat(rule_w), theme.border()),
+        Span::styled(format!("├{}┤", "─".repeat(inside + 2)), theme.border()),
     ]));
     for row in &table.rows {
-        let mut spans = vec![Span::raw("  ")];
+        let mut spans = Vec::new();
         for (at, cell) in row.iter().enumerate() {
             let w = widths[at];
             let used = match cell {
@@ -1366,7 +1394,8 @@ fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme
                 lists::Cell::Status(text, tone) => {
                     let text = clip(text, w.saturating_sub(2));
                     let used = 2 + width(&text);
-                    spans.push(Span::styled("▪ ", tone_style(*tone, theme)));
+                    let sign = board::state_sign(&text).unwrap_or('▪');
+                    spans.push(Span::styled(format!("{sign} "), tone_style(*tone, theme)));
                     spans.push(Span::styled(text, theme.ink()));
                     used
                 }
@@ -1375,8 +1404,12 @@ fn table_lines(lines: &mut Vec<Line<'static>>, table: &Table, room: usize, theme
                 spans.push(Span::raw(" ".repeat(w.saturating_sub(used) + GAP)));
             }
         }
-        lines.push(Line::from(spans));
+        lines.push(framed(spans));
     }
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(format!("└{}┘", "─".repeat(inside + 2)), theme.border()),
+    ]));
 }
 
 #[cfg(test)]

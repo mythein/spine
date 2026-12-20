@@ -8,9 +8,10 @@ use crate::error::Result;
 use crate::http::ApiError;
 use crate::opaque::sanitize_token_usage;
 use crate::output::{
-    format_relative_time, format_short_utc, format_tokens_compact, format_tokens_exact, out,
-    print_json, Format, TableView,
+    eyebrow, format_relative_time, format_short_utc, format_tokens_compact, format_tokens_exact,
+    out, print_json, room_for_people, show, Format, TableView,
 };
+use crate::tui::{fits, grid, Figure, Rows, Theme, Top};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenUsageTotals {
@@ -185,7 +186,7 @@ pub fn run(days: u16, format: Format, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-fn bar_meter(value: u64, max: u64, width: usize) -> String {
+fn bar_meter(value: u64, max: u64, width: usize, [full, empty]: [&str; 2]) -> String {
     if width == 0 {
         return String::new();
     }
@@ -194,7 +195,7 @@ fn bar_meter(value: u64, max: u64, width: usize) -> String {
     }
     let ratio = (value as f64 / max as f64).clamp(0.0, 1.0);
     let filled = ((ratio * width as f64).round() as usize).clamp(1, width);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+    format!("{}{}", full.repeat(filled), empty.repeat(width - filled))
 }
 
 fn format_exp_updated(raw: Option<&str>) -> String {
@@ -212,8 +213,8 @@ fn format_exp_updated(raw: Option<&str>) -> String {
     }
 }
 
-pub fn render_report(report: &TokenUsageReport) -> String {
-    let mut sections: Vec<String> = Vec::new();
+/// The totals as a list of names and values.
+fn totals(report: &TokenUsageReport) -> TableView {
     let t = &report.totals;
 
     let mut summary =
@@ -252,8 +253,15 @@ pub fn render_report(report: &TokenUsageReport) -> String {
         "Training usage",
         format!("{} tokens", format_tokens_exact(t.training_tokens)),
     );
-    sections.push(summary.render());
+    summary
+}
 
+/// The days and the experiences, each when there are any.
+/// For a person the bars and the times shorten to what `room` leaves them.
+fn breakdown(report: &TokenUsageReport, room: Option<usize>) -> Vec<TableView> {
+    let people = room.is_some();
+    let room = room.unwrap_or(usize::MAX);
+    let mut tables = Vec::new();
     if !report.daily.is_empty() {
         let max_tokens = report
             .daily
@@ -267,14 +275,24 @@ pub fn render_report(report: &TokenUsageReport) -> String {
         for row in &report.daily {
             daily.row([
                 row.date.clone(),
-                bar_meter(row.total_tokens, max_tokens, 16),
+                bar_meter(
+                    row.total_tokens,
+                    max_tokens,
+                    // The other columns and the frame take 54 cells.
+                    room.saturating_sub(54).clamp(4, 16),
+                    if people {
+                        ["━", "─"]
+                    } else {
+                        ["█", "░"]
+                    },
+                ),
                 format_tokens_exact(row.total_tokens),
                 format_tokens_compact(row.serving_tokens),
                 format_tokens_compact(row.training_tokens),
                 format_tokens_exact(row.serving_requests),
             ]);
         }
-        sections.push(daily.render());
+        tables.push(daily);
     }
 
     if !report.by_experience.is_empty() {
@@ -290,25 +308,86 @@ pub fn render_report(report: &TokenUsageReport) -> String {
         for row in &report.by_experience {
             exps.row([
                 row.experience_name.clone(),
-                if row.served {
-                    "● Live".to_string()
-                } else {
-                    "Idle".to_string()
+                match (row.served, people) {
+                    (true, true) => "Live".to_string(),
+                    (true, false) => "● Live".to_string(),
+                    (false, _) => "Idle".to_string(),
                 },
                 format_tokens_exact(row.total_tokens),
                 format_tokens_compact(row.serving_tokens),
                 format_tokens_exact(row.serving_requests),
-                format_exp_updated(row.updated_at.as_deref().or(row.last_used_at.as_deref())),
+                {
+                    let at = row.updated_at.as_deref().or(row.last_used_at.as_deref());
+                    match at.map(format_relative_time) {
+                        Some(ago) if room < 100 && !ago.is_empty() => ago,
+                        _ => format_exp_updated(at),
+                    }
+                },
             ]);
         }
-        sections.push(exps.render());
+        tables.push(exps);
     }
 
+    tables
+}
+
+pub fn render_report(report: &TokenUsageReport) -> String {
+    let mut sections = vec![totals(report).plain()];
+    sections.extend(breakdown(report, None).iter().map(TableView::plain));
+    sections.join("\n\n")
+}
+
+/// The same report for a person: the totals as one grid of figures, then the days and the
+/// experiences. Where the grid has no room for all of them the totals stay a list.
+fn board(report: &TokenUsageReport, room: usize) -> String {
+    let t = &report.totals;
+    let ink = Theme::mono().ink();
+    let total = |label: &str, tokens: u64| Figure::new(label, format_tokens_exact(tokens), ink);
+    let requests = |serving: u64, count: u64| {
+        format!(
+            "{} serving, {} reqs",
+            format_tokens_compact(serving),
+            format_tokens_exact(count)
+        )
+    };
+    let figures = [
+        total("Today", t.today_tokens)
+            .note(requests(t.serving_today_tokens, t.serving_requests_today)),
+        total("Last 7 days", t.week_tokens)
+            .note(requests(t.serving_week_tokens, t.serving_requests_week)),
+        total("All time", t.all_time_tokens),
+        total("Serving", t.serving_tokens).note(format!(
+            "{} requests",
+            format_tokens_exact(t.serving_requests_all_time)
+        )),
+        total("Training", t.training_tokens),
+    ];
+    let first = if fits(&figures, room) {
+        let room = room.min(112);
+        let lines = grid(&figures, room, Rows::Full, Top::Closed, &Theme::mono());
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        format!(
+            "{}\n{}",
+            eyebrow(&format!("Token usage, last {} days", report.window_days)),
+            lines.join("\n")
+        )
+    } else {
+        totals(report).card(room)
+    };
+    let mut sections = vec![first];
+    sections.extend(
+        breakdown(report, Some(room))
+            .iter()
+            .map(|table| table.card(room)),
+    );
     sections.join("\n\n")
 }
 
 fn print_report(report: &TokenUsageReport) {
-    out(render_report(report));
+    match room_for_people() {
+        Some(room) => show(&board(report, room)),
+        None => out(render_report(report)),
+    }
 }
 
 #[cfg(test)]
@@ -391,5 +470,32 @@ mod tests {
         ] {
             assert!(rendered.contains(want), "missing {want:?}:\n{rendered}");
         }
+
+        // For a person the totals are one grid, or a list where it has no room.
+        let wide = board(&report, 110);
+        for want in [
+            "TOKEN USAGE, LAST 7 DAYS",
+            "LAST 7 DAYS",
+            "1,248,500",
+            "24.6k serving, 142 reqs",
+            "2,340 requests",
+            "━━━━━━━━━━━━━━━━",
+            "▪ Live",
+        ] {
+            assert!(wide.contains(want), "missing {want:?}:\n{wide}");
+        }
+        // At 64 a day still has its bar on one line.
+        let middle = board(&report, 64);
+        let days = middle.lines().filter(|line| line.contains("2026-")).count();
+        let bars = middle.lines().filter(|line| line.contains('━')).count();
+        assert_eq!(days, bars, "{middle}");
+        let narrow = board(&report, 48);
+        for want in ["TODAY", "84,200 tokens", "1,248,500", "930,100"] {
+            assert!(narrow.contains(want), "missing {want:?}:\n{narrow}");
+        }
+        assert!(
+            narrow.lines().all(|line| line.chars().count() <= 48),
+            "{narrow}"
+        );
     }
 }

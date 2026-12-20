@@ -1085,7 +1085,14 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     ] {
         assert!(table_out.contains(want), "missing {want:?}:\n{table_out}");
     }
-    for old_jargon in ["Actors", "Rollouts", "Simulations", "Throughput", "ep/s", "vs base"] {
+    for old_jargon in [
+        "Actors",
+        "Rollouts",
+        "Simulations",
+        "Throughput",
+        "ep/s",
+        "vs base",
+    ] {
         assert!(
             !table_out.contains(old_jargon),
             "old jargon {old_jargon:?} leaked in CLI output:\n{table_out}"

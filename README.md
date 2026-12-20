@@ -9,13 +9,13 @@ Spine is Mythein's always-on platform for creating **Projects** and **Experience
 
 Guides and examples live in the [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
-<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.12.0 terminal interface: workspace overview, live dual-tone Braille learning curve crossing baseline on Lean 4 multi-step proof planning, sub-millisecond live serving decisions, and token usage.">
+<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.13.0 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live serving decisions, and token usage.">
 
 ## What is in 0.10.0
 
 - **Project -> Experience workflow:** Organize durable shared context in `spine project`, and create always-on learners in `spine experience` (`exp`). Experiences start automatically by default, absorb conversational updates and files, and promote improved versions to live serving seamlessly.
 - **Direct inference & outcomes:** Query any live experience with `spine decide` (including stateful `--session-id`, `--reset-session`, and `--feedback`), ask plain-language questions with `spine ask`, and report real-world outcomes with `spine outcome`.
-- **Full-screen TUI with live training dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with an overview bar (project/experience counts, live serving list, latest activity) and a rich Unicode Braille live training dashboard (`iter`/`budget` bars, actors, rollouts, simulations, `ep/s`, score curves, checkpoints, events, and learned takeaways), respecting `NO_COLOR`.
+- **Full-screen TUI with live training dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with a grid of figures (projects, experiences, live, learning, needs input, tokens today), the latest activity, and a rich Unicode Braille live training dashboard (`iter`/`budget` bars, streams, trials, decisions, `trials/s`, score curves, checkpoints, events, and learned takeaways), respecting `NO_COLOR`.
 - **Built-in MCP server (`spine mcp`):** Exposes strictly the 12 core `Project -> Experience` tools over stdio so Claude, Codex, and Antigravity can manage projects, send updates, answer clarifying questions, upload local files safely, and call `decide`/`ask_experience`/`report_outcome`.
 - **External data & trace imports:** Pull traces from Langfuse or LangSmith (with raw I/O redacted by default) or dataset splits from Hugging Face directly into an experience with `spine experience import`, or export locally with `-o`.
 
@@ -124,8 +124,8 @@ spine version                            Show the installed version
 Launching bare `spine` at a terminal opens the full-screen interface:
 
 - **Sign in:** Choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
-- **Overview and empty workspace:** A top overview card summarizes total projects, total experiences, which experiences are currently live, and the latest activity. When empty, a crisp Mythein aperture header shows quick-start hints.
-- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline training metrics and learned takeaways, press `w` or `Enter` to open the live Braille training dashboard (`Score` chart, `ep/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to test a live decision, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
+- **Overview and empty workspace:** A grid of figures on top shows projects, experiences, how many are live, learning or waiting for your input, and the tokens used today, with the latest activity below it. Narrow windows keep the figures that matter most. When empty, a crisp Mythein aperture header shows quick-start hints.
+- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline training metrics and learned takeaways, press `w` or `Enter` to open the live Braille training dashboard (`Score` chart, `trials/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to test a live decision, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
 - **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/update`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
 
 Keys in the workspace: `Tab` switch pane, `↑/↓` select, `u` update/answer, `t` test decide, `p` pause/resume, `r` refresh, `/` commands, `Ctrl+Q` quit. Piped or scripted, bare `spine` exits with a usage error (code 2).

@@ -16,19 +16,18 @@ use time::{OffsetDateTime, UtcOffset};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{Input, Tone};
+use super::board::{self, Figure, Standing};
 use super::theme::Theme;
 use super::watch::{
-    fmt_compact_count, fmt_latency_ms, fmt_rate, fmt_score, fmt_signed, mini_braille_lines,
-    stage_rail_line, TrainingMetrics,
+    fmt_compact_count, fmt_duration_compact, fmt_latency_ms, fmt_rate, fmt_score, fmt_signed,
+    mini_braille_lines, stage_rail_line, TrainingMetrics,
 };
 use crate::commands::usage::TokenUsageReport;
 use crate::opaque::{
     default_summary_for_stage, sanitize_experience_decision, sanitize_experience_status,
     sanitize_experience_summary, sanitize_experience_update_item, sanitize_project, stage_label,
 };
-use crate::output::{
-    cell, format_relative_time, format_short_utc, format_tokens_compact, format_tokens_exact,
-};
+use crate::output::{cell, format_relative_time, format_short_utc, format_tokens_compact};
 use crate::update::UpdateBanner;
 
 const PROJECT_EMPTY_PHRASE: &str = "Project ready. Waiting for its first experience.";
@@ -673,8 +672,10 @@ pub fn draw(
     let is_empty = !state.loading && state.projects.is_empty() && state.experiences.is_empty();
     let overview_h: u16 = if is_empty || state.loading {
         0
-    } else if pad.height >= 20 {
+    } else if pad.height >= 20 && pad.width >= 96 {
         6
+    } else if pad.height >= 20 {
+        5
     } else if pad.height >= 16 {
         4
     } else {
@@ -812,163 +813,177 @@ fn format_exp_relative(exp: &Value) -> Option<String> {
     }
 }
 
+/// Something is being set up, trained or changed.
+fn is_learning(exp: &Value) -> bool {
+    matches!(
+        exp.get("stage").and_then(Value::as_str),
+        Some("setting_up" | "training" | "updating")
+    )
+}
+
+fn needs_input(exp: &Value) -> bool {
+    exp.get("needs_input").and_then(Value::as_bool) == Some(true)
+        || exp.get("stage").and_then(Value::as_str) == Some("needs_input")
+}
+
+/// The workspace in figures, each with what it stands for, and the latest change under them.
+/// A short window keeps the figures only, and the shortest one line of counts.
 fn draw_overview(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
     let listed = state.listed_experiences();
-    let live_entries: Vec<(String, Option<String>)> = listed
-        .iter()
-        .filter(|e| is_experience_live(e))
-        .filter_map(|e| {
-            let name = cell(e.get("name"), &cell(e.get("experience_id"), ""));
-            if name.is_empty() {
-                return None;
+    let names = |holds: &dyn Fn(&Value) -> bool| -> Vec<String> {
+        listed
+            .iter()
+            .filter(|e| holds(e))
+            .map(|e| cell(e.get("name"), &cell(e.get("experience_id"), "")))
+            .collect()
+    };
+    let live = names(&is_experience_live);
+    let learning = names(&is_learning);
+    let waiting = names(&needs_input);
+
+    if area.height < 4 {
+        let mut counts = vec![
+            Span::styled(
+                format!(" {}", plural(state.projects.len(), "project", "projects")),
+                theme.bold(),
+            ),
+            Span::styled("  │  ", theme.border()),
+            Span::styled(
+                plural(listed.len(), "experience", "experiences"),
+                theme.bold(),
+            ),
+        ];
+        for (standing, count, word) in [
+            (Standing::Live, live.len(), "live"),
+            (Standing::Learning, learning.len(), "learning"),
+            (Standing::NeedsInput, waiting.len(), "needs input"),
+        ] {
+            if count > 0 {
+                counts.push(Span::styled("  │  ", theme.border()));
+                counts.push(Span::styled(
+                    format!("{} {count} {word}", standing.glyph()),
+                    standing.style(theme),
+                ));
             }
-            Some((name, format_exp_relative(e)))
-        })
-        .collect();
-    let training_count = listed
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.get("stage").and_then(Value::as_str),
-                Some("setting_up" | "training" | "updating")
-            )
-        })
-        .count();
-    let needs_input_count = listed
-        .iter()
-        .filter(|e| {
-            e.get("needs_input").and_then(Value::as_bool) == Some(true)
-                || e.get("stage").and_then(Value::as_str) == Some("needs_input")
-        })
-        .count();
-
-    let mut counts = vec![
-        Span::styled(
-            format!(" {}", plural(state.projects.len(), "project", "projects")),
-            theme.bold(),
-        ),
-        Span::styled("  │  ", theme.border()),
-        Span::styled(
-            plural(listed.len(), "experience", "experiences"),
-            theme.bold(),
-        ),
-        Span::styled("  │  ", theme.border()),
-    ];
-    if live_entries.is_empty() {
-        counts.push(Span::styled("0 serving", theme.dim()));
-    } else {
-        counts.push(Span::styled("▪ ", theme.green()));
-        counts.push(Span::styled(
-            format!("{} serving", live_entries.len()),
-            theme.green().add_modifier(Modifier::BOLD),
-        ));
-    }
-    if training_count > 0 {
-        counts.push(Span::styled("  │  ", theme.border()));
-        counts.push(Span::styled(
-            format!("◈ {training_count} training"),
-            theme.accent(),
-        ));
-    }
-    if needs_input_count > 0 {
-        counts.push(Span::styled("  │  ", theme.border()));
-        counts.push(Span::styled(
-            format!("◇ {needs_input_count} needs input"),
-            theme.amber(),
-        ));
-    }
-
-    if area.height < 3 {
+        }
         frame.render_widget(Paragraph::new(Line::from(counts)), area);
         return;
     }
 
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(theme.border())
-        .title_top(theme.eyebrow("Overview", false));
-    let text_area = block.inner(area);
-    frame.render_widget(block, area);
-
-    let room = text_area.width as usize;
-
-    // Line 2: Explicit live serving experiences by name + last updated
-    let serving_line = if live_entries.is_empty() {
-        Line::from(vec![
-            Span::styled(" SERVING  ", theme.dim()),
-            Span::styled("None currently live", theme.dim()),
-        ])
-    } else {
-        let formatted: Vec<String> = live_entries
-            .iter()
-            .map(|(name, updated)| match updated {
-                Some(ts) => format!("{name} ({ts})"),
-                None => name.clone(),
-            })
-            .collect();
-        let prefix = " SERVING  ";
-        let avail = room.saturating_sub(width(prefix) + 3);
-        Line::from(vec![
-            Span::styled(prefix, theme.dim()),
-            Span::styled("▪ ", theme.green()),
-            Span::styled(clip(&formatted.join(" · "), avail), theme.ink()),
-        ])
+    let held = |project: &Value| -> bool {
+        let id = project.get("project_id").or_else(|| project.get("id"));
+        id.is_some()
+            && listed
+                .iter()
+                .any(|e| is_experience_live(e) && e.get("project_id") == id)
     };
-
-    // Line 3: Compact token usage (Today / 7d / Serving) when available
-    let tokens_line = state.token_usage.as_ref().map(|usage| {
-        let t = &usage.totals;
-        let detail = format!(
-            "Today {}  ·  7d {}  ·  Serving {} ({} reqs)",
-            format_tokens_compact(t.today_tokens),
-            format_tokens_compact(t.week_tokens),
-            format_tokens_compact(t.serving_tokens),
-            format_tokens_exact(t.serving_requests_all_time),
-        );
-        let prefix = " TOKENS   ";
-        let avail = room.saturating_sub(width(prefix) + 1);
-        Line::from(vec![
-            Span::styled(prefix, theme.dim()),
-            Span::styled(clip(&detail, avail), theme.faint()),
-        ])
-    });
-
-    // Line 4: Latest activity with relative timestamp
-    let latest_line = match latest_activity_entry(state) {
-        Some((when, name, summary)) => {
-            let prefix = format!(" LATEST   {when}  ");
-            let avail = room.saturating_sub(width(&prefix) + 1);
-            let text = if summary.is_empty() {
-                name
-            } else if name.is_empty() {
-                summary
-            } else {
-                format!("{name} — {summary}")
-            };
-            Line::from(vec![
-                Span::styled(" LATEST   ", theme.dim()),
-                Span::styled(format!("{when}  "), theme.faint()),
-                Span::styled(clip(&text, avail), theme.ink()),
-            ])
-        }
-        None => Line::styled(" LATEST   No recent updates yet.", theme.dim()),
-    };
-
-    let mut rows = vec![Line::from(counts), serving_line];
-    if text_area.height >= 4 {
-        if let Some(tok) = tokens_line {
-            rows.push(tok);
-        }
-        rows.push(latest_line);
-    } else if text_area.height == 3 {
-        if let Some(tok) = tokens_line {
-            rows.push(tok);
+    let with_live = state.projects.iter().filter(|p| held(p)).count();
+    let others: Vec<(Standing, usize)> = board::counts(listed.iter().copied())
+        .into_iter()
+        .filter(|(standing, _)| {
+            !matches!(
+                standing,
+                Standing::Live | Standing::Learning | Standing::NeedsInput
+            )
+        })
+        .collect();
+    let or = |names: &[String], none: &str| -> String {
+        if names.is_empty() {
+            none.to_string()
         } else {
-            rows.push(latest_line);
+            names.join(", ")
         }
+    };
+    let tone = |count: usize, some: Style| if count > 0 { some } else { theme.dim() };
+
+    let mut figures = vec![
+        Figure::new("Projects", state.projects.len().to_string(), theme.ink())
+            .note(if with_live > 0 {
+                format!("{with_live} serving")
+            } else {
+                "None serving yet".to_string()
+            })
+            .rank(3),
+        Figure::new("Experiences", listed.len().to_string(), theme.ink())
+            .note(if others.is_empty() {
+                "Across every project".to_string()
+            } else {
+                board::in_words(&others)
+            })
+            .rank(2),
+        Figure::new(
+            "Live",
+            live.len().to_string(),
+            tone(live.len(), theme.green()),
+        )
+        .note(or(&live, "None yet")),
+        Figure::new(
+            "Learning",
+            learning.len().to_string(),
+            tone(learning.len(), theme.accent()),
+        )
+        .note(or(&learning, "Nothing under way")),
+        if waiting.is_empty() {
+            Figure::new("Needs input", "0", theme.dim()).note("Nothing waits")
+        } else {
+            Figure::new(
+                "Needs input",
+                format!("{} {}", Standing::NeedsInput.glyph(), waiting.len()),
+                theme.amber(),
+            )
+            .note(waiting.join(", "))
+            .alert(true)
+        },
+    ];
+    if let Some(usage) = &state.token_usage {
+        figures.push(
+            Figure::new(
+                "Tokens today",
+                format_tokens_compact(usage.totals.today_tokens),
+                theme.ink(),
+            )
+            .note(format!(
+                "7 days {}",
+                format_tokens_compact(usage.totals.week_tokens)
+            ))
+            .days(usage.daily.iter().map(|d| d.total_tokens).collect())
+            .rank(1),
+        );
     }
 
-    frame.render_widget(Paragraph::new(rows), text_area);
+    let with_latest = area.height >= 5;
+    let [cards, latest] = Layout::vertical([
+        Constraint::Length(area.height - u16::from(with_latest)),
+        Constraint::Length(u16::from(with_latest)),
+    ])
+    .areas(area);
+    board::draw(frame, &figures, cards, theme);
+    if !with_latest {
+        return;
+    }
+    let line = match latest_activity_entry(state) {
+        Some((when, name, summary)) => {
+            let prefix = format!(" LATEST  {when}  ");
+            let room = (latest.width as usize).saturating_sub(width(&prefix) + 1);
+            let name = clip(&name, room);
+            let rest = room.saturating_sub(width(&name) + 2);
+            let mut spans = vec![
+                Span::styled(" LATEST  ", theme.dim()),
+                Span::styled(format!("{when}  "), theme.faint()),
+                Span::styled(name.clone(), theme.ink()),
+            ];
+            if !summary.is_empty() && rest > 8 {
+                let gap = if name.is_empty() { "" } else { "  " };
+                spans.push(Span::styled(
+                    format!("{gap}{}", clip(&summary, rest)),
+                    theme.faint(),
+                ));
+            }
+            Line::from(spans)
+        }
+        None => Line::styled(" LATEST  No recent updates yet.", theme.dim()),
+    };
+    frame.render_widget(Paragraph::new(line), latest);
 }
 
 fn draw_centered_empty_state(
@@ -1027,20 +1042,58 @@ fn draw_centered_empty_state(
     }
 }
 
+/// How a list is laid out in its panel: cards of two rows while they all fit, with a blank
+/// row between them where there is room, and else single rows around the chosen one.
+struct Cards {
+    tall: bool,
+    gap: bool,
+    from: usize,
+    to: usize,
+}
+
+impl Cards {
+    fn of(chosen: usize, count: usize, room: usize) -> Self {
+        let tall = count * 2 <= room;
+        let (from, to) = board::window(chosen, count, if tall { count } else { room });
+        Self {
+            tall,
+            gap: tall && (count * 3).saturating_sub(1) <= room,
+            from,
+            to,
+        }
+    }
+
+    /// `3–12 of 40`, when some rows are out of sight.
+    fn hidden(&self, count: usize, theme: &Theme) -> Option<Line<'static>> {
+        (self.to - self.from < count).then(|| {
+            Line::styled(
+                format!(" {}–{} of {count} ", self.from + 1, self.to),
+                theme.dim(),
+            )
+            .right_aligned()
+        })
+    }
+}
+
+/// The ground of a row and the mark before it; the mark shows the choice without colour too.
+fn choice(selected: bool, theme: &Theme) -> (Style, Span<'static>) {
+    if selected {
+        (
+            Style::new().bg(theme.selected),
+            Span::styled("▌ ", theme.accent()),
+        )
+    } else {
+        (Style::new(), Span::raw("  "))
+    }
+}
+
 fn draw_projects(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
     let focused = state.focus == Focus::Projects && state.mode == WorkspaceMode::Browse;
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(if focused {
-            theme.accent()
-        } else {
-            theme.border()
-        })
-        .title_top(theme.eyebrow("Projects", focused));
+    let block = board::panel("Projects", focused, theme);
     let inner = block.inner(area);
-    frame.render_widget(block, area);
 
     if state.projects.is_empty() {
+        frame.render_widget(block, area);
         let text = if state.loading {
             "Loading projects…"
         } else {
@@ -1053,60 +1106,89 @@ fn draw_projects(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &
         return;
     }
 
-    let lines: Vec<Line<'static>> = state
+    let total = state.projects.len();
+    let cards = Cards::of(state.selected_project, total, inner.height as usize);
+    let block = match cards.hidden(total, theme) {
+        Some(range) => block.title_top(range),
+        None => block,
+    };
+    frame.render_widget(block, area);
+
+    let room = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (at, proj) in state
         .projects
         .iter()
         .enumerate()
-        .map(|(i, proj)| {
-            let selected = i == state.selected_project;
-            let name = cell(proj.get("name"), "Untitled");
-            let count = proj
-                .get("experience_count")
-                .and_then(Value::as_u64)
-                .map(|n| format!(" ({n})"))
-                .unwrap_or_default();
-            let row_bg = if selected {
-                Style::new().bg(theme.selected)
-            } else {
-                Style::new()
-            };
-            let marker = if selected {
-                Span::styled("▌ ", row_bg.fg(theme.accent))
-            } else {
-                Span::raw("  ")
-            };
-            let name_style = if selected {
-                theme.bold().bg(theme.selected)
-            } else {
-                theme.ink()
-            };
-            let pad_count = (inner.width as usize).saturating_sub(2 + width(&name) + width(&count));
-            Line::from(vec![
-                marker,
-                Span::styled(name, name_style),
-                Span::styled(count, row_bg.fg(theme.dim)),
-                Span::styled(" ".repeat(pad_count), row_bg),
-            ])
-        })
-        .collect();
+        .take(cards.to)
+        .skip(cards.from)
+    {
+        let (ground, mark) = choice(at == state.selected_project, theme);
+        let name_style = if at == state.selected_project {
+            theme.bold()
+        } else {
+            theme.ink()
+        };
+        let count = proj.get("experience_count").and_then(Value::as_u64);
+        lines.push(board::between(
+            vec![
+                mark.clone(),
+                Span::styled(cell(proj.get("name"), "Untitled"), name_style),
+            ],
+            count
+                .map(|n| vec![Span::styled(format!("{n} "), theme.faint())])
+                .unwrap_or_default(),
+            room,
+            ground,
+        ));
+        if !cards.tall {
+            continue;
+        }
+        let id = proj.get("project_id").or_else(|| proj.get("id"));
+        let stands = board::counts(
+            state
+                .experiences
+                .iter()
+                .filter(|e| id.is_some() && e.get("project_id") == id),
+        );
+        let known: usize = stands.iter().map(|(_, n)| n).sum();
+        // The bar is for the whole project or not at all.
+        let under = if count.is_some_and(|n| n != known as u64) {
+            Vec::new()
+        } else if known == 0 {
+            vec![Span::styled("No experiences yet", theme.dim())]
+        } else {
+            board::mix(&stands, room.saturating_sub(3), theme)
+        };
+        let mut left = vec![mark];
+        left.extend(under);
+        lines.push(board::between(left, Vec::new(), room, ground));
+        if cards.gap {
+            lines.push(Line::raw(""));
+        }
+    }
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// `━━━━━━━──── 83%`
+fn progress_spans(percent: u64, bar: usize, style: Style, theme: &Theme) -> Vec<Span<'static>> {
+    let percent = percent.min(100) as usize;
+    let filled = percent * bar / 100;
+    vec![
+        Span::styled("━".repeat(filled), style),
+        Span::styled("─".repeat(bar - filled), theme.track()),
+        Span::styled(format!(" {percent}%"), theme.ink()),
+    ]
 }
 
 fn draw_experiences(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Theme) {
     let focused = state.focus == Focus::Experiences && state.mode == WorkspaceMode::Browse;
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(if focused {
-            theme.accent()
-        } else {
-            theme.border()
-        })
-        .title_top(theme.eyebrow("Experiences", focused));
+    let block = board::panel("Experiences", focused, theme);
     let inner = block.inner(area);
-    frame.render_widget(block, area);
 
     let visible = state.visible_experiences();
     if visible.is_empty() {
+        frame.render_widget(block, area);
         let text = if state.loading {
             "Loading experiences…".to_string()
         } else {
@@ -1119,61 +1201,87 @@ fn draw_experiences(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme
         return;
     }
 
-    let row_w = inner.width as usize;
-    let lines: Vec<Line<'static>> = visible
-        .iter()
-        .enumerate()
-        .map(|(i, exp)| {
-            let selected = i == state.selected_experience;
-            let stage = cell(exp.get("stage"), "setting_up");
-            let name = cell(exp.get("name"), &cell(exp.get("experience_id"), ""));
-            let live = is_experience_live(exp);
-            let status_tag = if live { "Live" } else { stage_label(&stage) };
-            let updated = format_exp_relative(exp);
-            let meta = match updated {
-                Some(ts) => format!("{status_tag} · {ts}"),
-                None => status_tag.to_string(),
-            };
-            let bg = if selected {
-                Style::new().bg(theme.selected)
-            } else {
-                Style::new()
-            };
-            let dot_style = if live {
-                theme.green()
-            } else {
-                stage_style(&stage, theme)
-            };
-            let meta_w = width(&meta) + 2;
-            let name_room = row_w.saturating_sub(4 + meta_w).max(6);
-            let shown_name = clip(&name, name_room);
-            let gap = row_w.saturating_sub(4 + width(&shown_name) + width(&meta) + 2);
-            Line::from(vec![
-                Span::styled(
-                    if selected { "▌ " } else { "  " },
-                    bg.fg(if selected { theme.accent } else { theme.ink }),
-                ),
-                Span::styled("▪ ", dot_style.patch(bg)),
-                Span::styled(
-                    shown_name,
-                    if selected {
-                        theme.bold().bg(theme.selected)
+    let cards = Cards::of(
+        state.selected_experience,
+        visible.len(),
+        inner.height as usize,
+    );
+    let block = match cards.hidden(visible.len(), theme) {
+        Some(range) => block.title_top(range),
+        None => block,
+    };
+    frame.render_widget(block, area);
+
+    let room = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (at, exp) in visible.iter().enumerate().take(cards.to).skip(cards.from) {
+        let selected = at == state.selected_experience;
+        let (ground, mark) = choice(selected, theme);
+        let stage = cell(exp.get("stage"), "setting_up");
+        let standing = Standing::of(exp);
+        let status = if standing == Standing::Live {
+            "Live"
+        } else {
+            stage_label(&stage)
+        };
+        let updated = format_exp_relative(exp);
+        let name = vec![
+            mark.clone(),
+            Span::styled(format!("{} ", standing.glyph()), standing.style(theme)),
+            Span::styled(
+                cell(exp.get("name"), &cell(exp.get("experience_id"), "")),
+                if selected { theme.bold() } else { theme.ink() },
+            ),
+        ];
+        if !cards.tall {
+            let mut right = vec![Span::styled(status, standing.style(theme))];
+            if let Some(when) = updated {
+                right.push(Span::styled(format!(" · {when}"), theme.dim()));
+            }
+            right.push(Span::raw(" "));
+            lines.push(board::between(name, right, room, ground));
+            continue;
+        }
+        lines.push(board::between(
+            name,
+            vec![Span::styled(format!("{status} "), standing.style(theme))],
+            room,
+            ground,
+        ));
+        let mut under = vec![mark, Span::raw("  ")];
+        match exp.get("progress_percent").and_then(Value::as_u64) {
+            Some(percent) if standing == Standing::Learning => {
+                under.extend(progress_spans(
+                    percent,
+                    (room / 3).clamp(6, 16),
+                    standing.style(theme),
+                    theme,
+                ));
+            }
+            _ => {
+                let summary = cell(exp.get("summary"), "");
+                under.push(Span::styled(
+                    if summary.is_empty() {
+                        default_summary_for_stage(&stage).to_string()
                     } else {
-                        theme.ink()
+                        summary
                     },
-                ),
-                Span::styled(" ".repeat(gap), bg),
-                Span::styled(
-                    format!("  {meta}"),
-                    if live {
-                        theme.green().patch(bg)
-                    } else {
-                        theme.dim().patch(bg)
-                    },
-                ),
-            ])
-        })
-        .collect();
+                    theme.dim(),
+                ));
+            }
+        }
+        lines.push(board::between(
+            under,
+            updated
+                .map(|when| vec![Span::styled(format!("{when} "), theme.dim())])
+                .unwrap_or_default(),
+            room,
+            ground,
+        ));
+        if cards.gap {
+            lines.push(Line::raw(""));
+        }
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -1184,10 +1292,7 @@ fn draw_detail(
     theme: &Theme,
     spinner: &str,
 ) {
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(theme.border())
-        .title_top(theme.eyebrow("Experience", false));
+    let block = board::panel("Experience", false, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1212,10 +1317,16 @@ fn draw_detail(
     let pill = stage_style(&stage, theme);
     let training_opt = TrainingMetrics::from_experience(exp);
 
-    lines.push(Line::from(vec![
-        Span::styled(name, theme.bold()),
-        Span::styled(format!("  {id}"), theme.dim()),
-    ]));
+    lines.push(Line::styled(name, theme.bold()));
+    let updated = match (
+        format_exp_relative(exp),
+        exp.get("updated_at").and_then(Value::as_str),
+    ) {
+        (Some(when), _) if !id.is_empty() => format!("{id} · Updated {when}"),
+        (Some(when), Some(at)) => format!("Updated {when} · {}", format_short_utc(at)),
+        _ => id.clone(),
+    };
+    lines.push(Line::styled(updated, theme.dim()));
     let mut status_spans = theme.status_chip(
         if active { spinner } else { "▪" },
         stage_label(&stage),
@@ -1227,7 +1338,7 @@ fn draw_detail(
         .is_some_and(TrainingMetrics::is_superhuman)
     {
         status_spans.push(Span::raw(" "));
-        status_spans.extend(theme.status_chip("◆", "above base", theme.green()));
+        status_spans.extend(theme.status_chip("◆", "above current", theme.green()));
     }
     if is_live {
         status_spans.push(Span::raw(" "));
@@ -1247,30 +1358,9 @@ fn draw_detail(
         ));
     }
 
-    if let Some(raw_ts) = exp
-        .get("updated_at")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        let rel = format_relative_time(raw_ts);
-        let utc = format_short_utc(raw_ts);
-        let stamp = if rel.is_empty() || rel == utc {
-            format!("Updated {utc}")
-        } else {
-            format!("Updated {rel} · {utc}")
-        };
-        lines.push(Line::styled(stamp, theme.dim()));
-    }
-
     if let Some(pct) = exp.get("progress_percent").and_then(Value::as_u64) {
-        let pct = pct.min(100) as usize;
-        let bar_w = (inner.width as usize).saturating_sub(10).clamp(10, 32);
-        let filled = pct * bar_w / 100;
-        lines.push(Line::from(vec![
-            Span::styled("━".repeat(filled), pill),
-            Span::styled("─".repeat(bar_w - filled), theme.track()),
-            Span::styled(format!(" {pct:>3}%"), theme.ink()),
-        ]));
+        let bar = (inner.width as usize).saturating_sub(6).max(10);
+        lines.push(Line::from(progress_spans(pct, bar, pill, theme)));
     }
 
     let summary = exp
@@ -1295,17 +1385,18 @@ fn draw_detail(
 
     if let Some(training) = training_opt {
         lines.push(Line::raw(""));
-        lines.push(Line::styled("[ TRAINING ]", theme.dim()));
-        let mut progress_parts = Vec::new();
-        if let Some((r, tr)) = training.round.zip(training.total_rounds) {
-            progress_parts.push(format!("round {r}/{tr}"));
-        } else if let Some(r) = training.round {
-            progress_parts.push(format!("round {r}"));
+        lines.push(board::heading("Training", inner.width as usize, theme));
+        let mut figures = Vec::new();
+        let of = |done: u64, all: Option<u64>| match all {
+            Some(all) => format!("{done}/{all}"),
+            None => done.to_string(),
+        };
+        if let Some(round) = training.round {
+            figures
+                .push(Figure::new("Round", of(round, training.total_rounds), theme.ink()).rank(2));
         }
-        if let Some((s, ts)) = training.step.zip(training.total_steps) {
-            progress_parts.push(format!("step {s}/{ts}"));
-        } else if let Some(s) = training.step {
-            progress_parts.push(format!("step {s}"));
+        if let Some(step) = training.step {
+            figures.push(Figure::new("Step", of(step, training.total_steps), theme.ink()).rank(1));
         }
         if let Some(ms) = exp
             .pointer("/serving/latency_ms")
@@ -1313,21 +1404,19 @@ fn draw_detail(
             .filter(|n| n.is_finite() && *n >= 0.0)
         {
             if is_live {
-                progress_parts.push(format!("serving {}", fmt_latency_ms(ms)));
+                figures.push(Figure::new("Answers in", fmt_latency_ms(ms), theme.green()).rank(3));
             }
         }
-        if !progress_parts.is_empty() {
-            lines.push(Line::styled(
-                format!("  {}", progress_parts.join(" · ")),
-                theme.ink(),
-            ));
+        if let Some(left) = training.eta_seconds.filter(|left| active && *left > 0.0) {
+            figures.push(Figure::new("Left", fmt_duration_compact(left), theme.ink()).rank(4));
         }
+        lines.extend(board::strip(&figures, inner.width as usize, theme));
 
         let mut stat_parts = Vec::new();
         if let Some(a) = training.actors {
             stat_parts.push(format!("Streams {}", fmt_compact_count(a)));
         }
-        if let Some(r) = training.rollouts {
+        if let Some(r) = training.rollouts.or(training.episodes) {
             stat_parts.push(format!("Trials {}", fmt_compact_count(r)));
         }
         if let Some(s) = training.simulations {
@@ -1440,7 +1529,11 @@ fn draw_detail(
     }
 
     lines.push(Line::raw(""));
-    lines.push(Line::styled("[ RECENT UPDATES ]", theme.dim()));
+    lines.push(board::heading(
+        "Recent updates",
+        inner.width as usize,
+        theme,
+    ));
     if !state.updates.is_empty() {
         for item in state.updates.iter().take(6) {
             let when = short_time(&cell(item.get("created_at"), ""));
@@ -1473,6 +1566,10 @@ fn draw_detail(
         lines.push(Line::styled("  No updates yet.", theme.dim()));
     }
 
+    // A short panel gives its empty rows to what it has to say.
+    if inner.height < 16 {
+        lines.retain(|line| line.width() > 0);
+    }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
@@ -1544,16 +1641,13 @@ fn draw_footer(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme: &Th
             &[("Send", "Enter"), ("Cancel", "Esc"), ("Quit", "Ctrl+Q")]
         }
     };
-    let mut spans = Vec::new();
-    for (i, (name, key)) in pairs.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(" │ ", theme.dim()));
-        }
-        spans.push(Span::styled(*name, theme.ink()));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(*key, theme.dim()));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let line = board::keys(
+        pairs,
+        &["Refresh", "Decide", "Pause", "Update", "Usage", "Pane"],
+        area.width as usize,
+        theme,
+    );
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 #[cfg(test)]
@@ -1740,19 +1834,23 @@ mod tests {
 
         let text = render(&ws, 120, 32);
         for want in [
-            "OVERVIEW",
-            "2 projects",
-            "3 experiences",
-            "2 serving",
-            "SERVING",
+            "PROJECTS",
+            "EXPERIENCES",
+            "LIVE",
+            "LEARNING",
+            "NEEDS INPUT",
+            "TOKENS TODAY",
+            "84.2k",
+            "7 days 412.9k",
+            "LATEST",
             "Lean4 Proof Search",
             "Order Routing",
-            "Today 84.2k",
-            "7d 412.9k",
-            "2,340 reqs",
             "Updated",
             "[ TRAINING ]",
-            "round 4/8 · step 36/64",
+            "ROUND",
+            "4/8",
+            "STEP",
+            "36/64",
             "Streams 64",
             "Trials 12.5k",
             "Decisions 54.0k",
@@ -1800,11 +1898,80 @@ mod tests {
             ],
         );
         let text = render(&ws, 110, 28);
-        assert!(text.contains("1 project"), "{text}");
-        assert!(text.contains("1 experience"), "{text}");
-        assert!(!text.contains("3 experiences"), "{text}");
-        assert!(text.contains("0 serving"), "{text}");
+        let figures = text
+            .lines()
+            .skip_while(|line| !line.contains("NEEDS INPUT"))
+            .nth(1)
+            .unwrap();
+        let values: Vec<&str> = figures.split('│').map(str::trim).collect();
+        // Projects, experiences, live, learning, needs input.
+        assert_eq!(values, ["", "1", "1", "0", "0", "0", ""], "{text}");
         assert!(!text.contains("Orphan GPU Test"), "{text}");
+        // The shortest window says the same in one line.
+        let short = render(&ws, 110, 14);
+        assert!(short.contains("1 project  │  1 experience"), "{short}");
+        assert!(!short.contains("3 experiences"), "{short}");
+    }
+
+    /// `count` experiences of one project, the first one learning.
+    fn many(count: usize) -> WorkspaceState {
+        let mut ws = WorkspaceState::new();
+        ws.apply_loaded(
+            vec![json!({"project_id": "p1", "name": "Fleet", "experience_count": count})],
+            (0..count)
+                .map(|at| {
+                    json!({
+                        "experience_id": format!("e{at}"), "project_id": "p1",
+                        "name": format!("Route {at:02}"),
+                        "stage": if at == 0 { "training" } else { "ready" },
+                        "progress_percent": if at == 0 { json!(46) } else { json!(null) },
+                        "summary": "Model ready.",
+                    })
+                })
+                .collect(),
+        );
+        ws
+    }
+
+    #[test]
+    fn projects_show_what_they_hold_and_experiences_how_far_they_are() {
+        let text = render(&many(3), 120, 34);
+        for want in ["1 learning, 2 ready", "━", "46%", "Model ready."] {
+            assert!(text.contains(want), "missing {want:?}:\n{text}");
+        }
+        // A project whose experiences were not all read shows no bar for a part of them.
+        let mut part = many(3);
+        part.projects[0]["experience_count"] = json!(9);
+        assert!(!render(&part, 120, 34).contains("1 learning, 2 ready"));
+    }
+
+    #[test]
+    fn the_chosen_experience_of_a_long_list_stays_in_sight() {
+        let mut ws = many(40);
+        ws.focus = Focus::Experiences;
+        for chosen in [0, 7, 21, 39] {
+            ws.selected_experience = chosen;
+            let text = render(&ws, 120, 34);
+            assert!(text.contains(&format!("Route {chosen:02}")), "{text}");
+            assert!(text.contains("of 40"), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_waits_for_the_person_is_named_in_the_figures() {
+        let mut ws = many(2);
+        ws.experiences[1]["stage"] = json!("needs_input");
+        let text = render(&ws, 120, 34);
+        assert!(text.contains("◇ 1"), "{text}");
+        assert!(text.contains("Route 01"), "{text}");
+    }
+
+    #[test]
+    fn every_window_size_draws_without_a_panic() {
+        for (cols, rows) in [(20, 8), (40, 12), (60, 16), (72, 20), (80, 24), (220, 60)] {
+            let text = render(&many(5), cols, rows);
+            assert_eq!(text.lines().count(), usize::from(rows));
+        }
     }
 
     #[test]

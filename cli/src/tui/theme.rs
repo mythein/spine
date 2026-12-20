@@ -78,6 +78,23 @@ impl Theme {
         }
     }
 
+    /// For commands that print and end: the terminal's own ink, and colours that can be read
+    /// on a light ground as well as a dark one, since the command does not draw the ground.
+    pub fn printed() -> Self {
+        Self {
+            faint: Color::Indexed(244),
+            dim: Color::Indexed(244),
+            border: Color::Indexed(244),
+            border_strong: Color::Indexed(244),
+            track: Color::Indexed(244),
+            accent: Color::Indexed(166),
+            green: Color::Indexed(29),
+            amber: Color::Indexed(136),
+            red: Color::Indexed(161),
+            ..Self::mono()
+        }
+    }
+
     pub fn truecolor() -> Self {
         Self {
             ink: Color::Rgb(244, 241, 238),        // #f4f1ee
@@ -185,5 +202,56 @@ impl Theme {
             ),
             Span::styled(" ]", self.dim()),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Relative luminance of one of the 216 cube colours or the 24 greys.
+    fn luminance(colour: Color) -> f64 {
+        let Color::Indexed(n) = colour else {
+            panic!("{colour:?}")
+        };
+        let n = f64::from(n);
+        let parts = if n >= 232.0 {
+            [8.0 + (n - 232.0) * 10.0; 3]
+        } else {
+            let n = n - 16.0;
+            [(n / 36.0).floor(), (n / 6.0).floor() % 6.0, n % 6.0].map(|step| {
+                if step == 0.0 {
+                    0.0
+                } else {
+                    55.0 + step * 40.0
+                }
+            })
+        };
+        let [r, g, b] = parts.map(|part| {
+            let part = part / 255.0;
+            if part <= 0.040_45 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    #[test]
+    fn printed_colours_read_on_a_light_and_a_dark_ground() {
+        let theme = Theme::printed();
+        for colour in [
+            theme.faint,
+            theme.accent,
+            theme.green,
+            theme.amber,
+            theme.red,
+        ] {
+            let own = luminance(colour);
+            assert!(1.05 / (own + 0.05) >= 3.0, "{colour:?} on white");
+            assert!((own + 0.05) / 0.05 >= 3.0, "{colour:?} on black");
+        }
+        assert_eq!(theme.ink, Color::Reset);
     }
 }

@@ -3,12 +3,17 @@
 use std::io::{self, ErrorKind, IsTerminal, Write};
 
 use clap::ValueEnum;
-use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
+use comfy_table::{
+    presets::UTF8_FULL_CONDENSED, ContentArrangement, ContentLineStyle, LineStyle, Table,
+    TableStyle,
+};
 use serde_json::{Map, Value};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
+use unicode_width::UnicodeWidthStr;
 
 use crate::error::{CliError, Result};
+use crate::tui::{ansi, dress, state_sign, Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
@@ -41,6 +46,8 @@ pub struct TableView {
     pub title: Option<String>,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Names and values of one thing, which need no headings.
+    facts: bool,
 }
 
 impl TableView {
@@ -49,12 +56,14 @@ impl TableView {
             title: None,
             columns: columns.iter().map(|c| c.to_string()).collect(),
             rows: Vec::new(),
+            facts: false,
         }
     }
 
     pub fn properties(title: impl Into<String>) -> Self {
         let mut view = Self::new(&["Property", "Value"]);
         view.title = Some(title.into());
+        view.facts = true;
         view
     }
 
@@ -75,28 +84,22 @@ impl TableView {
         self.row([name.to_string(), value.into()]);
     }
 
+    /// The card for a person at a terminal, and the plain table for everything else.
     pub fn render(&self) -> String {
-        let mut text = String::new();
-        if let Some(title) = &self.title {
-            text.push_str(title);
+        match room_for_people() {
+            Some(room) => self.card(room),
+            None => self.plain(),
         }
+    }
+
+    /// What a file or another program gets. Its shape is kept from release to release.
+    pub fn plain(&self) -> String {
+        let mut text = self.title.clone().unwrap_or_default();
         if self.rows.is_empty() || self.columns.is_empty() {
             return text;
         }
         let mut table = Table::new();
         table.load_style(UTF8_FULL_CONDENSED);
-        // The full-screen interface runs commands with their output piped and says how
-        // wide its transcript is, so tables fit it as they would a terminal.
-        let width = std::env::var("SPINE_TABLE_WIDTH")
-            .ok()
-            .and_then(|w| w.trim().parse::<u16>().ok())
-            .filter(|w| *w >= 20);
-        if let Some(width) = width {
-            table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_width(width);
-        } else if io::stdout().is_terminal() {
-            table.set_content_arrangement(ContentArrangement::Dynamic);
-        }
         table.set_header(self.columns.clone());
         for row in &self.rows {
             table.add_row(row.clone());
@@ -108,8 +111,108 @@ impl TableView {
         text
     }
 
+    /// A card with its title in the frame, as the panels of the full-screen interface:
+    /// capital labels, one line under the headings, a sign before each state.
+    pub fn card(&self, room: usize) -> String {
+        let title = self.title.clone().unwrap_or_default();
+        if self.rows.is_empty() || self.columns.is_empty() {
+            return title;
+        }
+        let mut table = Table::new();
+        table.load_style(CARD);
+        table.set_content_arrangement(ContentArrangement::Dynamic);
+        table.set_width(u16::try_from(room).unwrap_or(u16::MAX));
+        if !self.facts {
+            table.set_header(self.columns.iter().map(|c| c.to_uppercase()));
+        }
+        for row in &self.rows {
+            let name = row.first().map(String::as_str).unwrap_or_default();
+            table.add_row(row.iter().enumerate().map(|(at, value)| {
+                if self.facts && at == 0 {
+                    return value.to_uppercase();
+                }
+                let about = if self.facts {
+                    name
+                } else {
+                    self.columns.get(at).map(String::as_str).unwrap_or_default()
+                };
+                with_sign(about, value)
+            }));
+        }
+        let text = table.to_string().replace(HOLD, " ");
+        if title.is_empty() {
+            return text;
+        }
+        let label = format!("[ {title} ]");
+        let (top, rest) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+        match UnicodeWidthStr::width(top).checked_sub(UnicodeWidthStr::width(label.as_str()) + 5) {
+            Some(left) if left > 0 => format!("┌─ {label} {}┐\n{rest}", "─".repeat(left)),
+            _ => format!("{label}\n{text}"),
+        }
+    }
+
     pub fn print(&self) {
-        out(self.render());
+        show(&self.render());
+    }
+}
+
+/// The frame of a card: lines around it and under the headings, none between the columns.
+const CARD: TableStyle = TableStyle::new()
+    .top_border(LineStyle::new('┌', '─', '─', '┐'))
+    .header_lines(ContentLineStyle::none().left('│').right('│'))
+    .header_separator(LineStyle::new('├', '─', '─', '┤'))
+    .content_lines(ContentLineStyle::none().left('│').right('│'))
+    .bottom_border(LineStyle::new('└', '─', '─', '┘'));
+
+/// Holds a sign to its word while the table breaks lines; a space once it is printed.
+const HOLD: char = '\u{a0}';
+
+/// A state with the sign the full-screen interface shows for it.
+fn with_sign(about: &str, value: &str) -> String {
+    let word = value.split(" (").next().unwrap_or_default();
+    let sign = match about {
+        "Stage" | "Live" | "Serving" | "Status" => state_sign(word),
+        _ => None,
+    };
+    let Some(sign) = sign else {
+        return value.to_string();
+    };
+    format!("{sign}{HOLD}{value}")
+}
+
+/// How wide a card may be when a person reads the output: at a terminal its own width, and in
+/// the full-screen interface, which runs commands with their output piped, the width of its
+/// transcript. `None` when the output goes to a file or another program.
+pub fn room_for_people() -> Option<usize> {
+    let told = std::env::var("SPINE_TABLE_WIDTH")
+        .ok()
+        .and_then(|w| w.trim().parse::<usize>().ok())
+        .filter(|w| *w >= 20);
+    told.or_else(|| {
+        io::stdout().is_terminal().then(|| {
+            ratatui::crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns))
+        })
+    })
+}
+
+/// Colour codes only at a terminal that shows them, and never under `NO_COLOR`.
+fn in_colour() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    io::stdout().is_terminal()
+        && !set("NO_COLOR")
+        && std::env::var("TERM").map_or(true, |term| term != "dumb")
+        && (!cfg!(windows) || set("WT_SESSION") || set("TERM"))
+}
+
+/// Print what a person reads, in colour where the terminal has it.
+pub fn show(text: &str) {
+    if in_colour() {
+        let theme = Theme::printed();
+        for line in text.split('\n') {
+            out(ansi(&dress(line, &theme)));
+        }
+    } else {
+        out(text);
     }
 }
 
@@ -425,18 +528,62 @@ mod tests {
     #[test]
     fn a_table_without_rows_is_only_its_title() {
         let view = TableView::new(&["A", "B"]).titled("Nothing here");
-        assert_eq!(view.render(), "Nothing here");
+        assert_eq!(view.plain(), "Nothing here");
     }
 
     #[test]
     fn a_table_lists_every_cell() {
         let mut view = TableView::properties("Thing");
         view.property("Name", "value-1");
-        let text = view.render();
+        let text = view.plain();
         assert!(text.starts_with("Thing\n"));
         for expected in ["Property", "Value", "Name", "value-1"] {
             assert!(text.contains(expected), "{text}");
         }
+    }
+
+    #[test]
+    fn a_card_has_its_title_in_the_frame_and_lines_of_one_width() {
+        let mut view = TableView::new(&["Slug", "Stage", "Live"]).titled("2 experience(s)");
+        view.row(["order-dispatch", "Training", "No"]);
+        view.row(["returns", "Ready", "Yes"]);
+        for room in [32, 60, 120] {
+            let card = view.card(room);
+            let lines: Vec<&str> = card.lines().collect();
+            assert!(lines[0].starts_with("┌─ [ 2 experience(s) ] ─"), "{card}");
+            assert!(lines[1].contains("SLUG") && lines[1].contains("STAGE"));
+            // At 32 the column is narrower than the word itself.
+            assert!(card.contains('◈') && card.contains('▪'), "{card}");
+            if room >= 60 {
+                assert!(card.contains("◈ Training") && card.contains("▪ Yes"));
+            }
+            let wide = UnicodeWidthStr::width(lines[0]);
+            assert!(wide <= room, "{room}:\n{card}");
+            assert!(
+                lines.iter().all(|l| UnicodeWidthStr::width(*l) == wide),
+                "{card}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_of_facts_has_no_headings_and_keeps_every_value_as_it_is() {
+        let mut view = TableView::properties("Experience a-very-long-identifier-0000");
+        view.property("Name", "Order dispatch");
+        view.property("Serving", "Live (ask)");
+        let card = view.card(80);
+        assert!(
+            card.starts_with("[ Experience a-very-long-identifier-0000 ]\n┌"),
+            "{card}"
+        );
+        assert!(!card.contains("PROPERTY"), "{card}");
+        for kept in ["NAME", "Order dispatch", "▪ Live (ask)"] {
+            assert!(card.contains(kept), "{card}");
+        }
+        assert_eq!(
+            TableView::new(&["A"]).titled("Nothing here").card(80),
+            "Nothing here"
+        );
     }
 
     #[test]
