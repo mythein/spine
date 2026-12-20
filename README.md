@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
-  <img src=".github/assets/banner-light.png" width="100%" alt="Spine: the command-line tool and Python SDK for Mythein. Architectural limestone-grey banner with the Mythein aperture wordmark and a halftone sunburst.">
+  <img src=".github/assets/banner-light.png" width="100%" alt="Spine: the command-line tool and Python SDK for Mythein. Architectural limestone-grey banner with the Mythein wordmark and a halftone sunburst.">
 </picture>
 
 # Spine
