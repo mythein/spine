@@ -20,6 +20,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::board::{self, Figure};
 use super::theme::Theme;
 use crate::commands::format::{
     finished, percent, sanitize_run, stage_label as run_stage_label, status_label,
@@ -1087,7 +1088,7 @@ fn draw_training_dashboard(
     let telemetry_h: u16 = if !has_telemetry {
         0
     } else if area.width >= 76 && area.height >= 26 {
-        3
+        4
     } else {
         1
     };
@@ -1532,7 +1533,7 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         ("SERVING", "OFF".to_string(), theme.dim())
     };
 
-    if area.height < 3 || area.width < 76 {
+    if area.height < 4 || area.width < 76 {
         // Compact single-row telemetry strip for narrow/short terminals.
         let mut parts: Vec<Vec<Span<'static>>> = vec![
             vec![
@@ -1567,46 +1568,6 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
-
-    let [rule_row, label_row, val_row] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-
-    let cols = Layout::horizontal([
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-    ])
-    .split(label_row);
-    let val_cols = Layout::horizontal([
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-        Constraint::Ratio(1, 5),
-    ])
-    .split(val_row);
-
-    // Top hairline rule with vertical column registration ticks (`┬`).
-    let mut rule_chars = vec!['─'; area.width as usize];
-    for c in cols.iter().skip(1) {
-        let rel = c.x.saturating_sub(rule_row.x) as usize;
-        if let Some(slot) = rule_chars.get_mut(rel) {
-            *slot = '┬';
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            rule_chars.into_iter().collect::<String>(),
-            theme.border(),
-        )),
-        rule_row,
-    );
 
     let best_at = t
         .best
@@ -1643,35 +1604,8 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         (fifth_label, vec![Span::styled(fifth_val, fifth_style)]),
     ];
 
-    for (idx, (label, val_spans)) in cells.into_iter().enumerate() {
-        let l_rect = cols[idx];
-        let v_rect = val_cols[idx];
-        let sep = if idx == 0 { "" } else { "│ " };
-        let l_room = (l_rect.width as usize).saturating_sub(width(sep) + 1);
-        let l_line = Line::from(vec![
-            Span::styled(sep, theme.border()),
-            Span::styled(clip(label, l_room), theme.dim()),
-        ]);
-        frame.render_widget(Paragraph::new(l_line), l_rect);
-
-        let v_room = (v_rect.width as usize).saturating_sub(width(sep) + 1);
-        let mut out_spans = vec![Span::styled(sep, theme.border())];
-        let mut used = 0usize;
-        for sp in val_spans {
-            if used >= v_room {
-                break;
-            }
-            let sw = width(&sp.content);
-            if used + sw <= v_room {
-                used += sw;
-                out_spans.push(sp);
-            } else {
-                out_spans.push(Span::styled(clip(&sp.content, v_room - used), sp.style));
-                break;
-            }
-        }
-        frame.render_widget(Paragraph::new(Line::from(out_spans)), v_rect);
-    }
+    let figures = cells.map(|(label, value)| Figure::of(label, value));
+    board::draw(frame, &figures, area, theme);
 }
 
 fn draw_progress_bars(

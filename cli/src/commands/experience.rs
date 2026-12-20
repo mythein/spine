@@ -32,7 +32,7 @@ use crate::opaque::{
     validate_session_id, MAX_EXPERIENCE_FILES, MCP_MAX_LOCAL_FILE_BYTES,
 };
 use crate::output::{
-    cell, eyebrow, format_size, format_time, note, object_rows, out, print_json, status_chip,
+    cell, eyebrow, format_size, format_time, note, object_rows, out, print_json, show, status_chip,
     Format, TableView,
 };
 use crate::tui::{
@@ -1327,12 +1327,12 @@ fn show_status(status: &Value, format: Format) {
     if serving_live {
         header_chips.push(status_chip("▪", "serving live"));
     }
-    out(format!(
+    show(&format!(
         "{}  {}",
         eyebrow(&cell(status.get("name"), "Experience")),
         header_chips.join(" ")
     ));
-    out(plain_stage_rail(
+    show(&plain_stage_rail(
         &stage,
         status.get("progress_percent").and_then(Value::as_u64),
         serving_live,

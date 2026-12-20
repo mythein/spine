@@ -4,12 +4,13 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::board::{self, Figure};
 use super::theme::Theme;
 use crate::commands::usage::TokenUsageReport;
 use crate::output::{
@@ -309,7 +310,7 @@ fn draw_report_body(
     area: Rect,
     theme: &Theme,
 ) {
-    let cards_h: u16 = if area.width >= 68 { 5 } else { 4 };
+    let cards_h: u16 = if area.height >= 20 { 5 } else { 4 };
     let exp_h: u16 = if report.by_experience.is_empty() {
         4
     } else {
@@ -329,124 +330,51 @@ fn draw_report_body(
 
 fn draw_summary_cards(frame: &mut Frame, report: &TokenUsageReport, area: Rect, theme: &Theme) {
     let t = &report.totals;
-    if area.width < 68 {
-        let block = Block::bordered()
-            .border_type(BorderType::Plain)
-            .border_style(theme.border())
-            .title_top(theme.eyebrow("Summary", false));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let lines = vec![
-            Line::from(vec![
-                Span::styled(" Today ", theme.dim()),
-                Span::styled(format_tokens_compact(t.today_tokens), theme.bold()),
-                Span::styled("  ·  7d ", theme.dim()),
-                Span::styled(format_tokens_compact(t.week_tokens), theme.bold()),
-                Span::styled("  ·  All ", theme.dim()),
-                Span::styled(format_tokens_compact(t.all_time_tokens), theme.ink()),
-            ]),
-            Line::from(vec![
-                Span::styled(" Serving ", theme.dim()),
-                Span::styled(format_tokens_compact(t.serving_tokens), theme.green()),
-                Span::styled(
-                    format!(
-                        " ({} reqs)",
-                        format_tokens_exact(t.serving_requests_all_time)
-                    ),
-                    theme.faint(),
-                ),
-            ]),
-        ];
-        frame.render_widget(Paragraph::new(lines), inner);
-        return;
-    }
-
-    let [c1, c2, c3, c4] = Layout::horizontal([
-        Constraint::Ratio(1, 4),
-        Constraint::Ratio(1, 4),
-        Constraint::Ratio(1, 4),
-        Constraint::Ratio(1, 4),
-    ])
-    .areas(area);
-
-    draw_kpi_card(
-        frame,
-        c1,
-        "Today",
-        &format_tokens_compact(t.today_tokens),
-        &format!(
-            "{} serving · {} reqs",
+    let figures = [
+        Figure::new(
+            "Today",
+            format_tokens_compact(t.today_tokens),
+            theme.accent(),
+        )
+        .note(format!(
+            "{} serving, {} reqs",
             format_tokens_compact(t.serving_today_tokens),
             format_tokens_exact(t.serving_requests_today)
-        ),
-        theme.accent(),
-        theme,
-    );
-    draw_kpi_card(
-        frame,
-        c2,
-        "Last 7 days",
-        &format_tokens_compact(t.week_tokens),
-        &format!(
-            "{} serving · {} reqs",
+        ))
+        .days(report.daily.iter().map(|d| d.total_tokens).collect()),
+        Figure::new(
+            "Last 7 days",
+            format_tokens_compact(t.week_tokens),
+            theme.ink(),
+        )
+        .note(format!(
+            "{} serving, {} reqs",
             format_tokens_compact(t.serving_week_tokens),
             format_tokens_exact(t.serving_requests_week)
-        ),
-        theme.ink(),
-        theme,
-    );
-    draw_kpi_card(
-        frame,
-        c3,
-        "All time",
-        &format_tokens_compact(t.all_time_tokens),
-        &format!("{} training", format_tokens_compact(t.training_tokens)),
-        theme.ink(),
-        theme,
-    );
-    draw_kpi_card(
-        frame,
-        c4,
-        "Serving usage",
-        &format_tokens_compact(t.serving_tokens),
-        &format!(
-            "{} requests total",
+        ))
+        .rank(1),
+        Figure::new(
+            "All time",
+            format_tokens_compact(t.all_time_tokens),
+            theme.ink(),
+        )
+        .note(format!(
+            "{} training",
+            format_tokens_compact(t.training_tokens)
+        ))
+        .rank(3),
+        Figure::new(
+            "Serving usage",
+            format_tokens_compact(t.serving_tokens),
+            theme.green(),
+        )
+        .note(format!(
+            "{} requests",
             format_tokens_exact(t.serving_requests_all_time)
-        ),
-        theme.green(),
-        theme,
-    );
-}
-
-fn draw_kpi_card(
-    frame: &mut Frame,
-    area: Rect,
-    title: &str,
-    big: &str,
-    sub: &str,
-    accent: Style,
-    theme: &Theme,
-) {
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(theme.border())
-        .title_top(theme.eyebrow(title, false));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let room = inner.width.saturating_sub(1) as usize;
-    let lines = vec![
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(big.to_string(), accent.add_modifier(Modifier::BOLD)),
-            Span::styled(" TOK", theme.dim()),
-        ]),
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(clip(sub, room), theme.faint()),
-        ]),
+        ))
+        .rank(2),
     ];
-    frame.render_widget(Paragraph::new(lines), inner);
+    board::draw(frame, &figures, area, theme);
 }
 
 fn draw_daily_panel(
@@ -456,10 +384,6 @@ fn draw_daily_panel(
     area: Rect,
     theme: &Theme,
 ) {
-    let title_left = theme.eyebrow(
-        &format!("Daily Token Usage ({}d)", report.window_days),
-        false,
-    );
     let has_other = report
         .daily
         .iter()
@@ -477,11 +401,8 @@ fn draw_daily_panel(
     legend_spans.push(Span::raw(" "));
     let legend = Line::from(legend_spans).right_aligned();
 
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(theme.border())
-        .title_top(title_left)
-        .title_top(legend);
+    let title = format!("Daily Token Usage ({}d)", report.window_days);
+    let block = board::panel(&title, false, theme).title_top(legend);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -628,10 +549,7 @@ fn draw_daily_panel(
 }
 
 fn draw_experience_panel(frame: &mut Frame, report: &TokenUsageReport, area: Rect, theme: &Theme) {
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(theme.border())
-        .title_top(theme.eyebrow("By Experience", false));
+    let block = board::panel("By Experience", false, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -648,8 +566,15 @@ fn draw_experience_panel(frame: &mut Frame, report: &TokenUsageReport, area: Rec
     }
 
     let wide = inner.width >= 76;
-    let fixed = if wide { 48 } else { 30 };
+    let fixed = if wide { 50 } else { 30 };
     let name_w = (inner.width as usize).saturating_sub(fixed).clamp(12, 36);
+    // What is left over shows each one's part of all the tokens listed here: the columns
+    // before it take 53 cells beside the name, and the percentage five after the bar.
+    let share_w = (inner.width as usize)
+        .saturating_sub(53 + name_w + 5 + 1)
+        .min(24);
+    let shares = wide && share_w >= 8;
+    let listed: u64 = report.by_experience.iter().map(|e| e.total_tokens).sum();
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(report.by_experience.len() + 1);
     let mut header = vec![
@@ -660,7 +585,10 @@ fn draw_experience_panel(frame: &mut Frame, report: &TokenUsageReport, area: Rec
     if wide {
         header.push(Span::styled(format!("  {:>8}", "Serving"), theme.dim()));
         header.push(Span::styled(format!("  {:>6}", "Reqs"), theme.dim()));
-        header.push(Span::styled("  Updated", theme.dim()));
+        header.push(Span::styled(format!("  {:<12}", "Updated"), theme.dim()));
+    }
+    if shares {
+        header.push(Span::styled("Share", theme.dim()));
     }
     lines.push(Line::from(header));
 
@@ -714,7 +642,18 @@ fn draw_experience_panel(frame: &mut Frame, report: &TokenUsageReport, area: Rec
                 format!("  {:>6}", format_tokens_exact(row.serving_requests)),
                 theme.faint(),
             ));
-            spans.push(Span::styled(format!("  {updated}"), theme.dim()));
+            spans.push(Span::styled(format!("  {updated:<12}"), theme.dim()));
+        }
+        if shares && listed > 0 {
+            let part = row.total_tokens as f64 / listed as f64;
+            let filled = (part * share_w as f64).round() as usize;
+            let filled = filled.max(usize::from(row.total_tokens > 0)).min(share_w);
+            spans.push(Span::styled("━".repeat(filled), theme.accent()));
+            spans.push(Span::styled("─".repeat(share_w - filled), theme.track()));
+            spans.push(Span::styled(
+                format!(" {:>3.0}%", part * 100.0),
+                theme.faint(),
+            ));
         }
         lines.push(Line::from(spans));
     }
@@ -731,16 +670,13 @@ fn draw_footer(frame: &mut Frame, area: Rect, theme: &Theme) {
         ("Back", "q / Esc"),
         ("Quit", "Ctrl+Q"),
     ];
-    let mut spans = Vec::new();
-    for (i, (name, key)) in pairs.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(" │ ", theme.dim()));
-        }
-        spans.push(Span::styled(*name, theme.ink()));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(*key, theme.dim()));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let line = board::keys(
+        &pairs,
+        &["Refresh", "Commands", "Scroll", "Window"],
+        area.width as usize,
+        theme,
+    );
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 #[cfg(test)]

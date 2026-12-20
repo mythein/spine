@@ -5,6 +5,7 @@
 //! and opens the live Braille training dashboard for active experiences.
 
 mod app;
+mod board;
 mod jobs;
 mod lists;
 mod logo;
@@ -28,6 +29,7 @@ use crate::config::Settings;
 use crate::error::{CliError, Result};
 
 pub use app::App;
+pub(crate) use board::{ansi, dress, fits, grid, state_sign, Figure, Rows, Top};
 pub use theme::Theme;
 pub(crate) use watch::{
     adaptive_phase_label, fmt_compact_count, fmt_duration_compact, fmt_latency_ms, fmt_rate,
