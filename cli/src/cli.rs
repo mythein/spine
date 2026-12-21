@@ -787,8 +787,9 @@ pub enum AuthCommand {
     ///
     /// Prints the web console page that creates an API key named after this
     /// machine, asks for the key (the input is hidden), checks it with the
-    /// server and stores it as the default credential. Pass --add to add
-    /// another organization's API key without logging out first.
+    /// server and stores it as the default credential. A stored key that is no
+    /// longer accepted is replaced. Pass --add to add another organization's
+    /// API key without logging out first.
     Login {
         /// Add another organization's API key without logging out of existing keys
         #[arg(long)]

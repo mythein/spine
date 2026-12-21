@@ -153,6 +153,22 @@ impl CredentialStore {
         Ok(true)
     }
 
+    /// Forget a key the server no longer accepts, wherever it is stored, except under `keep`
+    /// (the id of the key that took its place). Other credentials stay.
+    pub fn forget_key(&self, key: &str, keep: &str) -> Result<()> {
+        let mut file = self.load()?;
+        let before = file.keys.len();
+        file.keys
+            .retain(|key_id, record| key_id == keep || record.key.trim() != key.trim());
+        if file.keys.len() == before {
+            return Ok(());
+        }
+        if (file.default.as_ref()).is_some_and(|key_id| !file.keys.contains_key(key_id)) {
+            file.default = None;
+        }
+        self.save(&file)
+    }
+
     /// Make `key_id` the default credential. It must be stored already.
     pub fn set_default(&self, key_id: &str) -> Result<()> {
         let mut file = self.load()?;

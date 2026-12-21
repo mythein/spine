@@ -141,6 +141,11 @@ impl Settings {
         }))
     }
 
+    /// Whether the key in use comes from `SPINE_API_KEY`, not from the stored credentials.
+    pub fn uses_environment_key(&self) -> bool {
+        self.env_api_key.is_some()
+    }
+
     /// The API key to use, or the error every authenticated command shows
     /// when there is none.
     pub fn require_credential(&self) -> Result<ActiveCredential> {

@@ -92,8 +92,83 @@ fn login_refuses_when_a_default_credential_is_stored() {
         "Error: Already logged in\nRun 'spine auth logout' before logging in again, or pass '--add' to store another organization's API key.\n"
     );
     assert_eq!(read(&sandbox.credentials_file()), before);
-    // The refusal comes before any new request (only the initial login's 2 calls).
-    assert_eq!(sandbox.server.requests().len(), 2);
+    // After the initial login's 2 calls, only the stored key is checked; the new one is not read.
+    let requests = sandbox.server.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].target, "/v1/auth/apikey/me");
+    assert_eq!(requests[2].api_key.as_deref(), Some(VALID_KEY));
+}
+
+/// A sandbox with two stored credentials, the default one no longer accepted by the server.
+fn with_a_rejected_default() -> Sandbox {
+    let sandbox = Sandbox::new();
+    let file = sandbox.credentials_file();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let record = |key: &str, name: &str| json!({"type": "manual", "key": key, "name": name});
+    let stored = json!({
+        "version": 1,
+        "default": "old-id",
+        "keys": {
+            "old-id": record("expired-key", "old-laptop"),
+            "other-id": record("other-key", "other-lab"),
+        }
+    });
+    std::fs::write(&file, stored.to_string()).unwrap();
+    sandbox
+}
+
+#[test]
+fn login_replaces_a_stored_key_the_server_rejects() {
+    let sandbox = with_a_rejected_default();
+    // The error a command shows sends the user to 'spine auth login'...
+    let refused = sandbox.run(&["auth", "whoami"]).failure(1);
+    assert!(
+        refused
+            .stderr
+            .contains("log in again with 'spine auth login'"),
+        "{}",
+        refused.stderr
+    );
+
+    // ...which takes the new key and forgets the old one, and only that one.
+    let outcome = sandbox
+        .run_with_input(&["auth", "login"], &format!("{VALID_KEY}\n"))
+        .success();
+    assert!(outcome.stdout.starts_with(
+        "The stored API key 'old-laptop' is no longer accepted. Log in with a new one to replace it.\n"
+    ));
+    assert!(outcome
+        .stdout
+        .ends_with("Removed the old API key 'old-laptop' from this machine.\n"));
+    assert!(!outcome.stdout.contains("expired-key") && !outcome.stderr.contains("expired-key"));
+    let stored: Value = serde_json::from_str(&read(&sandbox.credentials_file())).unwrap();
+    assert_eq!(stored["default"], mock::KEY_ID);
+    let ids: Vec<&String> = stored["keys"].as_object().unwrap().keys().collect();
+    assert_eq!(ids, [mock::KEY_ID, "other-id"]);
+    sandbox.run(&["auth", "whoami"]).success();
+}
+
+#[test]
+fn login_keeps_the_rejected_key_until_a_new_one_is_accepted() {
+    let sandbox = with_a_rejected_default();
+    let before = read(&sandbox.credentials_file());
+    let outcome = sandbox
+        .run_with_input(&["auth", "login"], "also-wrong\n")
+        .failure(1);
+    assert!(outcome.stderr.contains("Could not validate the API key"));
+    assert_eq!(read(&sandbox.credentials_file()), before);
+}
+
+#[test]
+fn login_does_not_replace_a_key_it_could_not_check() {
+    // Nothing listens there: the stored key may well be good.
+    let sandbox = with_a_rejected_default().env("SPINE_BASE_URL", "http://127.0.0.1:9");
+    let before = read(&sandbox.credentials_file());
+    let outcome = sandbox
+        .run_with_input(&["auth", "login"], &format!("{VALID_KEY}\n"))
+        .failure(1);
+    assert!(outcome.stderr.contains("Already logged in"));
+    assert_eq!(read(&sandbox.credentials_file()), before);
 }
 
 #[test]

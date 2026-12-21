@@ -68,6 +68,8 @@ pub enum UsageMsg {
 #[derive(Debug)]
 pub enum Msg {
     Profile(Result<Profile, String>),
+    /// The server no longer accepts this key.
+    KeyRejected(String),
     SignedIn(Result<SignedIn, String>),
     /// A line a command wrote: to standard output, or to standard error.
     Line {
@@ -163,6 +165,10 @@ pub fn profile(settings: Settings, key: String, tx: Sender<Msg>) {
         };
         let who = match client.get_json(&["v1", "auth", "whoami"], &[]) {
             Ok(who) => who,
+            Err(ApiError::Status { status: 401, .. }) => {
+                let _ = tx.send(Msg::KeyRejected(key));
+                return;
+            }
             Err(error) => {
                 let _ = tx.send(Msg::Profile(Err(error.tui_summary())));
                 return;
@@ -252,17 +258,19 @@ fn balance(money: &Value) -> Option<String> {
     })
 }
 
-pub fn sign_in(settings: Settings, key: String, tx: Sender<Msg>) {
+/// Check and store a pasted key, in place of `rejected`, the one no longer accepted.
+pub fn sign_in(settings: Settings, key: String, rejected: Option<String>, tx: Sender<Msg>) {
     thread::spawn(move || {
-        let result = store_key_checked(&settings, &key).map_err(|error| match error {
-            StoreKeyError::Api(ApiError::Status {
-                status: 401 | 403, ..
-            }) => "That API key was rejected. Check it and try again.".into(),
-            StoreKeyError::Api(api_err) => api_err.tui_summary(),
-            StoreKeyError::Validation(cli_err) | StoreKeyError::Other(cli_err) => {
-                safe_client_error(cli_err)
-            }
-        });
+        let result =
+            store_key_checked(&settings, &key, rejected.as_deref()).map_err(|error| match error {
+                StoreKeyError::Api(ApiError::Status {
+                    status: 401 | 403, ..
+                }) => "That API key was rejected. Check it and try again.".into(),
+                StoreKeyError::Api(api_err) => api_err.tui_summary(),
+                StoreKeyError::Validation(cli_err) | StoreKeyError::Other(cli_err) => {
+                    safe_client_error(cli_err)
+                }
+            });
         if result.is_ok() {
             crate::consent::sync_backend_with_key(&settings, key.trim(), "tui");
         }
