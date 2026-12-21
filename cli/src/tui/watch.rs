@@ -1226,6 +1226,10 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
     let [line1, line2] =
         Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
 
+    let code_name = state
+        .experience
+        .as_ref()
+        .and_then(|exp| crate::opaque::clean_code_name(exp.get("code_name")));
     let (title, project_slug, started_raw) = if let Some(exp) = &state.experience {
         let name = cell(exp.get("name"), "");
         let title = if name.is_empty() {
@@ -1268,8 +1272,15 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
     let id_w = width(&state.target_id);
     let slug_w = project_slug.map_or(0, |s| width("  ·  ") + width(s));
     let show_slug = project_slug.is_some() && width(&title) + id_w + 2 + slug_w <= left1_room;
+    let code_w = code_name
+        .as_deref()
+        .map_or(0, |c| width("  ·  ") + width(c));
+    let show_code = code_name.is_some()
+        && width(&title) + id_w + 2 + if show_slug { slug_w } else { 0 } + code_w <= left1_room;
     let title_room = left1_room
-        .saturating_sub(id_w + 2 + if show_slug { slug_w } else { 0 })
+        .saturating_sub(
+            id_w + 2 + if show_slug { slug_w } else { 0 } + if show_code { code_w } else { 0 },
+        )
         .max(8);
 
     let mut left1_spans = vec![
@@ -1277,6 +1288,10 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
         Span::raw("  "),
         Span::styled(state.target_id.clone(), theme.dim()),
     ];
+    if let Some(code) = code_name.filter(|_| show_code) {
+        left1_spans.push(Span::styled("  ·  ", theme.dim()));
+        left1_spans.push(Span::styled(code, theme.faint()));
+    }
     if show_slug {
         if let Some(slug) = project_slug {
             left1_spans.push(Span::styled("  ·  ", theme.dim()));
@@ -3788,6 +3803,7 @@ mod tests {
             "experience_id": "exp-lean",
             "project_slug": "formal-math",
             "name": "Lean4 Proof Search",
+            "code_name": "M-v13-moonwalk-exp-midi-en-3fa9c2",
             "stage": "training",
             "progress_percent": 56,
             "summary": "Training in progress.",
@@ -3834,6 +3850,7 @@ mod tests {
         let frame = render(&state, 120, 30);
         for want in [
             "Lean4 Proof Search",
+            "M-v13-moonwalk-exp-midi-en-3fa9c2",
             "formal-math",
             "2026-12-18 11:00 UTC",
             "round 4/8",

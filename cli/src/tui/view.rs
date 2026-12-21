@@ -883,11 +883,14 @@ fn follow_lines(
         let stage = cell(exp.get("stage"), "setting_up");
         let label = exp_stage_label(&stage);
         let name = cell(exp.get("name"), "");
-        let title = if name.is_empty() {
+        let mut title = if name.is_empty() {
             format!("Experience {target_id}")
         } else {
             format!("{name} · {target_id}")
         };
+        if let Some(code) = crate::opaque::clean_code_name(exp.get("code_name")) {
+            title.push_str(&format!(" · {code}"));
+        }
         lines.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(title, theme.faint()),

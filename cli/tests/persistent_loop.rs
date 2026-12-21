@@ -15,6 +15,7 @@ use tiny_http::{Header, Response, Server};
 const KEY: &str = "mock-key-persistent-0000";
 const PROJECT_ID: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const EXPERIENCE_ID: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+const CODE_NAME: &str = "M-v13-moonwalk-exp-midi-tr-3fa9c2";
 const TASK_ID: &str = "11111111-1111-1111-1111-111111111111";
 const RUN_ID: &str = "33333333-3333-3333-3333-333333333333";
 const MODEL_ID: &str = "22222222-2222-2222-2222-222222222222";
@@ -156,6 +157,7 @@ impl StubServer {
                         "project_id": PROJECT_ID,
                         "project_slug": "logistics-ops",
                         "name": "Delivery routing",
+                        "code_name": CODE_NAME,
                         "stage": st.exp_stage,
                         "progress_percent": if st.exp_stage == "training" { json!(45) } else { Value::Null },
                         "summary": match st.exp_stage.as_str() {
@@ -237,6 +239,7 @@ impl StubServer {
                         "project_id": PROJECT_ID,
                         "project_slug": "logistics-ops",
                         "name": "Delivery routing",
+                        "code_name": CODE_NAME,
                         "stage": st.exp_stage,
                         "progress_percent": if st.exp_stage == "training" { json!(45) } else { Value::Null },
                         "summary": "Ready and serving live decisions.",
@@ -285,6 +288,7 @@ impl StubServer {
                         detail["experiences"] = json!([{
                             "experience_id": EXPERIENCE_ID,
                             "name": "Delivery routing",
+                            "code_name": CODE_NAME,
                             "stage": st.exp_stage,
                             "summary": "Ready and serving live decisions.",
                             "served": st.exp_serving_live,
@@ -967,6 +971,7 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     assert_eq!(code, 0, "stderr: {stderr}");
     let proj_info: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(proj_info["slug"], "logistics-ops");
+    assert_eq!(proj_info["experiences"][0]["code_name"], CODE_NAME);
     assert!(!stdout.contains("experience_runtime"));
     assert!(!stdout.contains("github_repo"));
 
@@ -1054,6 +1059,8 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     assert_eq!(code, 0, "stderr: {stderr}");
     let watched: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(watched["stage"], "ready");
+    assert_eq!(watched["code_name"], CODE_NAME);
+    assert_eq!(watched["name"], "Delivery routing");
     assert_eq!(watched["serving"]["live"], true);
     assert_eq!(watched["started_at"], "2026-12-18T08:06:00Z");
     assert_eq!(watched["training"]["actors"], 64);
@@ -1069,6 +1076,8 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
         run_spine_in(ws.path(), &stub.url, &["exp", "status", EXPERIENCE_ID], "");
     assert_eq!(code, 0, "stderr: {stderr}");
     for want in [
+        "Code name",
+        CODE_NAME,
         "Learning",
         "4 / 8",
         "36 / 64",
@@ -1099,6 +1108,18 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
         );
     }
     assert!(!table_out.contains("lr=1e-4"), "{table_out}");
+
+    // The experience list shows each experience's code name beside its own name.
+    let (code, list_out, stderr) = run_spine_in(ws.path(), &stub.url, &["exp", "list"], "");
+    assert_eq!(code, 0, "stderr: {stderr}");
+    for want in ["Code name", "Delivery routing", CODE_NAME] {
+        assert!(list_out.contains(want), "missing {want:?}:\n{list_out}");
+    }
+    let (code, list_json, stderr) =
+        run_spine_in(ws.path(), &stub.url, &["exp", "list", "--json"], "");
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let listed: Value = serde_json::from_str(&list_json).unwrap();
+    assert_eq!(listed["experiences"][0]["code_name"], CODE_NAME);
 
     // 4. Experience needs_input sanitizes clarifying questions (drops forbidden terms)
     stub.state.lock().unwrap().exp_stage = "needs_input".into();
@@ -1441,6 +1462,40 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
             );
         }
     }
+
+    // Experience results carry the stable code name next to the experience's own name.
+    let tool_json = |line: &Value| -> Value {
+        serde_json::from_str(line["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        tool_json(&lines[4])["experiences"][0]["code_name"],
+        CODE_NAME
+    );
+    assert_eq!(tool_json(&lines[6])["code_name"], CODE_NAME);
+    assert_eq!(
+        tool_json(&lines[7])["experiences"][0]["code_name"],
+        CODE_NAME
+    );
+    let status = tool_json(&lines[8]);
+    assert_eq!(status["code_name"], CODE_NAME);
+    assert_eq!(status["name"], "Delivery routing");
+    for (tool, desc) in tools.iter().map(|t| {
+        (
+            t["name"].as_str().unwrap(),
+            t["description"].as_str().unwrap(),
+        )
+    }) {
+        if matches!(
+            tool,
+            "create_experience" | "list_experiences" | "get_experience_status"
+        ) {
+            assert!(
+                desc.contains("code_name"),
+                "{tool} should mention code_name: {desc}"
+            );
+        }
+    }
+    assert!(instructions.contains("code name"));
 
     // Verify local file uploads actually occurred for safe files only (2 uploads total)
     assert_eq!(stub.state.lock().unwrap().uploaded_blobs.len(), 2);

@@ -137,7 +137,7 @@ pub fn table(kind: Kind, json: &Value) -> Option<Table> {
                     0 => "No experiences yet. Create one with spine experience create --project <id> --brief \"...\"".into(),
                     n => plural(n, "experience", "experiences"),
                 },
-                columns: vec!["Experience", "Name", "Stage", "Serving", "Updated"],
+                columns: vec!["Experience", "Name", "Code name", "Stage", "Serving", "Updated"],
                 rows: experiences
                     .iter()
                     .map(|exp| {
@@ -166,6 +166,7 @@ pub fn table(kind: Kind, json: &Value) -> Option<Table> {
                                 Tone::Quiet,
                             ),
                             Cell::Text(cell(exp.get("name"), ""), Tone::Plain),
+                            Cell::Text(cell(exp.get("code_name"), "-"), Tone::Quiet),
                             Cell::Status(exp_stage_label(&stage).to_string(), tone),
                             served,
                             Cell::Text(short_time(&updated), Tone::Quiet),
@@ -217,18 +218,23 @@ mod tests {
         let exps = table(
             Kind::Experiences,
             &json!({"experiences": [
-                {"experience_id": "e-1", "name": "Routing", "stage": "ready", "served": true, "updated_at": "2026-12-18T09:05:00Z"},
+                {"experience_id": "e-1", "name": "Routing", "code_name": "M-v13-moonwalk-exp-midi-tr-3fa9c2", "stage": "ready", "served": true, "updated_at": "2026-12-18T09:05:00Z"},
                 {"experience_id": "e-2", "name": "Pricing", "stage": "needs_input", "served": false, "updated_at": "2026-12-18T09:05:00Z"}
             ]}),
         )
         .unwrap();
         assert_eq!(exps.title, "2 experiences");
-        assert_eq!(exps.rows[0][2], Cell::Status("Ready".into(), Tone::Good));
-        assert_eq!(exps.rows[0][3], Cell::Status("Live".into(), Tone::Good));
         assert_eq!(
-            exps.rows[1][2],
+            exps.rows[0][2],
+            Cell::Text("M-v13-moonwalk-exp-midi-tr-3fa9c2".into(), Tone::Quiet)
+        );
+        assert_eq!(exps.rows[1][2], Cell::Text("-".into(), Tone::Quiet));
+        assert_eq!(exps.rows[0][3], Cell::Status("Ready".into(), Tone::Good));
+        assert_eq!(exps.rows[0][4], Cell::Status("Live".into(), Tone::Good));
+        assert_eq!(
+            exps.rows[1][3],
             Cell::Status("Needs input".into(), Tone::Warn)
         );
-        assert_eq!(exps.rows[1][3], Cell::Text("Off".into(), Tone::Quiet));
+        assert_eq!(exps.rows[1][4], Cell::Text("Off".into(), Tone::Quiet));
     }
 }

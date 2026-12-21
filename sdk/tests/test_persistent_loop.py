@@ -22,6 +22,7 @@ MODEL_ID = "22222222-2222-2222-2222-222222222222"
 ER_MODEL_ID = "55555555-5555-5555-5555-555555555555"
 RUN_ID = "33333333-3333-3333-3333-333333333333"
 DECISION_ID = "44444444-4444-4444-4444-444444444444"
+CODE_NAME = "M-v13-moonwalk-exp-midi-tr-3fa9c2"
 
 
 @pytest.fixture()
@@ -87,6 +88,7 @@ def server() -> Iterator[Tuple[str, List[Tuple[str, str, Any]], Dict[str, Any]]]
             "project_id": PROJECT_ID,
             "project_slug": "logistics-ops",
             "name": "Delivery routing",
+            "code_name": CODE_NAME,
             "stage": state["exp_stage"],
             "progress_percent": 50 if state["exp_stage"] == "training" else None,
             "summary": "Ready and serving live decisions.",
@@ -153,6 +155,7 @@ def server() -> Iterator[Tuple[str, List[Tuple[str, str, Any]], Dict[str, Any]]]
             "project_id": PROJECT_ID,
             "project_slug": "logistics-ops",
             "name": "Delivery routing",
+            "code_name": CODE_NAME,
             "stage": state["exp_stage"],
             "progress_percent": 50 if state["exp_stage"] == "training" else None,
             "summary": "Ready and serving live decisions.",
@@ -211,6 +214,7 @@ def server() -> Iterator[Tuple[str, List[Tuple[str, str, Any]], Dict[str, Any]]]
                         {
                             "experience_id": EXPERIENCE_ID,
                             "name": "Delivery routing",
+                            "code_name": CODE_NAME,
                             "stage": state["exp_stage"],
                             "summary": "Ready and serving live decisions.",
                             "served": state["exp_serving_live"],
@@ -559,6 +563,16 @@ def test_sdk_always_on_projects_and_experiences_fluent_flow(
     assert isinstance(exp, spine.Experience)
     assert exp.experience_id == EXPERIENCE_ID
     assert exp.stage == "training"
+    assert exp.name == "Delivery routing"
+    assert exp.code_name == CODE_NAME
+    assert exp.last_status.code_name == CODE_NAME
+    assert exp.to_dict()["code_name"] == CODE_NAME
+    listed_exps = proj.list_experiences()
+    assert [e.code_name for e in listed_exps] == [CODE_NAME]
+    assert listed_exps[0].to_dict()["code_name"] == CODE_NAME
+    proj.refresh()
+    assert proj.experiences[0]["code_name"] == CODE_NAME
+    assert proj.experiences[0]["name"] == "Delivery routing"
     assert len(state["uploaded_blobs"]) == 2
     create_call = next(b for m, p, b in requests if m == "POST" and p == "/v1/experiences")
     assert create_call["start"] is False
@@ -701,3 +715,40 @@ def test_sdk_stateful_decide_and_no_legacy_task_run_model_wrappers(
     with pytest.raises(SpineError):
         client.decide(ER_MODEL_ID, {"x": 1}, feedback={"prev_reward": True})
     assert len(requests) == before
+
+
+def test_code_names_are_optional_and_only_accepted_in_the_exact_shape() -> None:
+    from spine.experiences import clean_code_name
+
+    for good in (
+        CODE_NAME,
+        "M-v13-moonwalk-mod-midi-tr-8b01de",
+        "M-v1-abc-exp-mini-en-000000",
+        "M-v999-abcdefghijkl-mod-maxi-en-abcdef",
+    ):
+        assert clean_code_name(good) == good
+    for bad in (
+        None,
+        42,
+        "",
+        "m-v13-moonwalk-exp-midi-tr-3fa9c2",
+        "M-v1000-moonwalk-exp-midi-tr-3fa9c2",
+        "M-v13-mo-exp-midi-tr-3fa9c2",
+        "M-v13-moonwalk-run-midi-tr-3fa9c2",
+        "M-v13-moonwalk-exp-mega-tr-3fa9c2",
+        "M-v13-moonwalk-exp-midi-de-3fa9c2",
+        "M-v13-moonwalk-exp-midi-tr-3FA9C2",
+        "M-v13-moonwalk-exp-midi-tr-3fa9c2\n",
+        "M-v\u0661\u0663-moonwalk-exp-midi-tr-3fa9c2",
+    ):
+        assert clean_code_name(bad) is None, bad
+
+    # An older server sends no code name; a malformed one is dropped. The name is untouched.
+    base = {"experience_id": EXPERIENCE_ID, "name": "Order dispatch", "stage": "ready"}
+    older = spine.ExperienceSummary.from_raw(base)
+    assert older.code_name is None and older.name == "Order dispatch"
+    malformed = spine.ExperienceStatus.from_raw(dict(base, code_name="/tmp/experience.so"))
+    assert malformed.code_name is None
+    assert malformed.to_dict()["code_name"] is None
+    good_status = spine.ExperienceStatus.from_raw(dict(base, code_name=CODE_NAME))
+    assert good_status.code_name == CODE_NAME and good_status.name == "Order dispatch"
