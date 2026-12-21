@@ -45,7 +45,7 @@ This document lists the HTTP requests made by `spine` `0.10.0` and the `mythein-
 | `POST /v1/experiences/{id}/files/{file_id}/complete` | after `PUT` to `upload.url` | completed `file` record |
 | `DELETE /v1/experiences/{id}/files/{file_id}` -> `204` | `experience remove-file`, failed upload cleanup | none |
 
-## Decisions, questions, and outcomes
+## Live answers, questions, and outcomes
 
 | Request | Used by | Key fields |
 | --- | --- | --- |

@@ -5,17 +5,17 @@
 
 # Spine
 
-Spine is Mythein's always-on platform for creating **Projects** and **Experiences** that continuously learn from your data, accept plain-language updates, and serve live decisions. This repository holds the `spine` CLI, full-screen TUI, and stdio MCP server (written in Rust, in `cli/`), and the stdlib-only Python SDK (in `sdk/`).
+Spine by Mythein is an always-on training learner: an AI system that keeps learning your **Projects** and **Experiences** from what you share, takes plain-language updates, and answers live once it does better than your current method. This repository holds the `spine` CLI, full-screen TUI, and stdio MCP server (written in Rust, in `cli/`), and the stdlib-only Python SDK (in `sdk/`).
 
 Guides and examples live in the [Spine cookbook](https://github.com/mythein/spine-cookbook).
 
-<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.13.0 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live serving decisions, and token usage.">
+<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.13.0 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live answers, and token usage.">
 
 ## What is in 0.10.0
 
 - **Project -> Experience workflow:** Organize durable shared context in `spine project`, and create always-on learners in `spine experience` (`exp`). Experiences start automatically by default, absorb conversational updates and files, and promote improved versions to live serving seamlessly.
 - **Direct inference & outcomes:** Query any live experience with `spine decide` (including stateful `--session-id`, `--reset-session`, and `--feedback`), ask plain-language questions with `spine ask`, and report real-world outcomes with `spine outcome`.
-- **Full-screen TUI with live training dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with a grid of figures (projects, experiences, live, learning, needs input, tokens today), the latest activity, and a rich Unicode Braille live training dashboard (`iter`/`budget` bars, streams, trials, decisions, `trials/s`, score curves, checkpoints, events, and learned takeaways), respecting `NO_COLOR`.
+- **Full-screen TUI with a live learning dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with a grid of figures (projects, experiences, live, learning, needs input, tokens today), the latest activity, and a rich Unicode Braille live learning dashboard (`iter`/`budget` bars, streams, trials, answers, `trials/s`, score curves, checkpoints, events, and learned takeaways), respecting `NO_COLOR`.
 - **Built-in MCP server (`spine mcp`):** Exposes strictly the 12 core `Project -> Experience` tools over stdio so Claude, Codex, and Antigravity can manage projects, send updates, answer clarifying questions, upload local files safely, and call `decide`/`ask_experience`/`report_outcome`.
 - **External data & trace imports:** Pull traces from Langfuse or LangSmith (with raw I/O redacted by default) or dataset splits from Hugging Face directly into an experience with `spine experience import`, or export locally with `-o`.
 
@@ -102,10 +102,10 @@ spine experience decide ID --state JSON|@FILE|- [--taken JSON] [--effort fast|st
                         [--session-id ID] [--reset-session] [--feedback JSON]
 spine experience ask ID QUESTION         Ask a live experience a question in plain language
 
-spine decide ID --state JSON|@FILE|- ... Shorthand for asking a live experience for a decision
+spine decide ID --state JSON|@FILE|- ... Shorthand for asking a live experience for an answer
 spine ask ID QUESTION                    Shorthand for asking a live experience in plain language
 spine outcome DECISION_ID [--reward N] [--outcome JSON|@FILE|-]
-                                         Report what happened after a decision
+                                         Report how an answer turned out
 
 spine billing balance                    Prepaid balance
 spine billing prices                     Price of each GPU type per GPU-hour
@@ -125,7 +125,7 @@ Launching bare `spine` at a terminal opens the full-screen interface:
 
 - **Sign in:** Choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
 - **Overview and empty workspace:** A grid of figures on top shows projects, experiences, how many are live, learning or waiting for your input, and the tokens used today, with the latest activity below it. Narrow windows keep the figures that matter most. When empty, a crisp Mythein aperture header shows quick-start hints.
-- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline training metrics and learned takeaways, press `w` or `Enter` to open the live Braille training dashboard (`Score` chart, `trials/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to test a live decision, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
+- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline progress and learned takeaways, press `w` or `Enter` to open the live Braille learning dashboard (`Score` chart, `trials/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to try a live answer, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
 - **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/update`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
 
 Keys in the workspace: `Tab` switch pane, `↑/↓` select, `u` update/answer, `t` test decide, `p` pause/resume, `r` refresh, `/` commands, `Ctrl+Q` quit. Piped or scripted, bare `spine` exits with a usage error (code 2).
@@ -133,7 +133,7 @@ Keys in the workspace: `Tab` switch pane, `↑/↓` select, `u` update/answer, `
 ### Projects and Experiences
 
 ```sh
-spine project create "Logistics" --summary "Fleet routing and inventory decisions"
+spine project create "Logistics" --summary "Fleet routing and inventory planning"
 spine project use logistics
 
 spine experience create "Delivery routing" \
@@ -157,7 +157,7 @@ Provider credentials (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGSMITH_A
 
 Files are uploaded straight from your machine to storage through a signed link; your Spine API key is never sent to storage.
 
-### Live decisions and outcomes
+### Live answers and outcomes
 
 ```sh
 spine decide EXPERIENCE_ID --state '{"stock": 4, "day": 2}' --effort fast
@@ -165,7 +165,7 @@ spine outcome DECISION_ID --reward 1.5
 spine ask EXPERIENCE_ID "Stock is at 4 on day 2. How much should I order?"
 ```
 
-Pass `--state` as inline JSON, `@FILE`, or `-` for standard input. For stateful multi-step experiences, pass `--session-id` (and `--reset-session` at episode boundaries) plus optional `--feedback`.
+Pass `--state` as inline JSON, `@FILE`, or `-` for standard input. For stateful multi-step experiences, pass `--session-id` (and `--reset-session` when a new run starts) plus optional `--feedback`.
 
 ### MCP server
 
@@ -222,9 +222,9 @@ client.import_langfuse(exp.experience_id, tags=["routing"], only_scored=True)
 client.import_langsmith(exp.experience_id, project="support-router")
 client.import_huggingface(exp.experience_id, "org/dataset", split="train", limit=500)
 
-# Ask a live experience for a decision and report the outcome
-decision = exp.decide({"stock": 4, "day": 2}, session_id="store-1")
-client.report_outcome(decision["decision_id"], reward=1.5)
+# Ask a live experience for an answer and report how it turned out
+answer = exp.decide({"stock": 4, "day": 2}, session_id="store-1")
+client.report_outcome(answer["decision_id"], reward=1.5)
 answer = exp.ask("Stock is at 4 on day 2. How much should I order?")
 ```
 
