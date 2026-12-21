@@ -599,7 +599,8 @@ pub fn welcome_lines(app: &App, room: usize, theme: &Theme) -> Vec<Line<'static>
         ),
         None => (
             "Welcome to Spine".to_string(),
-            "Train models on your own decisions, from the terminal.".to_string(),
+            "An always-on learner for your projects and experiences, from the terminal."
+                .to_string(),
         ),
     };
     let shortcuts: &[(&str, &str)] = if app.signed_in() {

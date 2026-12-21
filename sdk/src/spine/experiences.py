@@ -54,7 +54,7 @@ STORED_UPDATE_KINDS = UPDATE_KINDS | {"onboarding"}
 EXPERIENCE_ACTIONS = frozenset({"pause", "resume", "archive", "unarchive", "serve", "stop_serving"})
 MAX_INLINE_FILES = 5
 MAX_INLINE_FILE_BYTES = 256 * 1024
-DEFAULT_CLARIFYING_QUESTION = "What outcome should count as a better decision here?"
+DEFAULT_CLARIFYING_QUESTION = "What outcome should count as a better result here?"
 DEFAULT_ASK_FALLBACK = "The experience gave no answer."
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}$")
 
@@ -138,12 +138,12 @@ def default_summary_for_stage(stage: str) -> str:
         "idle": "Created and waiting to start.",
         "setting_up": "Preparing your experience from the brief and files.",
         "updating": "Reviewing your latest updates and adjusting the experience.",
-        "training": "Training in progress.",
+        "training": "Learning in progress.",
         "ready": "Ready.",
         "needs_input": "Mythein needs a quick clarification before continuing.",
         "paused": "Paused. Send resume to continue.",
         "archived": "Archived.",
-        "error": "Training stopped unexpectedly. Send an update or resume to retry.",
+        "error": "Learning stopped unexpectedly. Send an update or resume to retry.",
     }
     return defaults.get(stage, "Updating experience status.")
 

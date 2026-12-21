@@ -446,7 +446,7 @@ pub(crate) fn stage_label(stage: &str) -> &'static str {
     match stage {
         "idle" => "Idle",
         "setting_up" => "Setting up",
-        "training" => "Training",
+        "training" => "Learning",
         "updating" => "Updating",
         "ready" => "Ready",
         "needs_input" => "Needs input",
