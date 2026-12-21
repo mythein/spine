@@ -361,7 +361,15 @@ fn show_detail(project: &Value, format: Format, just_created: bool) {
 
     if let Some(exps) = project.get("experiences").and_then(Value::as_array) {
         let mut table =
-            TableView::new(&["Experience ID", "Name", "Stage", "Live", "Summary", "Updated"])
+            TableView::new(&[
+                "Experience ID",
+                "Name",
+                "Code name",
+                "Stage",
+                "Live",
+                "Summary",
+                "Updated",
+            ])
                 .titled(match exps.len() {
                     0 => format!(
                         "No experiences in {slug} yet. Create one with 'spine experience create --project {slug} --brief \"...\"'"
@@ -378,6 +386,7 @@ fn show_detail(project: &Value, format: Format, just_created: bool) {
             table.row([
                 cell(exp.get("experience_id"), ""),
                 cell(exp.get("name"), ""),
+                cell(exp.get("code_name"), "-"),
                 stage_label(&stage).to_string(),
                 live.to_string(),
                 cell(exp.get("summary"), ""),

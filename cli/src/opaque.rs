@@ -483,6 +483,45 @@ pub(crate) fn safe_schema(value: &Value) -> bool {
     }
 }
 
+/// Returns a Mythein code name (`M-v13-moonwalk-exp-midi-tr-3fa9c2`) only when it matches
+/// `^M-v\d{1,3}-[a-z]{3,12}-(exp|mod)-(mini|midi|maxi)-(tr|en)-[0-9a-f]{6}$`; anything else
+/// is treated as absent.
+pub(crate) fn clean_code_name(raw: Option<&Value>) -> Option<String> {
+    let text = raw?.as_str()?;
+    let mut parts = text.split('-');
+    let ok = parts.next() == Some("M")
+        && parts.next().is_some_and(|v| {
+            v.strip_prefix('v').is_some_and(|n| {
+                (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+        && parts.next().is_some_and(|w| {
+            (3..=12).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase())
+        })
+        && parts.next().is_some_and(|k| matches!(k, "exp" | "mod"))
+        && parts
+            .next()
+            .is_some_and(|s| matches!(s, "mini" | "midi" | "maxi"))
+        && parts.next().is_some_and(|l| matches!(l, "tr" | "en"))
+        && parts.next().is_some_and(|h| {
+            h.len() == 6 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        && parts.next().is_none();
+    ok.then(|| text.to_string())
+}
+
+/// A model's code name (kind `mod`, for example `M-v13-moonwalk-mod-midi-tr-8b01de`) in the
+/// exact shape, or `None`.
+pub(crate) fn clean_model_code_name(raw: Option<&Value>) -> Option<String> {
+    clean_code_name(raw).filter(|code| code.split('-').nth(3) == Some("mod"))
+}
+
+fn insert_code_name(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
+    if let Some(code) = clean_code_name(src.get("code_name")) {
+        dst.insert("code_name".into(), json!(code));
+    }
+}
+
 fn sanitize_stage(raw: Option<&str>) -> &'static str {
     raw.and_then(|s| PUBLIC_STAGES.iter().copied().find(|allowed| *allowed == s))
         .unwrap_or("idle")
@@ -503,6 +542,7 @@ fn sanitize_project_experience_brief(raw: &Value) -> Option<Value> {
             clean.insert(key.into(), v.clone());
         }
     }
+    insert_code_name(&mut clean, obj);
     clean.insert("stage".into(), json!(stage));
     clean.insert("summary".into(), json!(summary));
     clean.insert(
@@ -581,6 +621,7 @@ pub(crate) fn sanitize_experience_summary(raw: &Value) -> Value {
             clean.insert(key.into(), v.clone());
         }
     }
+    insert_code_name(&mut clean, obj);
     for key in ["project_id", "project_slug", "served_model_id"] {
         if let Some(v) = obj.get(key) {
             if v.is_string() || v.is_null() {
@@ -650,6 +691,7 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
             clean.insert(key.into(), v.clone());
         }
     }
+    insert_code_name(&mut clean, obj);
     if let Some(v) = obj.get("started_at") {
         if let Some(s) = v.as_str().filter(|s| is_safe_public_text(s, 64, false)) {
             clean.insert("started_at".into(), json!(s));
@@ -775,6 +817,9 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
         .filter(|n| n.is_finite() && *n >= 0.0)
     {
         clean_serving.insert("latency_ms".into(), json!(latency));
+    }
+    if let Some(code) = clean_model_code_name(serving.and_then(|s| s.get("model_code_name"))) {
+        clean_serving.insert("model_code_name".into(), json!(code));
     }
     clean.insert("serving".into(), Value::Object(clean_serving));
 
@@ -1873,6 +1918,92 @@ mod tests {
         ] {
             assert!(!contains_forbidden(safe), "should be safe: {safe}");
         }
+    }
+
+    #[test]
+    fn code_names_pass_only_in_the_exact_shape() {
+        for good in [
+            "M-v13-moonwalk-exp-midi-tr-3fa9c2",
+            "M-v13-moonwalk-mod-midi-tr-8b01de",
+            "M-v1-abc-exp-mini-en-000000",
+            "M-v999-abcdefghijkl-mod-maxi-en-abcdef",
+        ] {
+            assert_eq!(clean_code_name(Some(&json!(good))).as_deref(), Some(good));
+        }
+        for bad in [
+            json!(null),
+            json!(42),
+            json!(""),
+            json!("m-v13-moonwalk-exp-midi-tr-3fa9c2"),
+            json!("M-13-moonwalk-exp-midi-tr-3fa9c2"),
+            json!("M-v1000-moonwalk-exp-midi-tr-3fa9c2"),
+            json!("M-v13-mo-exp-midi-tr-3fa9c2"),
+            json!("M-v13-abcdefghijklm-exp-midi-tr-3fa9c2"),
+            json!("M-v13-Moonwalk-exp-midi-tr-3fa9c2"),
+            json!("M-v13-moonwalk-run-midi-tr-3fa9c2"),
+            json!("M-v13-moonwalk-exp-mega-tr-3fa9c2"),
+            json!("M-v13-moonwalk-exp-midi-de-3fa9c2"),
+            json!("M-v13-moonwalk-exp-midi-tr-3FA9C2"),
+            json!("M-v13-moonwalk-exp-midi-tr-3fa9c"),
+            json!("M-v13-moonwalk-exp-midi-tr-3fa9c2-x"),
+            json!(" M-v13-moonwalk-exp-midi-tr-3fa9c2"),
+        ] {
+            assert_eq!(clean_code_name(Some(&bad)), None, "{bad}");
+        }
+        assert_eq!(clean_code_name(None), None);
+
+        let summary = sanitize_experience_summary(&json!({
+            "experience_id": "e-1",
+            "name": "Order dispatch",
+            "code_name": "M-v13-moonwalk-exp-midi-tr-3fa9c2",
+        }));
+        assert_eq!(summary["name"], "Order dispatch");
+        assert_eq!(summary["code_name"], "M-v13-moonwalk-exp-midi-tr-3fa9c2");
+        let status = sanitize_experience_status(&json!({
+            "experience_id": "e-1",
+            "name": "Order dispatch",
+            "code_name": "/tmp/experience.so",
+        }));
+        assert!(status.get("code_name").is_none());
+        assert_eq!(status["name"], "Order dispatch");
+        let with_model = sanitize_experience_status(&json!({
+            "experience_id": "e-1",
+            "name": "Order dispatch",
+            "serving": {"live": true, "status": "live", "model_code_name": "M-v13-moonwalk-mod-midi-tr-8b01de"},
+        }));
+        assert_eq!(
+            with_model["serving"]["model_code_name"],
+            "M-v13-moonwalk-mod-midi-tr-8b01de"
+        );
+        for bad in [
+            json!("M-v13-moonwalk-exp-midi-tr-3fa9c2"),
+            json!("model-7"),
+            json!(null),
+        ] {
+            let clean = sanitize_experience_status(&json!({
+                "experience_id": "e-1",
+                "serving": {"live": false, "status": "off", "model_code_name": bad},
+            }));
+            assert!(clean["serving"].get("model_code_name").is_none(), "{bad}");
+        }
+        let older =
+            sanitize_experience_status(&json!({"experience_id": "e-1", "name": "Order dispatch"}));
+        assert!(older.get("code_name").is_none());
+        assert!(older["serving"].get("model_code_name").is_none());
+        let project = sanitize_project(&json!({
+            "project_id": "p-1",
+            "experiences": [
+                {"experience_id": "e-1", "name": "A", "code_name": "M-v13-moonwalk-exp-midi-tr-3fa9c2"},
+                {"experience_id": "e-2", "name": "B", "code_name": "not-a-code-name"},
+                {"experience_id": "e-3", "name": "C", "code_name": null}
+            ]
+        }));
+        assert_eq!(
+            project["experiences"][0]["code_name"],
+            "M-v13-moonwalk-exp-midi-tr-3fa9c2"
+        );
+        assert!(project["experiences"][1].get("code_name").is_none());
+        assert!(project["experiences"][2].get("code_name").is_none());
     }
 
     #[test]

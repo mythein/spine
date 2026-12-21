@@ -1225,14 +1225,18 @@ fn draw_experiences(frame: &mut Frame, state: &WorkspaceState, area: Rect, theme
             stage_label(&stage)
         };
         let updated = format_exp_relative(exp);
-        let name = vec![
+        let title = cell(exp.get("name"), &cell(exp.get("experience_id"), ""));
+        let title_w = width(&title);
+        let mut name = vec![
             mark.clone(),
             Span::styled(format!("{} ", standing.glyph()), standing.style(theme)),
-            Span::styled(
-                cell(exp.get("name"), &cell(exp.get("experience_id"), "")),
-                if selected { theme.bold() } else { theme.ink() },
-            ),
+            Span::styled(title, if selected { theme.bold() } else { theme.ink() }),
         ];
+        if let Some(code) = crate::opaque::clean_code_name(exp.get("code_name")) {
+            if cards.tall && title_w + width(&code) + width(status) + 10 <= room {
+                name.push(Span::styled(format!("  {code}"), theme.faint()));
+            }
+        }
         if !cards.tall {
             let mut right = vec![Span::styled(status, standing.style(theme))];
             if let Some(when) = updated {
@@ -1318,6 +1322,18 @@ fn draw_detail(
     let training_opt = TrainingMetrics::from_experience(exp);
 
     lines.push(Line::styled(name, theme.bold()));
+    if let Some(code) = crate::opaque::clean_code_name(exp.get("code_name")) {
+        lines.push(Line::styled(code, theme.faint()));
+    }
+    if let Some(model) =
+        crate::opaque::clean_model_code_name(exp.pointer("/serving/model_code_name"))
+    {
+        let live = exp.pointer("/serving/live").and_then(Value::as_bool) == Some(true);
+        lines.push(Line::from(vec![
+            Span::styled(if live { "live model " } else { "model " }, theme.dim()),
+            Span::styled(model, theme.faint()),
+        ]));
+    }
     let updated = match (
         format_exp_relative(exp),
         exp.get("updated_at").and_then(Value::as_str),
@@ -1709,6 +1725,8 @@ mod tests {
                 "experience_id": "exp-1",
                 "project_id": "proj-1",
                 "name": "Delivery routing",
+                "code_name": "M-v13-moonwalk-exp-midi-tr-3fa9c2",
+                "serving": {"live": false, "status": "off", "model_code_name": "M-v13-moonwalk-mod-midi-tr-8b01de"},
                 "stage": "needs_input",
                 "summary": "Waiting on shift cutoff time.",
                 "questions": [{"id": "q1", "question": "Cutoff time in UTC?"}],
@@ -1726,6 +1744,11 @@ mod tests {
         let text = render(&ws, 110, 32);
         assert!(text.contains("Logistics"), "{text}");
         assert!(text.contains("Delivery routing"), "{text}");
+        assert!(text.contains("M-v13-moonwalk-exp-midi-tr-3fa9c2"), "{text}");
+        assert!(
+            text.contains("model M-v13-moonwalk-mod-midi-tr-8b01de"),
+            "{text}"
+        );
         assert!(text.contains("NEEDS INPUT"), "{text}");
         assert!(text.contains("Cutoff time in UTC?"), "{text}");
         assert!(text.contains("Optimize city routes."), "{text}");

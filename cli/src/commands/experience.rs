@@ -1143,6 +1143,7 @@ fn list(
         "Experience ID",
         "Project",
         "Name",
+        "Code name",
         "Stage",
         "Live",
         "Summary",
@@ -1160,6 +1161,7 @@ fn list(
             cell(exp.get("experience_id"), ""),
             cell(exp.get("project_slug").or(exp.get("project_id")), ""),
             cell(exp.get("name"), ""),
+            cell(exp.get("code_name"), "-"),
             stage_label(&stage).to_string(),
             live.to_string(),
             cell(exp.get("summary"), ""),
@@ -1341,6 +1343,9 @@ fn show_status(status: &Value, format: Format) {
 
     let mut view = TableView::properties(format!("Experience {exp_id}"));
     view.property("Name", cell(status.get("name"), ""));
+    if let Some(code) = status.get("code_name").and_then(Value::as_str) {
+        view.property("Code name", code);
+    }
     if let Some(proj) = status
         .get("project_slug")
         .or_else(|| status.get("project_id"))
@@ -1406,6 +1411,9 @@ fn show_status(status: &Value, format: Format) {
             label.push_str(&format!(" ({})", caps.join(", ")));
         }
         view.property("Serving", label);
+        if let Some(code) = serving.get("model_code_name").and_then(Value::as_str) {
+            view.property(if live { "Live model" } else { "Model" }, code);
+        }
         if let Some(count) = serving
             .get("decisions_count")
             .and_then(Value::as_u64)

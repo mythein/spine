@@ -57,6 +57,9 @@ MAX_INLINE_FILE_BYTES = 256 * 1024
 DEFAULT_CLARIFYING_QUESTION = "What outcome should count as a better result here?"
 DEFAULT_ASK_FALLBACK = "The experience gave no answer."
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}$")
+_CODE_NAME_PATTERN = re.compile(
+    r"M-v[0-9]{1,3}-[a-z]{3,12}-(?:exp|mod)-(?:mini|midi|maxi)-(?:tr|en)-[0-9a-f]{6}"
+)
 
 _OPAQUE_INTERNAL = re.compile(
     r"(?<![a-z0-9])(?:"
@@ -164,6 +167,23 @@ def sanitize_schema(raw: Any) -> Optional[Dict[str, Any]]:
     return raw
 
 
+def clean_code_name(raw: Any) -> Optional[str]:
+    """Return a Mythein code name such as ``M-v13-moonwalk-exp-midi-tr-3fa9c2``.
+
+    Every experience and model has a stable code name. Anything not in that exact shape
+    (including a missing value from an older server) is treated as absent.
+    """
+    if isinstance(raw, str) and _CODE_NAME_PATTERN.fullmatch(raw):
+        return raw
+    return None
+
+
+def clean_model_code_name(raw: Any) -> Optional[str]:
+    """Return a model's code name (kind ``mod``, such as ``M-v13-moonwalk-mod-midi-tr-8b01de``)."""
+    code = clean_code_name(raw)
+    return code if code is not None and code.split("-")[3] == "mod" else None
+
+
 def _sanitize_stage(raw: Any) -> str:
     return raw if isinstance(raw, str) and raw in PUBLIC_STAGES else "idle"
 
@@ -213,6 +233,7 @@ def _sanitize_project_dict(raw: Any) -> Dict[str, Any]:
                 {
                     "experience_id": str(item.get("experience_id") or ""),
                     "name": str(item.get("name") or ""),
+                    "code_name": clean_code_name(item.get("code_name")),
                     "stage": stage,
                     "summary": sanitize_text(
                         item.get("summary"), fallback=default_summary_for_stage(stage)
@@ -239,6 +260,7 @@ def _sanitize_experience_summary_dict(raw: Any) -> Dict[str, Any]:
         "project_id": raw.get("project_id") if isinstance(raw.get("project_id"), str) else None,
         "project_slug": raw.get("project_slug") if isinstance(raw.get("project_slug"), str) else None,
         "name": str(raw.get("name") or ""),
+        "code_name": clean_code_name(raw.get("code_name")),
         "stage": stage,
         "progress_percent": progress_percent,
         "summary": sanitize_text(raw.get("summary"), fallback=default_summary_for_stage(stage)),
@@ -299,6 +321,7 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
         "supports_chat": bool(raw_srv.get("supports_chat", False)),
         "decisions_count": max(0, int(raw_srv.get("decisions_count") or 0)),
         "live_since": raw_srv.get("live_since") if isinstance(raw_srv.get("live_since"), str) else None,
+        "model_code_name": clean_model_code_name(raw_srv.get("model_code_name")),
     }
 
     interface: Optional[Dict[str, Any]] = None
@@ -379,6 +402,7 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
         "project_id": raw.get("project_id") if isinstance(raw.get("project_id"), str) else None,
         "project_slug": raw.get("project_slug") if isinstance(raw.get("project_slug"), str) else None,
         "name": str(raw.get("name") or ""),
+        "code_name": clean_code_name(raw.get("code_name")),
         "stage": stage,
         "progress_percent": progress_percent,
         "queue_position": queue_position,
@@ -667,6 +691,8 @@ class ExperienceServing:
     supports_chat: bool = False
     decisions_count: int = 0
     live_since: Optional[str] = None
+    model_code_name: Optional[str] = None
+    """Code name of the model that answers (or the best model while none is live); None otherwise."""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -677,6 +703,7 @@ class ExperienceServing:
             "supports_chat": self.supports_chat,
             "decisions_count": self.decisions_count,
             "live_since": self.live_since,
+            "model_code_name": self.model_code_name,
         }
 
 
@@ -735,6 +762,8 @@ class ExperienceSummary:
     pending_updates: int
     created_at: str
     updated_at: str
+    code_name: Optional[str] = None
+    """Stable code name, for example ``M-v13-moonwalk-exp-midi-tr-3fa9c2``; None on older servers."""
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Any]) -> "ExperienceSummary":
@@ -747,6 +776,7 @@ class ExperienceSummary:
             "project_id": self.project_id,
             "project_slug": self.project_slug,
             "name": self.name,
+            "code_name": self.code_name,
             "stage": self.stage,
             "progress_percent": self.progress_percent,
             "summary": self.summary,
@@ -784,6 +814,13 @@ class ExperienceStatus:
     started_at: Optional[str] = None
     training: Optional[Dict[str, Any]] = None
     queue_position: Optional[int] = None
+    code_name: Optional[str] = None
+    """Stable code name, for example ``M-v13-moonwalk-exp-midi-tr-3fa9c2``; None on older servers."""
+
+    @property
+    def model_code_name(self) -> Optional[str]:
+        """Code name of the experience's model (``serving.model_code_name``), or None."""
+        return self.serving.model_code_name
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Any]) -> "ExperienceStatus":
@@ -812,6 +849,7 @@ class ExperienceStatus:
             started_at=d["started_at"],
             training=d["training"],
             queue_position=d["queue_position"],
+            code_name=d["code_name"],
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -820,6 +858,7 @@ class ExperienceStatus:
             "project_id": self.project_id,
             "project_slug": self.project_slug,
             "name": self.name,
+            "code_name": self.code_name,
             "stage": self.stage,
             "progress_percent": self.progress_percent,
             "summary": self.summary,
@@ -1100,6 +1139,7 @@ class Experience:
         self.project_id: Optional[str] = status.project_id
         self.project_slug: Optional[str] = status.project_slug
         self.name: str = status.name
+        self.code_name: Optional[str] = status.code_name
         self.stage: str = status.stage
         self.summary: str = status.summary
         self.last_status: ExperienceStatus = status
