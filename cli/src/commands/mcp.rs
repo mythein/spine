@@ -1,8 +1,9 @@
 //! `spine mcp`: thin stdio JSON-RPC 2.0 Model Context Protocol (MCP) server.
 //!
 //! Exposes strictly the Always-On `Project -> Experience` toolset (12 core tools)
-//! with concise workflow `instructions`, safe local file uploads via presigned
-//! storage URLs, stateful `decide`, and client-side zero-leak defense-in-depth.
+//! with plain-language workflow `instructions`, a `next_step` on every experience
+//! status and update result, safe local file uploads via presigned storage URLs,
+//! stateful `decide`, and client-side zero-leak defense-in-depth.
 //! Never writes logs or diagnostics to stdout.
 
 use std::io::{self, BufRead, Write};
@@ -24,7 +25,16 @@ use crate::opaque::{
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-const SERVER_INSTRUCTIONS: &str = "Mythein is an always-on training companion organized as Projects -> Experiences. At the start of a project or optimization problem, call `list_projects` first and create a project with `create_project` if none matches. Create one `create_experience` per distinct decision or optimization problem, sharing a clear brief of the goal, constraints, and what has been tried so far. Whenever your coding session learns something new (an approach fails, a bottleneck shifts, requirements change, or new data appears), send a short update via `update_experience` so Mythein adapts and continues improving in the background. Training runs adaptively across rounds until the model outperforms the baseline and converges (or reaches its budget cap). While `stage` is `setting_up`, `updating`, or `training`, training is actively running in the background; poll `get_experience_status` and check `progress_percent`, `summary`, `started_at`, `updated_at`, and `training` (`round`, `step`, `episodes`, `episodes_per_sec`, `elapsed_seconds`, `phase`, `beats_baseline`, `best`, `points`, `events`) rather than assuming a stall, or answer `needs_input` questions. Once `serving.live` is true, query the live model with `decide` or `ask_experience` and report real results with `report_outcome`.";
+const SERVER_INSTRUCTIONS: &str = r#"Spine by Mythein is an always-on training learner: an AI system that keeps learning the user's projects and experiences, and gets better with every update and result it receives.
+
+A project holds the background of one area of the user's work. An experience is one goal inside a project: Spine builds environments from what the user describes and shares, learns in them, and keeps improving in the background. Spine is a general learner, so welcome whatever the user wants to get better at over time (operations, planning, pricing, scheduling, agents and workflows, products, research, games and more) and help them bring it to Spine.
+
+How to work with Spine:
+1. Call list_projects and reuse a matching project, or create one with create_project.
+2. Start one experience per goal with create_experience. A short brief in the user's words is enough to begin. Spine learns faster with success_criteria (how a better result is told apart), current_method (what the user does today), constraints, and any data, examples or documents attached as files. Ask the user only for what you do not already know.
+3. Results about an experience include next_step: read it and follow it. While Spine is learning, nothing is needed from you; check get_experience_status every few minutes and keep the user informed with its summary. If Spine has questions, answer them with update_experience (kind "answer").
+4. Whenever something changes or you learn something new (new data, a changed goal, a blocker, feedback), send it with update_experience; Spine continues from where it is. Do not start a second experience for the same goal.
+5. When serving.live is true, the experience is live and high-performance: call decide with a state that follows interface.input_schema, or ask_experience for plain-language questions. Report how each result turned out with report_outcome so it keeps improving."#;
 
 pub fn run(settings: &Settings) -> Result<()> {
     let stdin = io::stdin();
@@ -584,7 +594,7 @@ fn tool_create_experience(client: &ApiClient, args: &Map<String, Value>) -> Resu
         .to_string();
 
     if staged_files.is_empty() {
-        return Ok(created);
+        return Ok(present_status(created));
     }
 
     let agent = upload_agent();
@@ -609,7 +619,7 @@ fn tool_create_experience(client: &ApiClient, args: &Map<String, Value>) -> Resu
     if let Some(obj) = final_status.as_object_mut() {
         obj.insert("files".into(), Value::Array(uploaded));
     }
-    Ok(final_status)
+    Ok(present_status(final_status))
 }
 
 fn tool_list_experiences(client: &ApiClient, args: &Map<String, Value>) -> Result<Value> {
@@ -640,7 +650,7 @@ fn tool_get_experience_status(client: &ApiClient, args: &Map<String, Value>) -> 
     reject_unknown_args(args, &["experience_id"])?;
     let experience_id = req_str(args, "experience_id")?;
     let raw = client.get_json(&["v1", "experiences", experience_id, "status"], &[])?;
-    Ok(sanitize_experience_status(&raw))
+    Ok(present_status(sanitize_experience_status(&raw)))
 }
 
 fn tool_update_experience(client: &ApiClient, args: &Map<String, Value>) -> Result<Value> {
@@ -715,7 +725,7 @@ fn tool_update_experience(client: &ApiClient, args: &Map<String, Value>) -> Resu
             *arr = merged;
         }
     }
-    Ok(resp)
+    Ok(present_update(resp))
 }
 
 fn tool_set_experience_state(client: &ApiClient, args: &Map<String, Value>) -> Result<Value> {
@@ -769,7 +779,7 @@ fn tool_set_experience_state(client: &ApiClient, args: &Map<String, Value>) -> R
         &["v1", "experiences", experience_id, "state"],
         Some(&Value::Object(body)),
     )?;
-    Ok(sanitize_experience_status(&raw))
+    Ok(present_status(sanitize_experience_status(&raw)))
 }
 
 fn tool_decide(client: &ApiClient, args: &Map<String, Value>) -> Result<Value> {
@@ -891,17 +901,170 @@ fn tool_report_outcome(client: &ApiClient, args: &Map<String, Value>) -> Result<
     Ok(clean)
 }
 
+/// Claude-facing view of an experience status: keeps the public fields, leaves out the learning
+/// telemetry, and adds `next_step`, a plain sentence or two on what to do now.
+fn present_status(mut status: Value) -> Value {
+    if let Some(obj) = status.as_object_mut() {
+        obj.remove("training");
+        let step = next_step_for_status(obj);
+        obj.insert("next_step".into(), json!(step));
+    }
+    status
+}
+
+/// Claude-facing view of an update receipt, with `next_step`.
+fn present_update(mut resp: Value) -> Value {
+    if let Some(obj) = resp.as_object_mut() {
+        let step = next_step_for_update(obj);
+        obj.insert("next_step".into(), json!(step));
+    }
+    resp
+}
+
+fn flag(obj: &Map<String, Value>, outer: &str, key: &str) -> bool {
+    obj.get(outer)
+        .and_then(|o| o.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn how_to_use(obj: &Map<String, Value>) -> String {
+    let has_input_schema = obj
+        .get("interface")
+        .and_then(|i| i.get("input_schema"))
+        .is_some_and(Value::is_object);
+    let mut text = if has_input_schema {
+        String::from(
+            "Call decide with a state that follows interface.input_schema to get its answer",
+        )
+    } else {
+        String::from("Call decide with the current situation as state to get its answer")
+    };
+    text.push_str(
+        ", then report how it turned out with report_outcome, using the decision_id it returns, so it keeps improving.",
+    );
+    if flag(obj, "serving", "supports_sessions") {
+        text.push_str(" For work over several steps, keep one session_id per run.");
+    }
+    if flag(obj, "serving", "supports_chat") {
+        text.push_str(" Use ask_experience for questions in plain words.");
+    }
+    text
+}
+
+fn next_step_for_status(obj: &Map<String, Value>) -> String {
+    let stage = obj.get("stage").and_then(Value::as_str).unwrap_or("idle");
+    let serving_status = obj
+        .get("serving")
+        .and_then(|s| s.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("off");
+    let live = flag(obj, "serving", "live");
+    let learning = matches!(stage, "setting_up" | "training" | "updating");
+
+    if stage == "archived" {
+        return "This experience is archived. To use it again, call set_experience_state with action \"unarchive\".".into();
+    }
+    if stage == "needs_input" {
+        let n = obj
+            .get("questions")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let what = if n == 1 { "a question" } else { "questions" };
+        return format!(
+            "Spine has {what} for the user (see questions). Answer from what the user has already told you, or ask the user, then send the answers with update_experience, kind \"answer\", giving each answer with its question id. Spine continues as soon as it has them."
+        );
+    }
+    if live {
+        let lead = if learning {
+            "Live now, and Spine keeps learning in the background."
+        } else {
+            "Live and ready to use."
+        };
+        return format!("{lead} {}", how_to_use(obj));
+    }
+    if flag(obj, "budget", "cap_reached") {
+        return "Paused: this experience has reached its usage limit. Tell the user; they can raise the limit, or resume it with set_experience_state (action \"resume\").".into();
+    }
+    match stage {
+        "paused" => {
+            return "Paused. When the user wants Spine to continue, call set_experience_state with action \"resume\".".into();
+        }
+        "error" => {
+            return "Learning stopped unexpectedly. Tell the user, then send anything new with update_experience, or call set_experience_state with action \"resume\" to try again.".into();
+        }
+        "idle" => {
+            return "Created but not started yet. Call set_experience_state with action \"resume\" to start.".into();
+        }
+        _ => {}
+    }
+    if serving_status == "starting" {
+        return "Going live now. Check get_experience_status again in a minute.".into();
+    }
+    if learning {
+        if let Some(pos) = obj.get("queue_position").and_then(Value::as_u64) {
+            return format!(
+                "Waiting for its turn to start learning (number {pos} in line). Nothing is needed from you; check get_experience_status again in a few minutes."
+            );
+        }
+        return "Spine is learning. Nothing is needed from you now. Check get_experience_status again in a few minutes and share its summary with the user. If you learn anything new about the goal, send it with update_experience.".into();
+    }
+    // stage == "ready" and not live
+    let verdict = obj
+        .get("improvement")
+        .and_then(|i| i.get("verdict"))
+        .and_then(Value::as_str);
+    let auto_serve = obj
+        .get("auto_serve")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    match verdict {
+        Some("improved") if auto_serve => {
+            "It does better than the user's current method and is going live. Check get_experience_status again in a minute.".into()
+        }
+        Some("improved") => {
+            "It does better than the user's current method. Ask the user whether to make it live, then call set_experience_state with action \"serve\".".into()
+        }
+        Some("no_measurable_gain") | Some("inconclusive") => {
+            "It has not yet done clearly better than the user's current method. More context helps most: ask the user for data, examples, or a clearer way to tell a better result from a worse one, and send it with update_experience.".into()
+        }
+        _ => "Ready. To make it live, call set_experience_state with action \"serve\".".into(),
+    }
+}
+
+fn next_step_for_update(obj: &Map<String, Value>) -> String {
+    match obj.get("resume_action").and_then(Value::as_str) {
+        Some("queued") | Some("coalesced") => {
+            "Spine received the update and is learning from it now. Check get_experience_status in a few minutes."
+        }
+        Some("scheduled_after_current") => {
+            "Spine received the update and will learn from it as soon as its current learning finishes. Check get_experience_status later."
+        }
+        Some("queued_when_slot_free") => {
+            "Spine received the update and will start learning from it as soon as there is room. Nothing else is needed."
+        }
+        Some("budget_capped") => {
+            "The update is saved, but this experience has reached its usage limit and is paused. Tell the user; they can raise the limit, or resume it with set_experience_state (action \"resume\")."
+        }
+        Some("recorded_only") => {
+            "The update is saved. Spine will use it the next time it learns; call set_experience_state with action \"resume\" to continue now."
+        }
+        _ => "The update is saved. Check get_experience_status for what happens next.",
+    }
+    .into()
+}
+
 fn files_schema() -> Value {
     json!({
         "type": "array",
         "maxItems": 50,
-        "description": "Optional local files to upload directly to storage (never sent through context).",
+        "description": "Optional files from this computer for Spine to learn from: data, examples or documents. They are uploaded straight to Spine, not pasted into the conversation.",
         "items": {
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Local file path." },
-                "kind": { "type": "string", "enum": ["data", "context"], "description": "data (default) or context." },
-                "name": { "type": "string", "description": "Optional plain filename override." }
+                "path": { "type": "string", "description": "Path of the file on this computer." },
+                "kind": { "type": "string", "enum": ["data", "context"], "description": "`data` (default): material Spine learns from, such as records, logs or examples. `context`: background reading, such as specs or notes." },
+                "name": { "type": "string", "description": "Optional file name to show instead of the original one." }
             },
             "required": ["path"],
             "additionalProperties": false
@@ -913,14 +1076,14 @@ fn inline_files_schema() -> Value {
     json!({
         "type": "array",
         "maxItems": MAX_INLINE_FILES,
-        "description": "Optional small inline Markdown/CSV/JSON notes (max 5 files, 256 KiB each).",
+        "description": "Optional short notes written out in full: Markdown, CSV or JSON, at most 5 files of 256 KiB each.",
         "items": {
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "Plain filename (e.g. notes.md)." },
-                "kind": { "type": "string", "enum": ["data", "context"] },
-                "content": { "type": "string", "description": "UTF-8 file content (1..262144 bytes)." },
-                "content_type": { "type": "string" }
+                "name": { "type": "string", "description": "File name, for example notes.md." },
+                "kind": { "type": "string", "enum": ["data", "context"], "description": "`data` (default) or `context`, as for files." },
+                "content": { "type": "string", "description": "The text of the file (UTF-8, 1 to 262144 bytes)." },
+                "content_type": { "type": "string", "description": "Optional media type, for example text/csv." }
             },
             "required": ["name", "content"],
             "additionalProperties": false
@@ -932,7 +1095,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "list_projects",
-            "description": "Discover existing Mythein Projects before creating duplicates.",
+            "description": "List the user's Spine projects. Call this first and reuse a matching project instead of creating a duplicate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -943,14 +1106,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "create_project",
-            "description": "Create a persistent Project holding shared context across Experiences.",
+            "description": "Create a project: the home for one area of the user's work, such as a product, a team or a system. Its summary and context are shared with every experience inside it, so put lasting background here.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "Short project name (1..100 chars)." },
-                    "summary": { "type": "string", "description": "Concise project summary (1..2000 chars)." },
-                    "context": { "type": "string", "description": "Durable shared background context (up to 20000 chars)." },
-                    "slug": { "type": "string", "description": "Optional URL/CLI slug (derived from name when omitted)." }
+                    "name": { "type": "string", "description": "Short project name (1 to 100 characters)." },
+                    "summary": { "type": "string", "description": "What this area of work is about, in a few sentences (1 to 2000 characters)." },
+                    "context": { "type": "string", "description": "Optional lasting background that every experience in the project should know (up to 20000 characters)." },
+                    "slug": { "type": "string", "description": "Optional short id for the project (made from the name when omitted)." }
                 },
                 "required": ["name", "summary"],
                 "additionalProperties": false
@@ -958,11 +1121,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_project",
-            "description": "Read a Project's saved context and all Experiences inside it.",
+            "description": "Read a project's shared background and every experience inside it, with each one's stage and summary.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "project_id": { "type": "string", "description": "Project UUID or slug." },
+                    "project_id": { "type": "string", "description": "Project id or slug." },
                     "include_archived": { "type": "boolean", "description": "Include archived experiences (default false)." }
                 },
                 "required": ["project_id"],
@@ -971,15 +1134,15 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_project",
-            "description": "Update a Project's name, summary, persistent context, or active/archived status.",
+            "description": "Change a project's name, summary or shared background as the user's work changes, or archive or restore it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "project_id": { "type": "string", "description": "Project UUID or slug." },
-                    "name": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "context": { "type": ["string", "null"] },
-                    "status": { "type": "string", "enum": ["active", "archived"] }
+                    "project_id": { "type": "string", "description": "Project id or slug." },
+                    "name": { "type": "string", "description": "New name." },
+                    "summary": { "type": "string", "description": "New summary." },
+                    "context": { "type": ["string", "null"], "description": "New shared background, or null to clear it." },
+                    "status": { "type": "string", "enum": ["active", "archived"], "description": "`archived` to put the project away, `active` to bring it back." }
                 },
                 "required": ["project_id"],
                 "additionalProperties": false
@@ -987,22 +1150,22 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "create_experience",
-            "description": "Create and launch a persistent Always-On Experience inside a Project with an onboarding brief and optional local or inline files. Starts training immediately by default and auto-serves winning models.",
+            "description": "Start a new experience: one goal inside a project that Spine learns and keeps improving. Write the brief in the user's words; add success_criteria, current_method and constraints when you know them, and attach any data, examples or documents as files. Spine starts learning right away and makes the experience live once it does better than the user's current method. Read next_step in the result.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "project_id": { "type": "string", "description": "Project UUID or slug." },
-                    "name": { "type": "string", "description": "Short Experience name (optional; derived from brief when omitted)." },
-                    "brief": { "type": "string", "description": "Clear brief of the decision/optimization goal and what has been tried (1..4000 chars)." },
-                    "success_criteria": { "type": "string", "description": "How better decisions are judged." },
-                    "current_method": { "type": "string", "description": "Current baseline or heuristic approach." },
-                    "constraints": { "type": "string", "description": "Hard limits every decision must respect." },
+                    "project_id": { "type": "string", "description": "Project id or slug." },
+                    "name": { "type": "string", "description": "Short name (optional; made from the brief when omitted)." },
+                    "brief": { "type": "string", "description": "The goal in the user's words: what they want to get better at, and what has been tried so far (1 to 4000 characters)." },
+                    "success_criteria": { "type": "string", "description": "How to tell a better result from a worse one, for example lower cost, fewer late orders or more tests passed." },
+                    "current_method": { "type": "string", "description": "What the user does today, so Spine can show when it does better." },
+                    "constraints": { "type": "string", "description": "Hard limits every answer must respect." },
                     "files": files_schema(),
                     "inline_files": inline_files_schema(),
-                    "auto_serve": { "type": "boolean", "description": "Automatically serve winning models (default true)." },
-                    "auto_resume_on_update": { "type": "boolean", "description": "Automatically resume training on updates (default true)." },
-                    "idle_sleep_hours": { "type": ["integer", "null"], "minimum": 1, "maximum": 8760, "description": "Idle auto-sleep hours (default 24; null disables)." },
-                    "start": { "type": "boolean", "description": "Start training immediately (default true)." }
+                    "auto_serve": { "type": "boolean", "description": "Make the experience live automatically once it does better than the current method (default true)." },
+                    "auto_resume_on_update": { "type": "boolean", "description": "Keep learning automatically when an update arrives (default true)." },
+                    "idle_sleep_hours": { "type": ["integer", "null"], "minimum": 1, "maximum": 8760, "description": "Hours without activity before the experience goes to sleep (default 24; null keeps it awake)." },
+                    "start": { "type": "boolean", "description": "Start learning right away (default true)." }
                 },
                 "required": ["project_id", "brief"],
                 "additionalProperties": false
@@ -1010,11 +1173,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_experiences",
-            "description": "List Experiences across your organization or inside one Project with live stage, progress_percent, plain-language summary, and serving status.",
+            "description": "List experiences, across the user's organization or inside one project, with each one's stage, progress, plain-language summary and whether it is live.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "project_id": { "type": "string", "description": "Optional Project UUID or slug filter." },
+                    "project_id": { "type": "string", "description": "Optional project id or slug, to list only that project." },
                     "include_archived": { "type": "boolean", "description": "Include archived experiences (default false)." }
                 },
                 "additionalProperties": false
@@ -1022,11 +1185,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_experience_status",
-            "description": "Poll an Experience's live status: stage (setting_up, updating, or training means training is actively running), progress_percent, plain-language summary, started_at/updated_at, live training telemetry (round, step, episodes, episodes_per_sec, elapsed_seconds, phase, beats_baseline, best score, evaluation points, recent events, learned takeaways), clarifying questions (when stage is needs_input), live serving state, budget, and input/output schemas.",
+            "description": "Check one experience. Returns its stage, progress, a plain-language summary, any questions Spine has for the user, whether it is live and how to use it (serving, interface), and next_step: what to do now. Stages setting_up, updating and training mean Spine is learning; needs_input means it is waiting for answers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "experience_id": { "type": "string", "description": "Experience UUID." }
+                    "experience_id": { "type": "string", "description": "Experience id." }
                 },
                 "required": ["experience_id"],
                 "additionalProperties": false
@@ -1034,20 +1197,20 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_experience",
-            "description": "Send a progress note, blocker, goal change, answer to clarifying questions, or new files to an Experience — like briefing a teammate. Mythein adjusts automatically and resumes training from where it left off.",
+            "description": "Tell an experience something new, as you would brief a teammate: progress, a blocker, a changed goal, feedback, new data or files, or answers to its questions. Spine takes it into account and continues from where it is. Use this instead of starting a second experience for the same goal. Read next_step in the result.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "experience_id": { "type": "string", "description": "Experience UUID." },
-                    "message": { "type": "string", "description": "Progress update, blocker, discovery, or answer (1..8000 chars)." },
+                    "experience_id": { "type": "string", "description": "Experience id." },
+                    "message": { "type": "string", "description": "What changed or what you learned, in plain words (1 to 8000 characters). When answering questions, give each answer with its question id, for example q1." },
                     "kind": {
                         "type": "string",
                         "enum": ["progress", "blocker", "goal_change", "answer", "feedback", "data"],
-                        "description": "Update kind (default 'progress'; use 'answer' when replying to needs_input questions)."
+                        "description": "`progress` (default), `blocker`, `goal_change`, `feedback`, `data`, or `answer` when replying to the experience's questions."
                     },
                     "files": files_schema(),
                     "inline_files": inline_files_schema(),
-                    "resume": { "type": "boolean", "description": "Whether to trigger/coalesce background training (default true)." }
+                    "resume": { "type": "boolean", "description": "Keep learning after this update (default true)." }
                 },
                 "required": ["experience_id", "message"],
                 "additionalProperties": false
@@ -1055,18 +1218,19 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "set_experience_state",
-            "description": "Pause or resume training, archive or restore an Experience, toggle auto_serve, adjust budget caps or idle sleep, or manually start/stop live serving.",
+            "description": "Pause or resume learning, archive or restore an experience, make it live (serve) or take it offline (stop_serving), and change whether it goes live automatically, keeps learning on updates, or how long it waits idle before sleeping. Read next_step in the result.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "experience_id": { "type": "string", "description": "Experience UUID." },
+                    "experience_id": { "type": "string", "description": "Experience id." },
                     "action": {
                         "type": "string",
-                        "enum": ["pause", "resume", "archive", "unarchive", "serve", "stop_serving"]
+                        "enum": ["pause", "resume", "archive", "unarchive", "serve", "stop_serving"],
+                        "description": "`pause` or `resume` learning, `archive` or `unarchive` the experience, `serve` to make it live, `stop_serving` to take it offline."
                     },
-                    "auto_serve": { "type": "boolean" },
-                    "auto_resume_on_update": { "type": "boolean" },
-                    "idle_sleep_hours": { "type": ["integer", "null"], "minimum": 1, "maximum": 8760 }
+                    "auto_serve": { "type": "boolean", "description": "Make it live automatically once it does better than the current method." },
+                    "auto_resume_on_update": { "type": "boolean", "description": "Keep learning automatically when an update arrives." },
+                    "idle_sleep_hours": { "type": ["integer", "null"], "minimum": 1, "maximum": 8760, "description": "Hours without activity before it goes to sleep (null keeps it awake)." }
                 },
                 "required": ["experience_id"],
                 "additionalProperties": false
@@ -1074,17 +1238,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "decide",
-            "description": "Query an Experience's live served model for a structured decision matching its input_schema. Supports stateful multi-step sessions and feedback when serving.supports_sessions is true.",
+            "description": "Use a live experience: send the current situation as state, following interface.input_schema from get_experience_status, and get its answer in real time (action, shaped by interface.output_schema). Keep the returned decision_id and report how it turned out with report_outcome. For work that spans several steps, use one session_id per run when serving.supports_sessions is true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "experience_id": { "type": "string", "description": "Experience UUID." },
-                    "state": { "type": "object", "description": "State JSON object matching interface.input_schema." },
-                    "session_id": { "type": "string", "description": "Optional stateful session identifier (1..64 ASCII chars)." },
-                    "reset_session": { "type": "boolean", "description": "Reset session state before deciding (requires session_id)." },
+                    "experience_id": { "type": "string", "description": "Experience id." },
+                    "state": { "type": "object", "description": "The current situation, as a JSON object that follows interface.input_schema." },
+                    "session_id": { "type": "string", "description": "Optional. Use the same id for every step of one multi-step run so the experience remembers the earlier steps (1 to 64 ASCII characters)." },
+                    "reset_session": { "type": "boolean", "description": "Start the session over before answering (needs session_id)." },
                     "feedback": feedback_json_schema(),
-                    "taken": { "description": "Optional action taken by your current system for agreement tracking." },
-                    "effort": { "type": "string", "enum": ["fast", "standard", "deep"] }
+                    "taken": { "description": "Optional: what the user's current system did, or would do, in this same situation. The answer then says whether Spine agrees (agrees_with_taken), so the user can compare." },
+                    "effort": { "type": "string", "enum": ["fast", "standard", "deep"], "description": "Optional. `fast` answers as quickly as possible; `deep` lets the experience look further ahead before answering, where it can, and takes a little longer; `standard` is the default." }
                 },
                 "required": ["experience_id", "state"],
                 "additionalProperties": false
@@ -1092,12 +1256,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "ask_experience",
-            "description": "Ask an Experience's live served model a question in plain language.",
+            "description": "Ask a live experience a question in plain language, for example why it would act a certain way or what it has learned about the user's goal. For answers the user's system acts on, use decide.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "experience_id": { "type": "string", "description": "Experience UUID." },
-                    "question": { "type": "string", "description": "Plain-language question." }
+                    "experience_id": { "type": "string", "description": "Experience id." },
+                    "question": { "type": "string", "description": "The question, in plain words." }
                 },
                 "required": ["experience_id", "question"],
                 "additionalProperties": false
@@ -1105,13 +1269,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "report_outcome",
-            "description": "Report the realized reward or outcome for a prior decision_id to fuel continuous learning.",
+            "description": "Tell Spine how a result from decide turned out, using its decision_id: a reward (a number, higher is better), an outcome (anything that describes what happened), or both. Every report helps the experience keep improving.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "decision_id": { "type": "string", "description": "decision_id returned by decide." },
-                    "reward": { "type": "number" },
-                    "outcome": { "description": "Any JSON describing what happened." }
+                    "decision_id": { "type": "string", "description": "The decision_id that decide returned." },
+                    "reward": { "type": "number", "description": "How good the result was; higher is better." },
+                    "outcome": { "description": "Any JSON that describes what happened." }
                 },
                 "required": ["decision_id"],
                 "additionalProperties": false
@@ -1135,10 +1299,18 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
         assert_eq!(init["result"]["serverInfo"]["name"], "spine");
         let instructions = init["result"]["instructions"].as_str().unwrap();
-        assert!(instructions.contains("Projects -> Experiences"));
+        assert!(instructions.starts_with("Spine by Mythein is an always-on training learner"));
+        assert!(instructions.contains("environments"));
+        assert!(instructions.contains("next_step"));
         assert!(instructions.contains("update_experience"));
         assert!(instructions.contains("get_experience_status"));
         assert!(!contains_forbidden(instructions));
+        // Kept short enough that clients which cap server instructions show all of it.
+        assert!(
+            instructions.chars().count() <= 2200,
+            "{}",
+            instructions.chars().count()
+        );
 
         let list = handle_line(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
@@ -1236,5 +1408,191 @@ mod tests {
         let text = res["content"][0]["text"].as_str().unwrap();
         assert!(!text.contains("/etc/passwd"), "{text}");
         assert!(!text.contains("/v1/experiences"), "{text}");
+    }
+
+    /// Words the product does not use when it talks to people or to Claude: no talk of the
+    /// learning method, the infrastructure, training internals or "decisions".
+    fn assert_plain_messaging(text: &str, label: &str) {
+        let lower = text
+            .to_lowercase()
+            .replace("always-on training learner", "")
+            .replace("setting_up, updating and training", "");
+        for word in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            for banned in [
+                "rl",
+                "reinforcement",
+                "simulator",
+                "simulation",
+                "baseline",
+                "episode",
+                "episodes",
+                "round",
+                "rounds",
+                "telemetry",
+                "training",
+                "decision",
+                "decisions",
+                "policy",
+                "reward_model",
+            ] {
+                assert_ne!(word, banned, "{label} must not say '{banned}': {text}");
+            }
+        }
+        for phrase in ["small model", "language model", "llm"] {
+            assert!(
+                !lower.contains(phrase),
+                "{label} must not say '{phrase}': {text}"
+            );
+        }
+        assert!(
+            !contains_forbidden(text),
+            "{label} has an internal term: {text}"
+        );
+    }
+
+    fn status_fixture(extra: Value) -> Map<String, Value> {
+        let mut base = json!({
+            "experience_id": "11111111-1111-4111-8111-111111111111",
+            "stage": "training",
+            "progress_percent": 40,
+            "summary": "Learning in progress.",
+            "serving": { "live": false, "status": "off", "supports_sessions": false, "supports_chat": false },
+            "interface": Value::Null,
+            "questions": [],
+            "budget": { "cap_reached": false },
+            "auto_serve": true,
+            "improvement": Value::Null,
+        });
+        let obj = base.as_object_mut().unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            obj.insert(k.clone(), v.clone());
+        }
+        obj.clone()
+    }
+
+    #[test]
+    fn instructions_and_tool_definitions_follow_plain_messaging() {
+        assert_plain_messaging(SERVER_INSTRUCTIONS, "instructions");
+        for tool in tool_definitions().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                tool["description"].as_str().is_some_and(|d| !d.is_empty()),
+                "{name} has no description"
+            );
+            let raw = serde_json::to_string(tool).unwrap();
+            // `decide` and `decision_id` are the public API names and stay as they are.
+            let prose = raw
+                .replace("decision_id", "id")
+                .replace("\"decide\"", "\"use\"");
+            assert_plain_messaging(&prose, name);
+            // Every input field says what it is for.
+            for (field, schema) in tool["inputSchema"]["properties"].as_object().unwrap() {
+                assert!(
+                    schema.get("description").and_then(Value::as_str).is_some(),
+                    "{name}.{field} has no description"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn present_status_adds_next_step_and_leaves_out_learning_telemetry() {
+        let cases: Vec<(Value, &str)> = vec![
+            (json!({}), "Spine is learning. Nothing is needed"),
+            (
+                json!({ "stage": "setting_up", "queue_position": 3 }),
+                "number 3 in line",
+            ),
+            (
+                json!({ "stage": "needs_input", "questions": [{ "id": "q1", "question": "Which orders count as late?" }] }),
+                "kind \"answer\"",
+            ),
+            (
+                json!({
+                    "stage": "ready",
+                    "serving": { "live": true, "status": "live", "supports_sessions": true, "supports_chat": true },
+                    "interface": { "input_schema": { "type": "object" }, "output_schema": { "type": "object" } }
+                }),
+                "interface.input_schema",
+            ),
+            (
+                json!({ "serving": { "live": true, "status": "live" } }),
+                "Live now, and Spine keeps learning",
+            ),
+            (
+                json!({ "stage": "ready", "auto_serve": false, "improvement": { "verdict": "improved" } }),
+                "Ask the user whether to make it live",
+            ),
+            (
+                json!({ "stage": "ready", "improvement": { "verdict": "improved" } }),
+                "is going live",
+            ),
+            (
+                json!({ "stage": "ready", "improvement": { "verdict": "no_measurable_gain" } }),
+                "More context helps most",
+            ),
+            (
+                json!({ "stage": "ready", "serving": { "live": false, "status": "starting" } }),
+                "Going live now",
+            ),
+            (
+                json!({ "stage": "paused", "budget": { "cap_reached": true } }),
+                "usage limit",
+            ),
+            (json!({ "stage": "paused" }), "action \"resume\""),
+            (json!({ "stage": "error" }), "Learning stopped unexpectedly"),
+            (json!({ "stage": "idle" }), "not started yet"),
+            (json!({ "stage": "archived" }), "\"unarchive\""),
+        ];
+        for (extra, expected) in cases {
+            let mut obj = status_fixture(extra.clone());
+            obj.insert(
+                "training".into(),
+                json!({ "round": 2, "episodes": 512, "beats_baseline": true }),
+            );
+            let shown = present_status(Value::Object(obj));
+            let step = shown["next_step"].as_str().unwrap();
+            assert!(step.contains(expected), "{extra}: {step}");
+            assert!(
+                shown.get("training").is_none(),
+                "{extra}: telemetry must be left out"
+            );
+            assert_eq!(shown["progress_percent"], 40);
+            let prose = step.replace("decision_id", "id").replace("decide", "use");
+            assert_plain_messaging(&prose, "next_step");
+        }
+        // Live with sessions and chat names both.
+        let live = present_status(Value::Object(status_fixture(json!({
+            "stage": "ready",
+            "serving": { "live": true, "status": "live", "supports_sessions": true, "supports_chat": true }
+        }))));
+        let step = live["next_step"].as_str().unwrap();
+        assert!(
+            step.contains("session_id")
+                && step.contains("ask_experience")
+                && step.contains("report_outcome"),
+            "{step}"
+        );
+    }
+
+    #[test]
+    fn present_update_adds_next_step_for_every_resume_action() {
+        for (action, expected) in [
+            ("queued", "learning from it now"),
+            ("coalesced", "learning from it now"),
+            ("scheduled_after_current", "current learning finishes"),
+            ("queued_when_slot_free", "as soon as there is room"),
+            ("budget_capped", "usage limit"),
+            ("recorded_only", "next time it learns"),
+        ] {
+            let shown = present_update(
+                json!({ "stage": "training", "summary": "x", "resume_action": action }),
+            );
+            let step = shown["next_step"].as_str().unwrap();
+            assert!(step.contains(expected), "{action}: {step}");
+            assert_plain_messaging(step, "update next_step");
+        }
+        let shown = present_update(json!({ "stage": "ready", "summary": "x" }));
+        assert!(shown["next_step"].as_str().unwrap().contains("saved"));
     }
 }

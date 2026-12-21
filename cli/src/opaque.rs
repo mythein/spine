@@ -55,7 +55,7 @@ pub(crate) const EXPERIENCE_ACTIONS: &[&str] = &[
 ];
 
 pub(crate) const DEFAULT_CLARIFYING_QUESTION: &str =
-    "What outcome should count as a better decision here?";
+    "What outcome should count as a better result here?";
 pub(crate) const DEFAULT_ASK_FALLBACK: &str = "The experience gave no answer.";
 
 const FEEDBACK_KEYS: &[&str] = &[
@@ -462,12 +462,12 @@ pub(crate) fn default_summary_for_stage(stage: &str) -> &'static str {
         "idle" => "Created and waiting to start.",
         "setting_up" => "Preparing your experience from the brief and files.",
         "updating" => "Reviewing your latest updates and adjusting the experience.",
-        "training" => "Training in progress.",
+        "training" => "Learning in progress.",
         "ready" => "Ready.",
         "needs_input" => "Mythein needs a quick clarification before continuing.",
         "paused" => "Paused. Send resume to continue.",
         "archived" => "Archived.",
-        "error" => "Training stopped unexpectedly. Send an update or resume to retry.",
+        "error" => "Learning stopped unexpectedly. Send an update or resume to retry.",
         _ => "Updating experience status.",
     }
 }
@@ -1631,13 +1631,13 @@ pub(crate) fn validate_feedback(value: &Value, flag: &str) -> Result<Value> {
 pub(crate) fn feedback_json_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Optional multi-step feedback from the previous step.",
+        "description": "Optional, for multi-step runs: how the previous step went, so the next answer can adapt.",
         "properties": {
-            "prev_reward": { "type": "number" },
-            "prev_trial_done": { "type": "boolean" },
-            "trial_idx": { "type": "integer", "minimum": 0, "maximum": 7 },
-            "trial_tick": { "type": "integer", "minimum": 0, "maximum": 4096 },
-            "prev_action": { "type": "object" }
+            "prev_reward": { "type": "number", "description": "How good the previous step's result was; higher is better." },
+            "prev_trial_done": { "type": "boolean", "description": "True if the previous step finished the current attempt." },
+            "trial_idx": { "type": "integer", "minimum": 0, "maximum": 7, "description": "Which attempt this is within the session, starting at 0." },
+            "trial_tick": { "type": "integer", "minimum": 0, "maximum": 4096, "description": "Step number within the current attempt, starting at 0." },
+            "prev_action": { "type": "object", "description": "The action you took in the previous step." }
         },
         "additionalProperties": false
     })
