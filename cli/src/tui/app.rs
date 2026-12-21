@@ -292,6 +292,8 @@ pub struct App {
     pub scroll: usize,
     pub profile: Option<Profile>,
     pub profile_error: Option<String>,
+    /// The key in use, once the server has said it is no longer accepted.
+    rejected_key: Option<String>,
     pub key: Option<String>,
     pub running: Option<Running>,
     pub pending: Option<Pending>,
@@ -307,6 +309,10 @@ pub struct App {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
+
+/// A key from the environment is used before a stored one, so signing in would not replace it.
+const ENVIRONMENT_KEY_REJECTED: &str =
+    "The API key set in this terminal's environment was rejected. Replace it, then start spine again.";
 
 impl App {
     pub fn new(settings: Settings) -> Self {
@@ -342,6 +348,7 @@ impl App {
             scroll: 0,
             profile: None,
             profile_error: None,
+            rejected_key: None,
             key,
             running: None,
             pending: None,
@@ -445,8 +452,23 @@ impl App {
             Msg::Profile(Ok(profile)) => {
                 self.profile = Some(profile);
                 self.profile_error = None;
+                self.rejected_key = None;
             }
             Msg::Profile(Err(error)) => self.profile_error = Some(error),
+            // An answer about a key that has been replaced since says nothing about this one.
+            Msg::KeyRejected(key) if self.key.as_ref() == Some(&key) => {
+                self.profile = None;
+                self.profile_error = Some(
+                    if self.settings.uses_environment_key() {
+                        ENVIRONMENT_KEY_REJECTED
+                    } else {
+                        "Your API key was rejected. Sign in again with /login."
+                    }
+                    .into(),
+                );
+                self.rejected_key = Some(key);
+            }
+            Msg::KeyRejected(_) => {}
             Msg::SignedIn(Ok(signed)) => {
                 self.key = self
                     .settings
@@ -464,6 +486,8 @@ impl App {
                     ),
                 ));
                 self.profile = None;
+                self.profile_error = None;
+                self.rejected_key = None;
                 self.refresh_profile();
                 self.refresh_workspace();
             }
@@ -1126,6 +1150,7 @@ impl App {
                             jobs::sign_in(
                                 self.settings.clone(),
                                 self.secret.text.clone(),
+                                self.rejected_key.clone(),
                                 self.tx.clone(),
                             );
                         }
@@ -1365,7 +1390,10 @@ impl App {
                 }
             }
             Action::Login => {
-                if self.signed_in() {
+                let rejected = self.rejected_key.is_some();
+                if rejected && self.settings.uses_environment_key() {
+                    self.say(Tone::Error, ENVIRONMENT_KEY_REJECTED);
+                } else if self.signed_in() && !rejected {
                     let who = self
                         .profile
                         .as_ref()
@@ -1645,6 +1673,58 @@ mod tests {
         );
         std::mem::forget(dir);
         App::new(settings)
+    }
+
+    #[test]
+    fn login_opens_the_sign_in_screen_once_the_stored_key_was_rejected() {
+        let mut app = signed_out();
+        app.key = Some("old-key".into());
+        app.screen = Screen::Home;
+
+        // A key that works is not replaced.
+        typed(&mut app, "/login");
+        app.key(press(KeyCode::Enter));
+        assert_eq!(app.screen, Screen::Home);
+        assert!(
+            matches!(app.items.last(), Some(Item::Line(_, text)) if text.contains("Already signed in"))
+        );
+
+        // What the server says about another key changes nothing.
+        app.receive(Msg::KeyRejected("some-other-key".into()));
+        assert_eq!((&app.rejected_key, &app.profile_error), (&None, &None));
+
+        app.receive(Msg::KeyRejected("old-key".into()));
+        assert_eq!(
+            app.profile_error.as_deref(),
+            Some("Your API key was rejected. Sign in again with /login.")
+        );
+        typed(&mut app, "/login");
+        app.key(press(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::SignIn(_)));
+    }
+
+    #[test]
+    fn a_rejected_key_from_the_environment_is_not_replaced_by_signing_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credentials.json");
+        let mut app = App::new(Settings::from_lookup(
+            |name| match name {
+                "SPINE_CREDENTIALS_FILE" => Some(file.display().to_string()),
+                "SPINE_BASE_URL" => Some("http://127.0.0.1:9".into()),
+                "SPINE_ACCEPT_TERMS" => Some(consent::LEGAL_POLICY_VERSION.into()),
+                "SPINE_API_KEY" => Some("env-key".into()),
+                _ => None,
+            },
+            None,
+        ));
+        app.screen = Screen::Home;
+        app.receive(Msg::KeyRejected("env-key".into()));
+        typed(&mut app, "/login");
+        app.key(press(KeyCode::Enter));
+        assert_eq!(app.screen, Screen::Home);
+        assert!(
+            matches!(app.items.last(), Some(Item::Line(_, text)) if text == ENVIRONMENT_KEY_REJECTED)
+        );
     }
 
     fn typed(app: &mut App, text: &str) {

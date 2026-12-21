@@ -51,12 +51,23 @@ struct Identity {
 }
 
 fn login(settings: &Settings, add: bool) -> Result<()> {
-    let store = settings.credential_store()?;
-    if !add && store.default_key()?.is_some() {
-        return Err(CliError::with_details(
-            "Already logged in",
-            "Run 'spine auth logout' before logging in again, or pass '--add' to store another organization's API key.",
-        ));
+    // A stored key that still works is never replaced silently. One the server rejects is: that
+    // is the case in which every command asks to log in again.
+    let mut rejected = None;
+    if !add {
+        if let Some(record) = settings.credential_store()?.default_key()? {
+            if !is_rejected(settings, &record.key) {
+                return Err(CliError::with_details(
+                    "Already logged in",
+                    "Run 'spine auth logout' before logging in again, or pass '--add' to store another organization's API key.",
+                ));
+            }
+            out(format!(
+                "The stored API key '{}' is no longer accepted. Log in with a new one to replace it.",
+                record.name
+            ));
+            rejected = Some(record);
+        }
     }
 
     let url = settings.new_api_key_url(&api_key_name(&machine_name()));
@@ -64,13 +75,30 @@ fn login(settings: &Settings, add: bool) -> Result<()> {
     out("");
 
     let key = prompt::read_api_key()?;
-    let signed = store_key(settings, &key)?;
+    let signed = store_key(settings, &key, rejected.as_ref().map(|r| r.key.as_str()))?;
     crate::consent::sync_backend_with_key(settings, key.trim(), "cli");
     out(format!(
         "Logged in as {} ({}). Stored API key '{}' as the default credential.",
         signed.email, signed.organization, signed.key_name
     ));
+    if let Some(record) = rejected {
+        out(format!(
+            "Removed the old API key '{}' from this machine.",
+            record.name
+        ));
+    }
     Ok(())
+}
+
+/// Whether the server says this key is not valid. Anything else (no connection, a server
+/// problem) proves nothing about the key, so it counts as good.
+fn is_rejected(settings: &Settings, key: &str) -> bool {
+    ApiClient::new(&settings.base_url, key).is_ok_and(|client| {
+        matches!(
+            client.get_json(&["v1", "auth", "apikey", "me"], &[]),
+            Err(ApiError::Status { status: 401, .. })
+        )
+    })
 }
 
 fn list(format: Format, settings: &Settings) -> Result<()> {
@@ -276,10 +304,11 @@ pub enum StoreKeyError {
     Other(CliError),
 }
 
-/// Check a pasted key with the server and store it as the default credential. Nothing is
-/// stored when the server refuses it.
-pub fn store_key(settings: &Settings, key: &str) -> Result<SignedIn> {
-    store_key_checked(settings, key).map_err(|error| match error {
+/// Check a pasted key with the server and store it as the default credential, in place of
+/// `rejected`, the stored key the server no longer accepts. Nothing is stored or removed when
+/// the server refuses the new key.
+pub fn store_key(settings: &Settings, key: &str, rejected: Option<&str>) -> Result<SignedIn> {
+    store_key_checked(settings, key, rejected).map_err(|error| match error {
         StoreKeyError::Api(e) => {
             CliError::with_details("Could not validate the API key", e.summary())
         }
@@ -294,6 +323,7 @@ pub fn store_key(settings: &Settings, key: &str) -> Result<SignedIn> {
 pub fn store_key_checked(
     settings: &Settings,
     key: &str,
+    rejected: Option<&str>,
 ) -> std::result::Result<SignedIn, StoreKeyError> {
     let store = settings.credential_store().map_err(StoreKeyError::Other)?;
     let key = key.trim().to_string();
@@ -330,6 +360,11 @@ pub fn store_key_checked(
     store
         .set_default(&api_key.key_id)
         .map_err(StoreKeyError::Other)?;
+    if let Some(rejected) = rejected {
+        store
+            .forget_key(rejected, &api_key.key_id)
+            .map_err(StoreKeyError::Other)?;
+    }
     Ok(signed)
 }
 
