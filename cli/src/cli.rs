@@ -65,7 +65,7 @@ pub enum Command {
     #[command(subcommand, visible_alias = "exp")]
     Experience(ExperienceCommand),
 
-    /// Ask a live experience for a structured decision
+    /// Ask a live experience for a structured answer
     Decide {
         /// Experience ID
         #[arg(value_name = "ID")]
@@ -75,7 +75,7 @@ pub enum Command {
         #[arg(long, value_name = "JSON")]
         state: String,
 
-        /// What was done in this state, to compare with the decision
+        /// What your current system did in this state, to compare with the answer
         #[arg(long, value_name = "JSON")]
         taken: Option<String>,
 
@@ -83,7 +83,7 @@ pub enum Command {
         #[arg(long, value_parser = ["fast", "standard", "deep"])]
         effort: Option<String>,
 
-        /// Session identifier for stateful multi-step decisions (1..64 chars)
+        /// Session id for work that spans several steps (1..64 chars)
         #[arg(long, visible_alias = "session", value_name = "ID")]
         session_id: Option<String>,
 
@@ -106,12 +106,12 @@ pub enum Command {
         question: String,
     },
 
-    /// Report what happened after a decision
+    /// Report how an answer turned out
     Outcome {
         /// The decision_id returned by 'spine decide'
         decision_id: String,
 
-        /// What the decision earned
+        /// How good the result was; higher is better
         #[arg(long, allow_hyphen_values = true)]
         reward: Option<f64>,
 
@@ -295,7 +295,7 @@ pub enum ExperienceCommand {
         #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
 
-        /// Onboarding brief describing the decision or optimization problem
+        /// Brief describing the goal, in your own words
         #[arg(long, value_name = "TEXT", conflicts_with = "brief_file")]
         brief: Option<String>,
 
@@ -303,7 +303,7 @@ pub enum ExperienceCommand {
         #[arg(long, value_name = "FILE")]
         brief_file: Option<PathBuf>,
 
-        /// How better decisions should be judged
+        /// How to tell a better result from a worse one
         #[arg(long, visible_alias = "success", value_name = "TEXT")]
         success_criteria: Option<String>,
 
@@ -311,7 +311,7 @@ pub enum ExperienceCommand {
         #[arg(long, value_name = "TEXT")]
         current_method: Option<String>,
 
-        /// Hard constraints every decision must respect
+        /// Hard limits every answer must respect
         #[arg(long, value_name = "TEXT")]
         constraints: Option<String>,
 
@@ -531,7 +531,7 @@ pub enum ExperienceCommand {
         disable_idle_sleep: bool,
     },
 
-    /// Ask an experience's live model for a structured decision
+    /// Ask a live experience for a structured answer
     Decide {
         #[arg(value_name = "EXPERIENCE_ID")]
         experience_id: String,
@@ -540,7 +540,7 @@ pub enum ExperienceCommand {
         #[arg(long, value_name = "JSON")]
         state: String,
 
-        /// What was done in this state, to compare with the decision
+        /// What your current system did in this state, to compare with the answer
         #[arg(long, value_name = "JSON")]
         taken: Option<String>,
 
@@ -548,7 +548,7 @@ pub enum ExperienceCommand {
         #[arg(long, value_parser = ["fast", "standard", "deep"])]
         effort: Option<String>,
 
-        /// Session identifier for stateful multi-step decisions (1..64 chars)
+        /// Session id for work that spans several steps (1..64 chars)
         #[arg(long, visible_alias = "session", value_name = "ID")]
         session_id: Option<String>,
 
