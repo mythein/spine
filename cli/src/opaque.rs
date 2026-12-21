@@ -510,6 +510,12 @@ pub(crate) fn clean_code_name(raw: Option<&Value>) -> Option<String> {
     ok.then(|| text.to_string())
 }
 
+/// A model's code name (kind `mod`, for example `M-v13-moonwalk-mod-midi-tr-8b01de`) in the
+/// exact shape, or `None`.
+pub(crate) fn clean_model_code_name(raw: Option<&Value>) -> Option<String> {
+    clean_code_name(raw).filter(|code| code.split('-').nth(3) == Some("mod"))
+}
+
 fn insert_code_name(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
     if let Some(code) = clean_code_name(src.get("code_name")) {
         dst.insert("code_name".into(), json!(code));
@@ -811,6 +817,9 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
         .filter(|n| n.is_finite() && *n >= 0.0)
     {
         clean_serving.insert("latency_ms".into(), json!(latency));
+    }
+    if let Some(code) = clean_model_code_name(serving.and_then(|s| s.get("model_code_name"))) {
+        clean_serving.insert("model_code_name".into(), json!(code));
     }
     clean.insert("serving".into(), Value::Object(clean_serving));
 
@@ -1957,9 +1966,30 @@ mod tests {
         }));
         assert!(status.get("code_name").is_none());
         assert_eq!(status["name"], "Order dispatch");
+        let with_model = sanitize_experience_status(&json!({
+            "experience_id": "e-1",
+            "name": "Order dispatch",
+            "serving": {"live": true, "status": "live", "model_code_name": "M-v13-moonwalk-mod-midi-tr-8b01de"},
+        }));
+        assert_eq!(
+            with_model["serving"]["model_code_name"],
+            "M-v13-moonwalk-mod-midi-tr-8b01de"
+        );
+        for bad in [
+            json!("M-v13-moonwalk-exp-midi-tr-3fa9c2"),
+            json!("model-7"),
+            json!(null),
+        ] {
+            let clean = sanitize_experience_status(&json!({
+                "experience_id": "e-1",
+                "serving": {"live": false, "status": "off", "model_code_name": bad},
+            }));
+            assert!(clean["serving"].get("model_code_name").is_none(), "{bad}");
+        }
         let older =
             sanitize_experience_status(&json!({"experience_id": "e-1", "name": "Order dispatch"}));
         assert!(older.get("code_name").is_none());
+        assert!(older["serving"].get("model_code_name").is_none());
         let project = sanitize_project(&json!({
             "project_id": "p-1",
             "experiences": [

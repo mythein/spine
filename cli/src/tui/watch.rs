@@ -1391,6 +1391,19 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
                 theme.status_chip("▪", v_label, v_style),
             );
         }
+        if let Some(model) =
+            crate::opaque::clean_model_code_name(exp.pointer("/serving/model_code_name"))
+        {
+            let live = exp.pointer("/serving/live").and_then(Value::as_bool) == Some(true);
+            push_chip(
+                &mut left2_spans,
+                &mut used_left2,
+                vec![
+                    Span::styled(if live { "live model " } else { "model " }, theme.dim()),
+                    Span::styled(model, theme.faint()),
+                ],
+            );
+        }
     } else if let Some(run) = &state.run {
         let status = cell(run.get("status"), "queued");
         let label = if status == "running" {
@@ -3804,6 +3817,7 @@ mod tests {
             "project_slug": "formal-math",
             "name": "Lean4 Proof Search",
             "code_name": "M-v13-moonwalk-exp-midi-en-3fa9c2",
+            "serving": {"live": false, "status": "off", "model_code_name": "M-v13-moonwalk-mod-midi-en-6c2e90"},
             "stage": "training",
             "progress_percent": 56,
             "summary": "Training in progress.",
@@ -3851,6 +3865,7 @@ mod tests {
         for want in [
             "Lean4 Proof Search",
             "M-v13-moonwalk-exp-midi-en-3fa9c2",
+            "model M-v13-moonwalk-mod-midi-en-6c2e90",
             "formal-math",
             "2026-12-18 11:00 UTC",
             "round 4/8",

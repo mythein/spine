@@ -891,6 +891,11 @@ fn follow_lines(
         if let Some(code) = crate::opaque::clean_code_name(exp.get("code_name")) {
             title.push_str(&format!(" · {code}"));
         }
+        if let Some(model) =
+            crate::opaque::clean_model_code_name(exp.pointer("/serving/model_code_name"))
+        {
+            title.push_str(&format!(" · model {model}"));
+        }
         lines.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(title, theme.faint()),

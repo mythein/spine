@@ -178,6 +178,12 @@ def clean_code_name(raw: Any) -> Optional[str]:
     return None
 
 
+def clean_model_code_name(raw: Any) -> Optional[str]:
+    """Return a model's code name (kind ``mod``, such as ``M-v13-moonwalk-mod-midi-tr-8b01de``)."""
+    code = clean_code_name(raw)
+    return code if code is not None and code.split("-")[3] == "mod" else None
+
+
 def _sanitize_stage(raw: Any) -> str:
     return raw if isinstance(raw, str) and raw in PUBLIC_STAGES else "idle"
 
@@ -315,6 +321,7 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
         "supports_chat": bool(raw_srv.get("supports_chat", False)),
         "decisions_count": max(0, int(raw_srv.get("decisions_count") or 0)),
         "live_since": raw_srv.get("live_since") if isinstance(raw_srv.get("live_since"), str) else None,
+        "model_code_name": clean_model_code_name(raw_srv.get("model_code_name")),
     }
 
     interface: Optional[Dict[str, Any]] = None
@@ -684,6 +691,8 @@ class ExperienceServing:
     supports_chat: bool = False
     decisions_count: int = 0
     live_since: Optional[str] = None
+    model_code_name: Optional[str] = None
+    """Code name of the model that answers (or the best model while none is live); None otherwise."""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -694,6 +703,7 @@ class ExperienceServing:
             "supports_chat": self.supports_chat,
             "decisions_count": self.decisions_count,
             "live_since": self.live_since,
+            "model_code_name": self.model_code_name,
         }
 
 
@@ -806,6 +816,11 @@ class ExperienceStatus:
     queue_position: Optional[int] = None
     code_name: Optional[str] = None
     """Stable code name, for example ``M-v13-moonwalk-exp-midi-tr-3fa9c2``; None on older servers."""
+
+    @property
+    def model_code_name(self) -> Optional[str]:
+        """Code name of the experience's model (``serving.model_code_name``), or None."""
+        return self.serving.model_code_name
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Any]) -> "ExperienceStatus":

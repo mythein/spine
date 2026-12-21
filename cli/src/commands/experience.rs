@@ -1411,6 +1411,9 @@ fn show_status(status: &Value, format: Format) {
             label.push_str(&format!(" ({})", caps.join(", ")));
         }
         view.property("Serving", label);
+        if let Some(code) = serving.get("model_code_name").and_then(Value::as_str) {
+            view.property(if live { "Live model" } else { "Model" }, code);
+        }
         if let Some(count) = serving
             .get("decisions_count")
             .and_then(Value::as_u64)

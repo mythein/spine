@@ -304,6 +304,7 @@ fn hero_payload(
             "supports_sessions": true,
             "supports_feedback": true,
             "supports_chat": true,
+            "model_code_name": "M-v13-moonwalk-mod-midi-en-6c2e90",
         },
         "improvement": {
             "verdict": if best_diff > 0.0 { "improved" } else { "inconclusive" },

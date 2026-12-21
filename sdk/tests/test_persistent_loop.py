@@ -23,6 +23,7 @@ ER_MODEL_ID = "55555555-5555-5555-5555-555555555555"
 RUN_ID = "33333333-3333-3333-3333-333333333333"
 DECISION_ID = "44444444-4444-4444-4444-444444444444"
 CODE_NAME = "M-v13-moonwalk-exp-midi-tr-3fa9c2"
+MODEL_CODE_NAME = "M-v13-moonwalk-mod-midi-tr-8b01de"
 
 
 @pytest.fixture()
@@ -100,6 +101,7 @@ def server() -> Iterator[Tuple[str, List[Tuple[str, str, Any]], Dict[str, Any]]]
             "serving": {
                 "live": state["exp_serving_live"],
                 "status": "live" if state["exp_serving_live"] else "off",
+                "model_code_name": MODEL_CODE_NAME,
                 "supports_sessions": True,
                 "supports_feedback": True,
                 "supports_chat": True,
@@ -567,6 +569,9 @@ def test_sdk_always_on_projects_and_experiences_fluent_flow(
     assert exp.code_name == CODE_NAME
     assert exp.last_status.code_name == CODE_NAME
     assert exp.to_dict()["code_name"] == CODE_NAME
+    assert exp.last_status.model_code_name == MODEL_CODE_NAME
+    assert exp.last_status.serving.model_code_name == MODEL_CODE_NAME
+    assert exp.to_dict()["serving"]["model_code_name"] == MODEL_CODE_NAME
     listed_exps = proj.list_experiences()
     assert [e.code_name for e in listed_exps] == [CODE_NAME]
     assert listed_exps[0].to_dict()["code_name"] == CODE_NAME
@@ -752,3 +757,19 @@ def test_code_names_are_optional_and_only_accepted_in_the_exact_shape() -> None:
     assert malformed.to_dict()["code_name"] is None
     good_status = spine.ExperienceStatus.from_raw(dict(base, code_name=CODE_NAME))
     assert good_status.code_name == CODE_NAME and good_status.name == "Order dispatch"
+    assert good_status.model_code_name is None
+    assert good_status.serving.to_dict()["model_code_name"] is None
+
+    from spine.experiences import clean_model_code_name
+
+    assert clean_model_code_name(MODEL_CODE_NAME) == MODEL_CODE_NAME
+    assert clean_model_code_name(CODE_NAME) is None
+    assert clean_model_code_name("model-7") is None
+    with_model = spine.ExperienceStatus.from_raw(
+        dict(base, serving={"live": True, "status": "live", "model_code_name": MODEL_CODE_NAME})
+    )
+    assert with_model.model_code_name == MODEL_CODE_NAME
+    wrong_kind = spine.ExperienceStatus.from_raw(
+        dict(base, serving={"live": False, "status": "off", "model_code_name": CODE_NAME})
+    )
+    assert wrong_kind.model_code_name is None

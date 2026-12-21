@@ -27,7 +27,7 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 
 const SERVER_INSTRUCTIONS: &str = r#"Spine by Mythein is an always-on training learner: an AI system that keeps learning the user's projects and experiences, and gets better with every update and result it receives.
 
-A project holds the background of one area of the user's work. An experience is one goal inside a project: Spine builds environments from what the user describes and shares, learns in them, and keeps improving in the background. Every experience, and every model Spine makes live for it, has a stable code name such as M-v13-moonwalk-exp-midi-tr-3fa9c2 (code_name); mention it next to the experience's own name so the user can tell experiences apart. Spine is a general learner, so welcome whatever the user wants to get better at over time (operations, planning, pricing, scheduling, agents and workflows, products, research, games and more) and help them bring it to Spine.
+A project holds the background of one area of the user's work. An experience is one goal inside a project: Spine builds environments from what the user describes and shares, learns in them, and keeps improving in the background. Each experience has a stable code name (code_name, such as M-v13-moonwalk-exp-midi-tr-3fa9c2), and so does its model (serving.model_code_name); mention them next to the experience's own name. Spine is a general learner, so welcome whatever the user wants to get better at over time (operations, planning, pricing, scheduling, agents and workflows, products, research, games and more) and help them bring it to Spine.
 
 How to work with Spine:
 1. Call list_projects and reuse a matching project, or create one with create_project.
@@ -1185,7 +1185,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_experience_status",
-            "description": "Check one experience. Returns its stable code name (code_name), stage, progress, a plain-language summary, any questions Spine has for the user, whether it is live and how to use it (serving, interface), and next_step: what to do now. Stages setting_up, updating and training mean Spine is learning; needs_input means it is waiting for answers.",
+            "description": "Check one experience. Returns its stable code name (code_name), the code name of its model (serving.model_code_name, when it has one), stage, progress, a plain-language summary, any questions Spine has for the user, whether it is live and how to use it (serving, interface), and next_step: what to do now. Stages setting_up, updating and training mean Spine is learning; needs_input means it is waiting for answers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

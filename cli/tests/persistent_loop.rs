@@ -16,6 +16,7 @@ const KEY: &str = "mock-key-persistent-0000";
 const PROJECT_ID: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const EXPERIENCE_ID: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const CODE_NAME: &str = "M-v13-moonwalk-exp-midi-tr-3fa9c2";
+const MODEL_CODE_NAME: &str = "M-v13-moonwalk-mod-midi-tr-8b01de";
 const TASK_ID: &str = "11111111-1111-1111-1111-111111111111";
 const RUN_ID: &str = "33333333-3333-3333-3333-333333333333";
 const MODEL_ID: &str = "22222222-2222-2222-2222-222222222222";
@@ -180,7 +181,8 @@ impl StubServer {
                             "supports_feedback": true,
                             "supports_chat": true,
                             "decisions_count": 12,
-                            "live_since": if st.exp_serving_live { json!("2026-12-18T08:30:00Z") } else { Value::Null }
+                            "live_since": if st.exp_serving_live { json!("2026-12-18T08:30:00Z") } else { Value::Null },
+                            "model_code_name": MODEL_CODE_NAME
                         },
                         "interface": {
                             "input_schema": {"type": "object", "properties": {"queue": {"type": "integer"}}},
@@ -1062,6 +1064,7 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     assert_eq!(watched["code_name"], CODE_NAME);
     assert_eq!(watched["name"], "Delivery routing");
     assert_eq!(watched["serving"]["live"], true);
+    assert_eq!(watched["serving"]["model_code_name"], MODEL_CODE_NAME);
     assert_eq!(watched["started_at"], "2026-12-18T08:06:00Z");
     assert_eq!(watched["training"]["actors"], 64);
     assert_eq!(watched["training"]["rollouts"], 12480);
@@ -1078,6 +1081,8 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     for want in [
         "Code name",
         CODE_NAME,
+        "Live model",
+        MODEL_CODE_NAME,
         "Learning",
         "4 / 8",
         "36 / 64",
@@ -1478,6 +1483,7 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
     );
     let status = tool_json(&lines[8]);
     assert_eq!(status["code_name"], CODE_NAME);
+    assert_eq!(status["serving"]["model_code_name"], MODEL_CODE_NAME);
     assert_eq!(status["name"], "Delivery routing");
     for (tool, desc) in tools.iter().map(|t| {
         (

@@ -1325,6 +1325,15 @@ fn draw_detail(
     if let Some(code) = crate::opaque::clean_code_name(exp.get("code_name")) {
         lines.push(Line::styled(code, theme.faint()));
     }
+    if let Some(model) =
+        crate::opaque::clean_model_code_name(exp.pointer("/serving/model_code_name"))
+    {
+        let live = exp.pointer("/serving/live").and_then(Value::as_bool) == Some(true);
+        lines.push(Line::from(vec![
+            Span::styled(if live { "live model " } else { "model " }, theme.dim()),
+            Span::styled(model, theme.faint()),
+        ]));
+    }
     let updated = match (
         format_exp_relative(exp),
         exp.get("updated_at").and_then(Value::as_str),
@@ -1717,6 +1726,7 @@ mod tests {
                 "project_id": "proj-1",
                 "name": "Delivery routing",
                 "code_name": "M-v13-moonwalk-exp-midi-tr-3fa9c2",
+                "serving": {"live": false, "status": "off", "model_code_name": "M-v13-moonwalk-mod-midi-tr-8b01de"},
                 "stage": "needs_input",
                 "summary": "Waiting on shift cutoff time.",
                 "questions": [{"id": "q1", "question": "Cutoff time in UTC?"}],
@@ -1735,6 +1745,10 @@ mod tests {
         assert!(text.contains("Logistics"), "{text}");
         assert!(text.contains("Delivery routing"), "{text}");
         assert!(text.contains("M-v13-moonwalk-exp-midi-tr-3fa9c2"), "{text}");
+        assert!(
+            text.contains("model M-v13-moonwalk-mod-midi-tr-8b01de"),
+            "{text}"
+        );
         assert!(text.contains("NEEDS INPUT"), "{text}");
         assert!(text.contains("Cutoff time in UTC?"), "{text}");
         assert!(text.contains("Optimize city routes."), "{text}");
