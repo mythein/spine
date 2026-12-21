@@ -508,7 +508,7 @@ pub fn mix(counts: &[(Standing, usize)], room: usize, theme: &Theme) -> Vec<Span
 /// The sign before a state's word, the same on every screen and in every command.
 pub fn state_sign(word: &str) -> Option<char> {
     Some(match word {
-        "Training" | "Setting up" | "Updating" => '◈',
+        "Learning" | "Setting up" | "Updating" => '◈',
         "Needs input" => '◇',
         "Live" | "Yes" => '▪',
         "Ready" => '▫',

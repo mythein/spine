@@ -1242,7 +1242,7 @@ fn draw_header(frame: &mut Frame, state: &WatchState, area: Rect, theme: &Theme,
     } else if let Some(run) = &state.run {
         let name = cell(run.get("task_name"), "");
         let title = if name.is_empty() {
-            "Training run".to_string()
+            "Learning round".to_string()
         } else {
             name
         };
@@ -1520,7 +1520,7 @@ fn draw_telemetry_strip(frame: &mut Frame, state: &WatchState, area: Rect, theme
         } else if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
             ("SPEED", format!("{} trials/s", fmt_rate(rate)), theme.ink())
         } else {
-            ("STATUS", "TRAINING".to_string(), theme.accent())
+            ("STATUS", "LEARNING".to_string(), theme.accent())
         }
     } else if let Some(rate) = t.episodes_per_sec.filter(|r| *r > 0.0) {
         ("SPEED", format!("{} trials/s", fmt_rate(rate)), theme.ink())
@@ -1720,7 +1720,7 @@ fn draw_stats_row(frame: &mut Frame, state: &WatchState, area: Rect, theme: &The
         }
         if let Some(sims) = t.simulations {
             parts.push(vec![
-                Span::styled("Decisions ", theme.dim()),
+                Span::styled("Answers ", theme.dim()),
                 Span::styled(fmt_compact_count(sims), theme.ink()),
             ]);
         }
@@ -2336,7 +2336,7 @@ fn build_legend(training: &TrainingMetrics, max_width: usize, theme: &Theme) -> 
         };
         let spans = vec![
             Span::styled("━ ", p_style),
-            Span::styled("policy ", theme.faint()),
+            Span::styled("new ", theme.faint()),
             Span::styled(fmt_score(val), theme.ink()),
         ];
         let w = spans.iter().map(|s| width(&s.content)).sum();
@@ -2958,10 +2958,10 @@ fn draw_status_card(
             Span::styled(format!(" {pct:>3}%"), theme.ink()),
         ]));
         let fallback = match status.as_str() {
-            "succeeded" => "Finished. Your model is ready.",
+            "succeeded" => "Finished. A new version is ready.",
             "failed" => "This run could not finish.",
             "cancelled" => "This run was cancelled.",
-            _ => "Training is under way.",
+            _ => "Learning is under way.",
         };
         let message = sanitize_text(
             run.get("message").and_then(Value::as_str),
@@ -3848,11 +3848,11 @@ mod tests {
             "36 / 64",
             "Streams 64",
             "Trials 12.5k",
-            "Decisions 54.0k",
+            "Answers 54.0k",
             "252 trials/s",
             "ETA 2m 48s",
             "LEARNING CURVE",
-            "policy -844.0",
+            "new -844.0",
             "best -844.0 (+68.0 vs current) @ 36",
             "CURRENT -912.0",
             "◆",
@@ -4070,7 +4070,7 @@ mod tests {
         }));
         let text = render(&state, 100, 28);
         assert!(text.contains("Delivery routing"), "{text}");
-        assert!(text.contains("Training"), "{text}");
+        assert!(text.contains("Learning"), "{text}");
         assert!(text.contains("60%"), "{text}");
         assert!(text.contains("Learning from your scenarios."), "{text}");
         for forbidden in ["76800", "248", "-818.4", "ckpt-48", "48 / 64", "episodes/s"] {

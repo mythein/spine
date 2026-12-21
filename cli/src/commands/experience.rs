@@ -981,7 +981,7 @@ pub fn run_top_outcome(
     }
     match format {
         Format::Json => print_json(&clean),
-        Format::Table => out(format!("Recorded the outcome of decision {decision_id}.")),
+        Format::Table => out(format!("Recorded the outcome for answer {decision_id}.")),
     }
     Ok(())
 }
@@ -1411,7 +1411,7 @@ fn show_status(status: &Value, format: Format) {
             .and_then(Value::as_u64)
             .filter(|n| *n > 0)
         {
-            view.property("Decisions made", count.to_string());
+            view.property("Answers given", count.to_string());
         }
         if let Some(since) = serving.get("live_since").and_then(Value::as_str) {
             view.property("Live since", format_time(since));
@@ -1459,7 +1459,7 @@ fn show_status(status: &Value, format: Format) {
     view.print();
 
     if let Some(training) = training_opt {
-        let mut tview = TableView::properties("Training");
+        let mut tview = TableView::properties("Learning");
         if let Some(phase) = training.phase.as_deref() {
             tview.property(
                 "Mode",
@@ -1483,7 +1483,7 @@ fn show_status(status: &Value, format: Format) {
             tview.property("Trials", fmt_compact_count(trials));
         }
         if let Some(sims) = training.simulations {
-            tview.property("Decisions", fmt_compact_count(sims));
+            tview.property("Answers", fmt_compact_count(sims));
         }
         if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
             tview.property("Speed", format!("{} trials/s", fmt_rate(rate)));
@@ -1602,7 +1602,7 @@ fn print_decision(decision: &Value, format: Format) {
         return;
     }
     let compact = |v: Option<&Value>| v.map(Value::to_string).unwrap_or_default();
-    let mut view = TableView::properties("Decision");
+    let mut view = TableView::properties("Answer");
     view.property("Action", compact(decision.get("action")));
     if let Some(confidence) = decision.get("confidence").and_then(Value::as_f64) {
         view.property("Confidence", format!("{:.0}%", confidence * 100.0));

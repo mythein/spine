@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn a_card_has_its_title_in_the_frame_and_lines_of_one_width() {
         let mut view = TableView::new(&["Slug", "Stage", "Live"]).titled("2 experience(s)");
-        view.row(["order-dispatch", "Training", "No"]);
+        view.row(["order-dispatch", "Learning", "No"]);
         view.row(["returns", "Ready", "Yes"]);
         for room in [32, 60, 120] {
             let card = view.card(room);
@@ -555,7 +555,7 @@ mod tests {
             // At 32 the column is narrower than the word itself.
             assert!(card.contains('◈') && card.contains('▪'), "{card}");
             if room >= 60 {
-                assert!(card.contains("◈ Training") && card.contains("▪ Yes"));
+                assert!(card.contains("◈ Learning") && card.contains("▪ Yes"));
             }
             let wide = UnicodeWidthStr::width(lines[0]);
             assert!(wide <= room, "{room}:\n{card}");

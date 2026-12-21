@@ -264,7 +264,7 @@ impl WorkspaceState {
         if self.current_experience_id().as_deref() == Some(experience_id) {
             self.last_decision = Some(sanitize_experience_decision(&decision));
         }
-        self.notice = Some((Tone::Done, "Decision received.".into()));
+        self.notice = Some((Tone::Done, "Answer received.".into()));
     }
 
     fn sync_experience_in_list(&mut self, status: &Value) {
@@ -382,7 +382,7 @@ impl WorkspaceState {
                         self.mode = WorkspaceMode::Browse;
                         if let Some(id) = self.current_experience_id() {
                             self.busy = true;
-                            self.notice = Some((Tone::Note, "Asking for a decision…".into()));
+                            self.notice = Some((Tone::Note, "Asking for an answer…".into()));
                             return WorkspaceAction::TestDecide {
                                 experience_id: id,
                                 state: parsed,
@@ -609,7 +609,7 @@ fn workspace_status(state: &WorkspaceState, theme: &Theme) -> (&'static str, &'s
             Some("setting_up" | "training" | "updating")
         )
     }) {
-        return ("◈", "Training", theme.accent());
+        return ("◈", "Learning", theme.accent());
     }
     if listed.iter().any(|e| is_experience_live(e)) {
         return ("▪", "Live", theme.green());
@@ -1300,7 +1300,7 @@ fn draw_detail(
         let text = if state.loading {
             "Loading…"
         } else {
-            "Select an experience to inspect its status, updates, and live decisions."
+            "Select an experience to inspect its status, updates, and live answers."
         };
         frame.render_widget(
             Paragraph::new(Line::styled(text, theme.dim())).wrap(Wrap { trim: true }),
@@ -1385,7 +1385,7 @@ fn draw_detail(
 
     if let Some(training) = training_opt {
         lines.push(Line::raw(""));
-        lines.push(board::heading("Training", inner.width as usize, theme));
+        lines.push(board::heading("Learning", inner.width as usize, theme));
         let mut figures = Vec::new();
         let of = |done: u64, all: Option<u64>| match all {
             Some(all) => format!("{done}/{all}"),
@@ -1420,7 +1420,7 @@ fn draw_detail(
             stat_parts.push(format!("Trials {}", fmt_compact_count(r)));
         }
         if let Some(s) = training.simulations {
-            stat_parts.push(format!("Decisions {}", fmt_compact_count(s)));
+            stat_parts.push(format!("Answers {}", fmt_compact_count(s)));
         }
         if let Some(rate) = training.episodes_per_sec.filter(|r| *r > 0.0) {
             stat_parts.push(format!("{} trials/s", fmt_rate(rate)));
@@ -1515,7 +1515,7 @@ fn draw_detail(
 
     if let Some(decision) = &state.last_decision {
         lines.push(Line::raw(""));
-        lines.push(Line::styled("Last test decision:", theme.faint()));
+        lines.push(Line::styled("Last test answer:", theme.faint()));
         let action = serde_json::to_string(decision.get("action").unwrap_or(&json!(null)))
             .unwrap_or_default();
         let mut dec_spans = vec![Span::styled(format!("  action: {action}"), theme.green())];
@@ -1846,14 +1846,14 @@ mod tests {
             "Lean4 Proof Search",
             "Order Routing",
             "Updated",
-            "[ TRAINING ]",
+            "[ LEARNING ]",
             "ROUND",
             "4/8",
             "STEP",
             "36/64",
             "Streams 64",
             "Trials 12.5k",
-            "Decisions 54.0k",
+            "Answers 54.0k",
             "best -844.0 (+68.0 vs current) @ 36",
             "Decomposing algebraic goals improved closure rate.",
             "watch live dashboard",

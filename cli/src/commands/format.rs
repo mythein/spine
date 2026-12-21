@@ -64,7 +64,7 @@ pub(crate) fn stage_label(stage: &str) -> &str {
         "planning" => "Planning",
         "building" => "Building",
         "checking" => "Validating",
-        "training" => "Training",
+        "training" => "Learning",
         "evaluating" => "Evaluating",
         "packaging" => "Packaging",
         "done" => "Done",

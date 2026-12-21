@@ -163,7 +163,7 @@ impl StubServer {
                             "needs_input" => "Waiting on route duration constraint.",
                             "paused" => "Paused. Send resume to continue.",
                             "archived" => "Archived.",
-                            "training" => "Training in progress.",
+                            "training" => "Learning in progress.",
                             _ => "Setting up your experience.",
                         },
                         "improvement": {
@@ -1064,17 +1064,17 @@ fn always_on_project_and_experience_cli_work_end_to_end_with_zero_leak() {
     assert!(!stdout.contains("secret_lr"), "leaked secret_lr:\n{stdout}");
     assert!(!stdout.contains("lr=3e-4"), "leaked lr:\n{stdout}");
 
-    // Human-readable `exp status` prints Training & Learned without leaks.
+    // Human-readable `exp status` prints Learning & Learned without leaks.
     let (code, table_out, stderr) =
         run_spine_in(ws.path(), &stub.url, &["exp", "status", EXPERIENCE_ID], "");
     assert_eq!(code, 0, "stderr: {stderr}");
     for want in [
-        "Training",
+        "Learning",
         "4 / 8",
         "36 / 64",
         "Streams",
         "Trials",
-        "Decisions",
+        "Answers",
         "Speed",
         "12.5k",
         "54.0k",

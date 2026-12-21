@@ -250,7 +250,7 @@ fn totals(report: &TokenUsageReport) -> TableView {
         ),
     );
     summary.property(
-        "Training usage",
+        "Learning usage",
         format!("{} tokens", format_tokens_exact(t.training_tokens)),
     );
     summary
@@ -270,7 +270,7 @@ fn breakdown(report: &TokenUsageReport, room: Option<usize>) -> Vec<TableView> {
             .max()
             .unwrap_or(0);
         let mut daily =
-            TableView::new(&["Date", "Activity", "Total", "Serving", "Training", "Reqs"])
+            TableView::new(&["Date", "Activity", "Total", "Serving", "Learning", "Reqs"])
                 .titled("Daily Breakdown");
         for row in &report.daily {
             daily.row([
@@ -360,7 +360,7 @@ fn board(report: &TokenUsageReport, room: usize) -> String {
             "{} requests",
             format_tokens_exact(t.serving_requests_all_time)
         )),
-        total("Training", t.training_tokens),
+        total("Learning", t.training_tokens),
     ];
     let first = if fits(&figures, room) {
         let room = room.min(112);

@@ -359,7 +359,7 @@ fn draw_summary_cards(frame: &mut Frame, report: &TokenUsageReport, area: Rect, 
             theme.ink(),
         )
         .note(format!(
-            "{} training",
+            "{} learning",
             format_tokens_compact(t.training_tokens)
         ))
         .rank(3),
@@ -392,7 +392,7 @@ fn draw_daily_panel(
         Span::styled(" ━━ ", theme.green()),
         Span::styled("serving  ", theme.faint()),
         Span::styled("━━ ", theme.accent()),
-        Span::styled("training", theme.faint()),
+        Span::styled("learning", theme.faint()),
     ];
     if has_other {
         legend_spans.push(Span::styled("  ━━ ", theme.faint()));
@@ -441,7 +441,7 @@ fn draw_daily_panel(
     if show_extra {
         header_spans.push(Span::styled(format!("  {:>8}", "Serving"), theme.dim()));
         if show_training {
-            header_spans.push(Span::styled(format!("  {:>8}", "Training"), theme.dim()));
+            header_spans.push(Span::styled(format!("  {:>8}", "Learning"), theme.dim()));
         }
         header_spans.push(Span::styled(format!("  {:>6}", "Reqs"), theme.dim()));
     }
@@ -769,7 +769,7 @@ mod tests {
             "318.4k",
             "2,340 requests",
             "DAILY TOKEN USAGE (14D)",
-            "Training",
+            "Learning",
             "59.6k",
             "2026-12-18",
             "BY EXPERIENCE",
@@ -813,7 +813,7 @@ mod tests {
             "by_experience": []
         })));
         let text = render_usage(&state, 100, 26);
-        assert!(text.contains("Training"), "{text}");
+        assert!(text.contains("Learning"), "{text}");
         assert!(text.contains("other"), "{text}");
         assert!(text.contains("3.00k"), "{text}");
         assert!(

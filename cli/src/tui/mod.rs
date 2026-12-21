@@ -331,7 +331,7 @@ mod showcase_export {
         let mut events = vec![json!({
             "elapsed_seconds": 4.0,
             "kind": "stage",
-            "message": "Started training on 240 imported Lean 4 theorem traces.",
+            "message": "Started learning from 240 imported Lean 4 theorem traces.",
         })];
         if step >= 24 {
             events.push(json!({
@@ -388,7 +388,7 @@ mod showcase_export {
             "summary": if finished {
                 format!("Beats your current approach by +{best_diff:.2} on new test cases and serves live at 0.14 ms.")
             } else {
-                "Training round in progress on 240 Lean 4 olympiad theorems.".to_string()
+                "Learning round in progress on 240 Lean 4 olympiad theorems.".to_string()
             },
             "started_at": ago_iso(now, 11),
             "updated_at": ago_iso(now, if finished { 1 } else { 2 }),
@@ -459,7 +459,7 @@ mod showcase_export {
                     "name": "Lean 4 Multi-Step Proof Planner",
                     "stage": "training",
                     "served": false,
-                    "summary": "Training round 10/12 on Lean 4 theorems.",
+                    "summary": "Learning round 10/12 on Lean 4 theorems.",
                     "updated_at": ago_iso(now, 2),
                 }),
                 json!({
@@ -477,7 +477,7 @@ mod showcase_export {
                     "name": "Algebra Lemma Planner",
                     "stage": "ready",
                     "served": false,
-                    "summary": "Training finished and a model is ready.",
+                    "summary": "This round of learning is done and a new version is ready to go live.",
                     "updated_at": ago_iso(now, 95),
                 }),
                 json!({
