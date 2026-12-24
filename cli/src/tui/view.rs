@@ -251,7 +251,7 @@ fn sign_in(frame: &mut Frame, app: &App, state: &SignIn, theme: &Theme) {
 
     let mut head: Vec<Line> = mark
         .iter()
-        .map(|row| Line::styled(*row, theme.faint()).centered())
+        .map(|row| Line::styled(*row, theme.accent()).centered())
         .collect();
     if !mark.is_empty() {
         head.push(Line::raw(""));

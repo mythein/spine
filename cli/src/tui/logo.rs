@@ -19,7 +19,7 @@ pub const LARGE: &[&str] = &[
     "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣶⣶⣤⣤⣭⣙⣛⣮⣿",
 ];
 
-/// For the welcome card: 16 cells by 8 lines.
+/// For a lower window: 16 cells by 8 lines.
 pub const SMALL: &[&str] = &[
     "        ⢀⣀⣤⣶⣶⣿⣿⣿",
     "      ⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿",
