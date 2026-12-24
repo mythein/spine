@@ -1,8 +1,8 @@
 //! Factory Floor palette & shared editorial chrome helpers for the Spine TUI.
 //!
-//! Mirrors Mythein Web Console's dark tokens (`Console.module.css`): warm charcoal
-//! neutrals, crisp 1px hairlines, a single orange brand signal (`#f27a3d`), emerald
-//! (`#22c55e`) for superhuman / serving success, amber (`#f59e0b`) for baseline /
+//! Mirrors Mythein Web Console's dark tokens (`Console.module.css`): cream text and maroon
+//! hairlines, a single brand signal, the lab's sun yellow (`#ffc02e`), emerald
+//! (`#22c55e`) for superhuman / serving success, orange (`#ff8f45`) for baseline /
 //! queued / attention, and rose (`#f43f5e`) for errors. Falls back cleanly to 256
 //! colours when `COLORTERM` is not truecolor, and to unstyled `Reset` under `NO_COLOR`.
 
@@ -25,11 +25,11 @@ pub struct Theme {
     pub border_strong: Color,
     /// Unfilled progress bar track and subtle background gridlines.
     pub track: Color,
-    /// Subtle warm tint beneath the curve below baseline.
+    /// Subtle yellow tint beneath the curve below baseline.
     pub fill: Color,
     /// Soft emerald tint in the superhuman zone above baseline.
     pub fill_above: Color,
-    /// Single orange brand signal: active learning, focus borders, prompt.
+    /// Single brand signal, the lab's yellow: active learning, focus borders, prompt.
     pub accent: Color,
     /// Secondary metric series (selection score) in muted warm sandstone.
     pub orange: Color,
@@ -97,21 +97,21 @@ impl Theme {
 
     pub fn truecolor() -> Self {
         Self {
-            ink: Color::Rgb(244, 241, 238),        // #f4f1ee
-            secondary: Color::Rgb(208, 202, 196),  // #d0cac4
-            faint: Color::Rgb(155, 148, 141),      // #9b948d
-            dim: Color::Rgb(107, 101, 95),         // #6b655f
-            border: Color::Rgb(54, 50, 47),        // #36322f (lifted slightly from #2b2826)
-            border_strong: Color::Rgb(92, 86, 80), // #5c5650 (axis ticks & strong rules)
-            track: Color::Rgb(43, 40, 38),         // #2b2826
-            fill: Color::Rgb(62, 36, 22),          // warm brand tint below baseline
-            fill_above: Color::Rgb(21, 72, 41),    // emerald tint above baseline (superhuman)
-            accent: Color::Rgb(242, 122, 61),      // #f27a3d (brand orange signal)
-            orange: Color::Rgb(176, 142, 118),     // muted sandstone for secondary series
-            green: Color::Rgb(34, 197, 94),        // #22c55e (emerald)
-            amber: Color::Rgb(245, 158, 11),       // #f59e0b (amber)
-            red: Color::Rgb(244, 63, 94),          // #f43f5e (rose)
-            selected: Color::Rgb(32, 29, 27),      // lifted #1b1917 for visible selection
+            ink: Color::Rgb(255, 244, 222),         // #fff4de
+            secondary: Color::Rgb(228, 207, 174),   // #e4cfae
+            faint: Color::Rgb(184, 154, 134),       // #b89a86
+            dim: Color::Rgb(134, 105, 93),          // #86695d
+            border: Color::Rgb(80, 45, 47),         // #502d2f
+            border_strong: Color::Rgb(128, 82, 77), // #80524d (axis ticks & strong rules)
+            track: Color::Rgb(60, 29, 32),          // #3c1d20
+            fill: Color::Rgb(80, 53, 16),           // #503510 (sun tint below baseline)
+            fill_above: Color::Rgb(21, 72, 41), // #154829 (emerald tint above baseline, superhuman)
+            accent: Color::Rgb(255, 192, 46),   // #ffc02e (the lab's yellow)
+            orange: Color::Rgb(201, 151, 120),  // #c99778 (muted sandstone for secondary series)
+            green: Color::Rgb(34, 197, 94),     // #22c55e (emerald)
+            amber: Color::Rgb(255, 143, 69),    // #ff8f45 (orange, apart from the yellow)
+            red: Color::Rgb(244, 63, 94),       // #f43f5e (rose)
+            selected: Color::Rgb(58, 22, 27),   // #3a161b (visible selection)
         }
     }
 
@@ -126,10 +126,10 @@ impl Theme {
             track: Color::Indexed(236),
             fill: Color::Indexed(52),
             fill_above: Color::Indexed(22),
-            accent: Color::Indexed(208),
+            accent: Color::Indexed(214),
             orange: Color::Indexed(137),
             green: Color::Indexed(41),
-            amber: Color::Indexed(214),
+            amber: Color::Indexed(208),
             red: Color::Indexed(204),
             selected: Color::Indexed(235),
         }

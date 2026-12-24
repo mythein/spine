@@ -7,7 +7,7 @@
 # releases, checks it against the published SHA-256, and puts it in
 # ~/.local/bin. Nothing needs root.
 #
-#   SPINE_VERSION       a release to install, such as 0.13.4 (default: the latest)
+#   SPINE_VERSION       a release to install, such as 0.13.5 (default: the latest)
 #   SPINE_INSTALL_DIR   where to put the binary (default: ~/.local/bin)
 #
 # Where no binary is published for a platform, the script builds from source

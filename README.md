@@ -1,4 +1,4 @@
-<img src=".github/assets/banner.webp" width="100%" alt="Mythein: an API for building superhuman learners. The Mythein mark rises like a sun over terraces of patterned paper, in maroon, red and orange.">
+<img src=".github/assets/banner.webp" width="100%" alt="Mythein: an API for building superhuman learners. Three rays of a rising sun, the Mythein mark, in maroon on yellow.">
 
 # Spine
 
@@ -24,7 +24,7 @@ The command-line tool, on macOS and Linux (Apple silicon, Intel, and ARM):
 curl -fsSL https://raw.githubusercontent.com/mythein/spine/main/install.sh | sh
 ```
 
-The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/mythein/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.13.4`) for a specific release.
+The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/mythein/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.13.5`) for a specific release.
 
 The Python SDK requires Python 3.9 or newer and has zero dependencies:
 
