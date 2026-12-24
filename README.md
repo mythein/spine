@@ -8,11 +8,11 @@ Guides and examples live in the [Spine cookbook](https://github.com/mythein/spin
 
 <img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.13.0 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live answers, and token usage.">
 
-## What is in 0.10.0
+## What is in Spine
 
 - **Project -> Experience workflow:** Organize durable shared context in `spine project`, and create always-on learners in `spine experience` (`exp`). Experiences start automatically by default, absorb conversational updates and files, and promote improved versions to live serving seamlessly.
 - **Direct inference & outcomes:** Query any live experience with `spine decide` (including stateful `--session-id`, `--reset-session`, and `--feedback`), ask plain-language questions with `spine ask`, and report real-world outcomes with `spine outcome`.
-- **Full-screen TUI with a live learning dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with a grid of figures (projects, experiences, live, learning, needs input, tokens today), the latest activity, and a rich Unicode Braille live learning dashboard (`iter`/`budget` bars, streams, trials, answers, `trials/s`, score curves, checkpoints, events, and learned takeaways), respecting `NO_COLOR`.
+- **Full-screen TUI with a live learning dashboard:** Launch bare `spine` in a terminal for a calm, minimal Projects -> Experiences workspace with a grid of figures (projects, experiences, live, learning, needs input, tokens today), the latest activity, and a rich Unicode Braille live learning dashboard (the learning curve next to your current method, streams, trials, answers, `trials/s`, saved versions, events, and learned takeaways), respecting `NO_COLOR`.
 - **Built-in MCP server (`spine mcp`):** Exposes strictly the 12 core `Project -> Experience` tools over stdio so Claude, Codex, and Antigravity can manage projects, send updates, answer clarifying questions, upload local files safely, and call `decide`/`ask_experience`/`report_outcome`.
 - **External data & trace imports:** Pull traces from Langfuse or LangSmith (with raw I/O redacted by default) or dataset splits from Hugging Face directly into an experience with `spine experience import`, or export locally with `-o`.
 
@@ -24,7 +24,7 @@ The command-line tool, on macOS and Linux (Apple silicon, Intel, and ARM):
 curl -fsSL https://raw.githubusercontent.com/mythein/spine/main/install.sh | sh
 ```
 
-The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/mythein/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.10.0`) for a specific release.
+The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/mythein/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.13.4`) for a specific release.
 
 The Python SDK requires Python 3.9 or newer and has zero dependencies:
 
@@ -38,6 +38,8 @@ Sign in and verify access:
 spine auth login        # paste an API key from https://mythein.com/platform/keys
 spine auth whoami
 ```
+
+The first command asks you to accept the [Terms of Use](https://mythein.com/terms) and [Privacy Policy](https://mythein.com/privacy), once on each machine. Where there is no terminal to answer in, such as CI, pass `--accept-terms` or set `SPINE_ACCEPT_TERMS=2026-12-19`.
 
 ```python
 import spine
@@ -63,10 +65,18 @@ pip install ./sdk
 ```
 spine                                    The full-screen interface (at a terminal)
 
-spine auth login                         Store an API key on this machine
+spine auth login [--add]                 Store an API key on this machine (--add keeps existing keys)
+spine auth list                          List the API keys stored on this machine
+spine auth switch SELECTOR               Switch the default key to another organization
 spine auth logout [--revoke]             Remove the stored key
 spine auth status                        Check that a key is available and accepted
-spine auth whoami                        Show the user and organization of the active key
+spine auth whoami                        Show the user, organization, type, and role of the active key
+
+spine org info                           Show the active organization, your role, and its member count
+spine org list                           List your organizations and pending invitations
+spine org members                        List teammates
+spine org invite EMAIL [--role member|admin]
+spine org revoke-invite INVITE_ID        Revoke a pending invitation
 
 spine project list [--include-archived]  List projects in your organization
 spine project create NAME --summary TEXT [--context TEXT | --context-file FILE] [--slug SLUG]
@@ -104,6 +114,8 @@ spine ask ID QUESTION                    Shorthand for asking a live experience 
 spine outcome DECISION_ID [--reward N] [--outcome JSON|@FILE|-]
                                          Report how an answer turned out
 
+spine usage [--days N]                   Daily, 7-day, and all-time token usage (1 to 90 days)
+
 spine billing balance                    Prepaid balance
 spine billing prices                     Price of each GPU type per GPU-hour
 spine billing usage STARTING_ON ENDING_BEFORE [--csv PATH]
@@ -120,12 +132,12 @@ spine version                            Show the installed version
 
 Launching bare `spine` at a terminal opens the full-screen interface:
 
-- **Sign in:** Choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
+- **Sign in:** The first time, accept the Terms of Use and Privacy Policy. Then choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
 - **Overview and empty workspace:** A grid of figures on top shows projects, experiences, how many are live, learning or waiting for your input, and the tokens used today, with the latest activity below it. Narrow windows keep the figures that matter most. When empty, a crisp Mythein aperture header shows quick-start hints.
-- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline progress and learned takeaways, press `w` or `Enter` to open the live Braille learning dashboard (`Score` chart, `trials/s` bars, `Checkpoints`, `Events`, `Learned`), or press `u` to send an update/answer, `t` to try a live answer, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
+- **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline progress and learned takeaways, press `w` or `Enter` to open the live Braille learning dashboard (learning curve, `trials/s`, saved versions, events, and learned takeaways), or press `u` to send an update/answer, `t` to try a live answer, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
 - **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/update`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
 
-Keys in the workspace: `Tab` switch pane, `↑/↓` select, `u` update/answer, `t` test decide, `p` pause/resume, `r` refresh, `/` commands, `Ctrl+Q` quit. Piped or scripted, bare `spine` exits with a usage error (code 2).
+Keys in the workspace: `Tab` switch pane, `↑/↓` select, `w` or `Enter` watch live, `g` token usage, `u` update/answer, `t` try a live answer, `p` pause/resume, `r` refresh, `/` commands, `Ctrl+Q` quit. Piped or scripted, bare `spine` exits with a usage error (code 2).
 
 ### Projects and Experiences
 
@@ -166,7 +178,7 @@ Pass `--state` as inline JSON, `@FILE`, or `-` for standard input. For stateful 
 
 ### MCP server
 
-Register `spine mcp` with any stdio MCP host (Claude Desktop/Code, Codex, Antigravity):
+Sign in once with `spine auth login`, then register `spine mcp` with any stdio MCP host (Claude Desktop/Code, Codex, Antigravity):
 
 ```json
 {
@@ -191,6 +203,8 @@ It exposes 12 core tools: `list_projects`, `create_project`, `get_project`, `upd
 | `SPINE_BASE_URL` | `https://api.mythein.com` | Base URL of the API. |
 | `SPINE_CONSOLE_URL` | `https://mythein.com` | Base URL of the web console. |
 | `SPINE_CREDENTIALS_FILE` | `~/.spine/credentials.json` | Where stored keys live. |
+| `SPINE_ACCEPT_TERMS` | unset | Set to `2026-12-19` to accept the Terms of Use and Privacy Policy where nobody can answer the prompt. |
+| `SPINE_NO_AUTO_UPDATE` | unset | Set to `1` to turn off automatic background updates. |
 | `NO_COLOR` | unset | Render monochrome output in the CLI and TUI. |
 
 An empty variable counts as unset. Plain `http://` is refused unless pointing at localhost.
