@@ -1,7 +1,4 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
-  <img src=".github/assets/banner-light.png" width="100%" alt="Spine: the command-line tool and Python SDK for Mythein. Architectural limestone-grey banner with the Mythein wordmark and a halftone sunburst.">
-</picture>
+<img src=".github/assets/banner.webp" width="100%" alt="Mythein: an API for building superhuman learners. The Mythein mark rises like a sun over terraces of patterned paper, in maroon, red and orange.">
 
 # Spine
 
