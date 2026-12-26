@@ -1,10 +1,10 @@
-<img src=".github/assets/banner.webp" width="100%" alt="Mythein: an API for building superhuman learners. Three rays of a rising sun, the Mythein mark, in maroon on yellow.">
+<img src=".github/assets/banner.webp" width="100%" alt="Cerebellar: an API for building superhuman learners. Three rays of a rising sun, the Cerebellar mark, in maroon on yellow.">
 
 # Spine
 
-Spine by Mythein is an always-on training learner: an AI system that keeps learning your **Projects** and **Experiences** from what you share, takes plain-language updates, and answers live once it does better than your current method. This repository holds the `spine` CLI, full-screen TUI, and stdio MCP server (written in Rust, in `cli/`), and the stdlib-only Python SDK (in `sdk/`).
+Spine by Cerebellar is an always-on training learner: an AI system that keeps learning your **Projects** and **Experiences** from what you share, takes plain-language updates, and answers live once it does better than your current method. This repository holds the `spine` CLI, full-screen TUI, and stdio MCP server (written in Rust, in `cli/`), and the stdlib-only Python SDK (in `sdk/`).
 
-Guides and examples live in the [Spine cookbook](https://github.com/mythein/spine-cookbook).
+Guides and examples live in the [Spine cookbook](https://github.com/cerebellar-ai/spine-cookbook).
 
 <img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.13.0 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live answers, and token usage.">
 
@@ -21,25 +21,27 @@ Guides and examples live in the [Spine cookbook](https://github.com/mythein/spin
 The command-line tool, on macOS and Linux (Apple silicon, Intel, and ARM):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mythein/spine/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/cerebellar-ai/spine/main/install.sh | sh
 ```
 
-The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/mythein/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.13.5`) for a specific release.
+The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.13.5`) for a specific release.
 
 The Python SDK requires Python 3.9 or newer and has zero dependencies:
 
 ```sh
-pip install "git+https://github.com/mythein/spine.git#subdirectory=sdk"
+pip install "git+https://github.com/cerebellar-ai/spine.git#subdirectory=sdk"
 ```
+
+The package is `cerebellar-spine`, imported as `spine`. Up to 0.13.5 it was called `mythein-spine`: if you have that one, remove it first with `pip uninstall mythein-spine`, and write the new name in your requirements files.
 
 Sign in and verify access:
 
 ```sh
-spine auth login        # paste an API key from https://mythein.com/platform/keys
+spine auth login        # paste an API key from https://cerebellar.si/platform/keys
 spine auth whoami
 ```
 
-The first command asks you to accept the [Terms of Use](https://mythein.com/terms) and [Privacy Policy](https://mythein.com/privacy), once on each machine. Where there is no terminal to answer in, such as CI, pass `--accept-terms` or set `SPINE_ACCEPT_TERMS=2026-12-19`.
+The first command asks you to accept the [Terms of Use](https://cerebellar.si/terms) and [Privacy Policy](https://cerebellar.si/privacy), once on each machine. Where there is no terminal to answer in, such as CI, pass `--accept-terms` or set `SPINE_ACCEPT_TERMS=2026-12-19`.
 
 ```python
 import spine
@@ -54,7 +56,7 @@ print(client.balance().usd)
 The CLI requires Rust 1.88 or newer:
 
 ```sh
-git clone https://github.com/mythein/spine.git
+git clone https://github.com/cerebellar-ai/spine.git
 cd spine
 cargo install --path cli --locked
 pip install ./sdk
@@ -132,8 +134,8 @@ spine version                            Show the installed version
 
 Launching bare `spine` at a terminal opens the full-screen interface:
 
-- **Sign in:** The first time, accept the Terms of Use and Privacy Policy. Then choose **Sign in with Mythein** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
-- **Overview and empty workspace:** A grid of figures on top shows projects, experiences, how many are live, learning or waiting for your input, and the tokens used today, with the latest activity below it. Narrow windows keep the figures that matter most. When empty, a crisp Mythein aperture header shows quick-start hints.
+- **Sign in:** The first time, accept the Terms of Use and Privacy Policy. Then choose **Sign in with Cerebellar** (opens the web console to create a key) or **Paste an API key**. Press `Esc` to continue signed out.
+- **Overview and empty workspace:** A grid of figures on top shows projects, experiences, how many are live, learning or waiting for your input, and the tokens used today, with the latest activity below it. Narrow windows keep the figures that matter most. When empty, a crisp Cerebellar header shows quick-start hints.
 - **Projects -> Experiences workspace & live watch:** Browse projects and experiences side by side, inspect inline progress and learned takeaways, press `w` or `Enter` to open the live Braille learning dashboard (learning curve, `trials/s`, saved versions, events, and learned takeaways), or press `u` to send an update/answer, `t` to try a live answer, `p` to pause/resume, `r` to refresh, or `/` to open the command palette.
 - **Command palette & home view:** Type `/` to filter slash commands (`/workspace`, `/projects`, `/experiences`, `/watch <id>`, `/import-langfuse`, `/import-langsmith`, `/import-hf`, `/balance`, `/prices`, `/usage`, `/whoami`, `/update`, `/help`, `/quit`), or enter any `spine` command directly without a slash.
 
@@ -200,8 +202,8 @@ It exposes 12 core tools: `list_projects`, `create_project`, `get_project`, `upd
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SPINE_API_KEY` | none | API key to use. Takes precedence over the stored key. |
-| `SPINE_BASE_URL` | `https://api.mythein.com` | Base URL of the API. |
-| `SPINE_CONSOLE_URL` | `https://mythein.com` | Base URL of the web console. |
+| `SPINE_BASE_URL` | `https://api.cerebellar.si` | Base URL of the API. |
+| `SPINE_CONSOLE_URL` | `https://cerebellar.si` | Base URL of the web console. |
 | `SPINE_CREDENTIALS_FILE` | `~/.spine/credentials.json` | Where stored keys live. |
 | `SPINE_ACCEPT_TERMS` | unset | Set to `2026-12-19` to accept the Terms of Use and Privacy Policy where nobody can answer the prompt. |
 | `SPINE_NO_AUTO_UPDATE` | unset | Set to `1` to turn off automatic background updates. |
@@ -251,7 +253,7 @@ Layout:
 
 ```
 cli/                  the `spine` binary (CLI, TUI, MCP server)
-sdk/                  the stdlib-only Python package `mythein-spine`
+sdk/                  the stdlib-only Python package `cerebellar-spine`
 docs/api.md           HTTP contract used by `spine`
 tests/fixtures/       shared credentials fixture for CLI and SDK tests
 ```

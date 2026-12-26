@@ -206,7 +206,7 @@ fn login_add_list_switch_and_org_commands() {
         .success()
         .stdout;
     assert!(
-        invite.contains("https://mythein.com/invite/tok_test_1234567890"),
+        invite.contains("https://cerebellar.si/invite/tok_test_1234567890"),
         "{invite}"
     );
 
@@ -1280,6 +1280,43 @@ fn update_auto_check_is_suppressed_for_mcp_version_and_json_modes() {
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
 
+// ------------------------------------------------------------ files from before the rename
+
+/// `credentials.json` and `consent.json` as `spine` 0.13.5 wrote them.
+#[test]
+fn a_sign_in_and_consent_saved_by_0_13_5_are_read_as_before() {
+    let sandbox = Sandbox::unaccepted();
+    let consent = "{\n  \"accepted_version\": \"2026-12-19\",\n  \"accepted_at\": \"2026-12-26T10:25:57Z\"\n}\n";
+    let credentials = format!(
+        r#"{{
+  "version": 1,
+  "default": "5f0c1b1e-0000-4000-8000-0000000000aa",
+  "keys": {{
+    "5f0c1b1e-0000-4000-8000-0000000000aa": {{
+      "type": "manual",
+      "key": "{VALID_KEY}",
+      "name": "spine-cli-mock",
+      "note": "Created for the mock server",
+      "details": {{
+        "org_details": {{"id": "0a000000-0000-4000-8000-00000000000a", "name": "Example Lab"}},
+        "user_details": {{"id": "0b000000-0000-4000-8000-00000000000b", "email": "ada@example.com"}}
+      }}
+    }}
+  }}
+}}
+"#
+    );
+    std::fs::create_dir_all(sandbox.consent_file().parent().unwrap()).unwrap();
+    std::fs::write(sandbox.consent_file(), consent).unwrap();
+    std::fs::write(sandbox.credentials_file(), &credentials).unwrap();
+
+    let outcome = sandbox.run(&["auth", "status"]).success();
+    assert!(outcome.stdout.contains("Example Lab"), "{}", outcome.stdout);
+    assert!(!outcome.stderr.contains("Terms not accepted"));
+    assert_eq!(support::read(&sandbox.consent_file()), consent);
+    assert_eq!(support::read(&sandbox.credentials_file()), credentials);
+}
+
 // ------------------------------------------------------------ legal consent
 
 #[test]
@@ -1304,12 +1341,12 @@ fn unaccepted_cli_fails_closed_for_operational_commands_and_auth_login() {
             outcome.stderr
         );
         assert!(
-            outcome.stderr.contains("https://mythein.com/terms"),
+            outcome.stderr.contains("https://cerebellar.si/terms"),
             "{args:?} stderr: {}",
             outcome.stderr
         );
         assert!(
-            outcome.stderr.contains("https://mythein.com/privacy"),
+            outcome.stderr.contains("https://cerebellar.si/privacy"),
             "{args:?} stderr: {}",
             outcome.stderr
         );

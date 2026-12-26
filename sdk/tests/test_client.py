@@ -41,7 +41,7 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/v1/redirect":
             return self._send(307, {}, {"Location": "http://127.0.0.1:9/elsewhere"})
         if self.headers.get("X-API-Key") != GOOD_KEY:
-            return self._send(401, {"detail": "Sign in to Mythein or present a valid API key."})
+            return self._send(401, {"detail": "Sign in to Spine or present a valid API key."})
         if url.path == "/v1/auth/whoami":
             return self._send(200, {"email": "a@example.com", "user_id": "u1", "org_id": "o1", "org_name": "Org"})
         if url.path == "/v1/auth/apikey/me":

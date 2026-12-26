@@ -22,7 +22,7 @@ use crate::error::CliError;
 use crate::output::Format;
 
 pub const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/mythein/spine/releases?per_page=30";
+    "https://api.github.com/repos/cerebellar-ai/spine/releases?per_page=30";
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const LOCK_STALE_SECS: u64 = 10 * 60;
 const USER_AGENT: &str = concat!("spine-cli/", env!("CARGO_PKG_VERSION"));
@@ -1456,6 +1456,69 @@ mod tests {
                 patch: 1
             }
         );
+    }
+
+    #[test]
+    fn release_downloads_are_accepted_from_the_new_and_the_old_organisation() {
+        assert!(RELEASES_API_URL.contains("/repos/cerebellar-ai/spine/"));
+        for organisation in ["cerebellar-ai", "mythein"] {
+            let base = format!("https://github.com/{organisation}/spine/releases/download/v0.14.0");
+            let releases = [GitHubRelease {
+                tag_name: "v0.14.0".into(),
+                draft: false,
+                prerelease: false,
+                assets: [
+                    "spine-aarch64-apple-darwin.tar.gz",
+                    "spine-aarch64-apple-darwin.tar.gz.sha256",
+                ]
+                .map(|name| GitHubAsset {
+                    name: name.into(),
+                    browser_download_url: format!("{base}/{name}"),
+                })
+                .to_vec(),
+            }];
+            let chosen = select_latest_release(&releases, "aarch64-apple-darwin", false).unwrap();
+            assert!(chosen.archive_url.starts_with(&base));
+        }
+    }
+
+    /// GitHub answers a renamed repository's old path with 301 to
+    /// `api.github.com/repositories/<id>/...`.
+    #[test]
+    fn a_moved_release_listing_is_followed() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let moved = format!("{base}/repositories/1/releases?per_page=30");
+        let body = serde_json::json!([{
+            "tag_name": "v0.14.0",
+            "assets": [
+                {"name": "spine-aarch64-apple-darwin.tar.gz", "browser_download_url": format!("{base}/a")},
+                {"name": "spine-aarch64-apple-darwin.tar.gz.sha256", "browser_download_url": format!("{base}/s")}
+            ]
+        }])
+        .to_string();
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok(req) = server.recv() else { break };
+                if req.url().starts_with("/repos/mythein/spine/") {
+                    let header =
+                        tiny_http::Header::from_bytes(b"Location", moved.as_bytes()).unwrap();
+                    let _ = req.respond(tiny_http::Response::empty(301).with_header(header));
+                } else {
+                    let _ = req.respond(tiny_http::Response::from_string(body.clone()));
+                }
+            }
+        });
+
+        let release = fetch_latest_release(
+            &format!("{base}/repos/mythein/spine/releases?per_page=30"),
+            "aarch64-apple-darwin",
+            true,
+            Timeouts::interactive(),
+        )
+        .unwrap();
+        assert_eq!(release.tag, "v0.14.0");
+        let _ = handle.join();
     }
 
     #[test]

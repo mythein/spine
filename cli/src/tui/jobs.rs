@@ -146,9 +146,9 @@ fn safe_client_error(error: crate::error::CliError) -> String {
         || lower.contains("127.0.0.")
         || lower.contains("localhost")
     {
-        "Could not connect to Mythein. Please check your configuration and try again.".into()
+        "Could not connect to Spine. Please check your configuration and try again.".into()
     } else if error.message.trim().is_empty() {
-        "Could not connect to Mythein. Please try again.".into()
+        "Could not connect to Spine. Please try again.".into()
     } else {
         error.message
     }

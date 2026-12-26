@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the Spine command-line tool.
 #
-#   curl -fsSL https://raw.githubusercontent.com/mythein/spine/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/cerebellar-ai/spine/main/install.sh | sh
 #
 # Downloads the `spine` binary for this machine from the project's GitHub
 # releases, checks it against the published SHA-256, and puts it in
@@ -14,7 +14,7 @@
 # when a Rust toolchain (cargo) is present, and says so otherwise.
 set -eu
 
-REPOSITORY="mythein/spine"
+REPOSITORY="cerebellar-ai/spine"
 INSTALL_DIR="${SPINE_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${SPINE_VERSION:-}"
 

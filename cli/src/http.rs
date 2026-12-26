@@ -90,7 +90,7 @@ impl ApiError {
                     .unwrap_or_else(|| "Please check the input and try again.".into()),
                 429 => "Too many requests right now. Please wait a moment and try again.".into(),
                 500..=599 => {
-                    "Mythein is temporarily unavailable. Please try again in a moment.".into()
+                    "Spine is temporarily unavailable. Please try again in a moment.".into()
                 }
                 _ => safe_tui_detail(detail.as_deref()).unwrap_or_else(|| {
                     "The request could not be completed. Please try again.".into()
@@ -100,7 +100,7 @@ impl ApiError {
                 "The request timed out. Please try again in a moment.".into()
             }
             ApiError::Connection { .. } => {
-                "Mythein is temporarily unreachable. Please check your connection and try again."
+                "Spine is temporarily unreachable. Please check your connection and try again."
                     .into()
             }
             ApiError::BadResponse { .. } => {
@@ -842,7 +842,7 @@ mod tests {
     fn tui_summary_never_leaks_urls_or_ips() {
         let errs = [
             ApiError::Timeout {
-                base_url: "https://api.mythein.com".into(),
+                base_url: "https://api.cerebellar.si".into(),
             },
             ApiError::Connection {
                 base_url: "http://127.0.0.1:8787".into(),
@@ -861,7 +861,7 @@ mod tests {
             assert!(!msg.contains("https://"), "{msg}");
             assert!(!msg.contains("127.0.0.1"), "{msg}");
             assert!(!msg.contains("10.0.0.5"), "{msg}");
-            assert!(!msg.contains("api.mythein.com"), "{msg}");
+            assert!(!msg.contains("api.cerebellar.si"), "{msg}");
         }
     }
 

@@ -1396,7 +1396,7 @@ fn mcp_exposes_strictly_12_core_tools_with_safe_uploads_and_zero_leak() {
     let init = &lines[0]["result"];
     assert_eq!(init["serverInfo"]["name"], "spine");
     let instructions = init["instructions"].as_str().unwrap();
-    assert!(instructions.starts_with("Spine by Mythein is an always-on training learner"));
+    assert!(instructions.starts_with("Spine by Cerebellar is an always-on training learner"));
     assert!(instructions.contains("next_step"));
     assert!(!instructions.to_lowercase().contains("github"));
     assert!(!instructions.to_lowercase().contains("pull request"));

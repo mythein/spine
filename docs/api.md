@@ -1,10 +1,10 @@
 # Spine API: what the command-line tool calls
 
-This document lists the HTTP requests made by `spine` `0.10.0` and the `mythein-spine` Python SDK.
+This document lists the HTTP requests made by `spine` `0.10.0` and the `cerebellar-spine` Python SDK.
 
 ## Conventions
 
-- Base URL comes from `SPINE_BASE_URL` (default `https://api.mythein.com`). Plain `http://` is refused unless the host is localhost.
+- Base URL comes from `SPINE_BASE_URL` (default `https://api.cerebellar.si`). Plain `http://` is refused unless the host is localhost.
 - The API key travels in `X-API-Key` to the base URL only; redirects are not followed on API requests, and signed storage links never receive the API key.
 - Request and response bodies are JSON (`Content-Type: application/json`).
 - Error bodies use `{"detail": "..."}` (or a list of `{"loc": [...], "msg": "..."}`).
