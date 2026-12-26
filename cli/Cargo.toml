@@ -3,7 +3,7 @@ name = "spine-cli"
 version = "0.14.2"
 edition = "2021"
 rust-version = "1.88"
-description = "Training Spine from the command line: verifiable environments, RL runs and policy serving"
+description = "Training Spine from the command line: train your own model on your own task, then put it to work"
 repository = "https://github.com/cerebellar-ai/spine"
 publish = false
 

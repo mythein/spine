@@ -1,18 +1,18 @@
-<img src=".github/assets/banner.webp" width="100%" alt="Training Spine by Cerebellar: verifiable environments, distributed reinforcement learning and low-latency policy serving.">
+<img src=".github/assets/banner.webp" width="100%" alt="Training Spine by Cerebellar: train your own model on your own task, then put it to work.">
 
 # Spine
 
-Training Spine is the end-to-end RL infrastructure of [Cerebellar](https://cerebellar.si). Connect a task, dataset or custom simulator: Spine compiles a verifiable environment, trains against it with deterministic grading, and promotes only checkpoints that beat your baseline. This repository holds the `spine` CLI with its full-screen terminal interface and stdio MCP server (Rust, in `cli/`), and the zero-dependency Python SDK (in `sdk/`).
+Training Spine, by [Cerebellar](https://cerebellar.si), trains your own model on your own task. Describe the goal, bring your data or a simulator, and keep the version that beats the method you use today. This repository holds the `spine` CLI with its full-screen terminal interface and stdio MCP server (Rust, in `cli/`), and the zero-dependency Python SDK (in `sdk/`).
 
 Guides and examples live in the [Spine cookbook](https://cookbook.cerebellar.si).
 
-<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine's terminal interface: the workspace, a learning curve that rises above the baseline on Lean 4 multi-step proof planning, live policy decisions, and token usage.">
+<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine's terminal interface: the workspace, a learning curve that rises above the current method, live answers, and token usage.">
 
 ## What is in Spine
 
-- **Projects and experiences.** A project holds durable context for one domain (`spine project`). An experience (`spine experience`, or `exp`) pairs one task with its environment and deterministic grader, trains in the background, absorbs updates and files mid-run, and promotes verified checkpoints to serving.
-- **Policy serving and outcomes.** Query a live policy with `spine decide` (stateful through `--session-id`, `--reset-session` and `--feedback`), request a grounded explanation with `spine ask`, and return real-world rewards with `spine outcome`.
-- **Terminal interface with live training telemetry.** Bare `spine` opens the workspace: projects, experiences, token usage and a live dashboard with the learning curve against your baseline, streams, trials, `trials/s`, saved versions, events and learned takeaways, drawn in Unicode Braille. It respects `NO_COLOR`.
+- **Projects and experiences.** A project holds durable context for one domain (`spine project`). An experience (`spine experience`, or `exp`) is one task to get better at. It learns in the background, takes updates and files on the way, and can go live once it beats your current method.
+- **Live answers and outcomes.** Get an answer with `spine decide` (over several steps with `--session-id`, `--reset-session` and `--feedback`), ask for an explanation in plain language with `spine ask`, and report how things turned out with `spine outcome`.
+- **Terminal interface with live learning curves.** Bare `spine` opens the workspace: projects, experiences, token usage and a live dashboard with the learning curve beside your current method, saved versions, events and learned takeaways, drawn in Unicode Braille. It respects `NO_COLOR`.
 - **Stdio MCP server.** `spine mcp` exposes 12 core `Project -> Experience` tools, so Claude, Codex and Antigravity can manage projects, send updates, answer clarifying questions, upload local files and call `decide`, `ask_experience` and `report_outcome`.
 - **Trace and dataset ingestion.** `spine experience import` pulls traces from Langfuse or LangSmith, with raw I/O redacted by default, and dataset splits from Hugging Face; `-o` exports them locally instead.
 
