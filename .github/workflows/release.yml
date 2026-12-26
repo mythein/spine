@@ -1,0 +1,108 @@
+# Builds the `spine` binary for each supported platform and attaches the
+# archives, with their SHA-256 files, to a GitHub release. Runs when a tag
+# such as v0.1.0 is pushed (or manually via workflow_dispatch); install.sh
+# downloads what this publishes.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and upload (e.g. v0.10.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag: $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+      - name: The tag must match the CLI and SDK versions
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          cli_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -1)"
+          [ "v$cli_version" = "$TAG" ] || { echo "tag $TAG, Cargo version $cli_version"; exit 1; }
+          pyproject_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/pyproject.toml | head -1)"
+          [ "v$pyproject_version" = "$TAG" ] || { echo "tag $TAG, pyproject version $pyproject_version"; exit 1; }
+          sdk_version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' sdk/src/spine/__init__.py | head -1)"
+          [ "v$sdk_version" = "$TAG" ] || { echo "tag $TAG, SDK __version__ $sdk_version"; exit 1; }
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --title "spine ${TAG#v}" --generate-notes
+
+  build:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Build both macOS targets on a single arm64 runner to avoid
+          # acquiring two concurrent macOS runners under GitHub capacity limits.
+          - name: macos
+            runner: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: linux-x86_64
+            runner: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create.outputs.tag }}
+      - name: Install Rust toolchain and targets
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          for target in $TARGETS; do
+            rustup target add "$target"
+          done
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build, pack and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.create.outputs.tag }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target" -p spine-cli
+            archive="spine-$target.tar.gz"
+            tar -czf "$archive" -C "target/$target/release" spine
+            if command -v sha256sum >/dev/null; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+            gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+          done
