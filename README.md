@@ -24,7 +24,7 @@ The command-line tool, on macOS and Linux (Apple silicon, Intel, and ARM):
 curl -fsSL https://raw.githubusercontent.com/cerebellar-ai/spine/main/install.sh | sh
 ```
 
-The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.14.2`) for a specific release.
+The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.14.3`) for a specific release.
 
 The Python SDK requires Python 3.9 or newer and has zero dependencies:
 

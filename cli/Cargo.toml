@@ -1,6 +1,6 @@
 [package]
 name = "spine-cli"
-version = "0.14.2"
+version = "0.14.3"
 edition = "2021"
 rust-version = "1.88"
 description = "Training Spine from the command line: train your own model on your own task, then put it to work"
