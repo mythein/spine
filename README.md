@@ -1,4 +1,4 @@
-<img src=".github/assets/banner.webp" width="100%" alt="Cerebellar: an API for building superhuman learners. Three rays of a rising sun, the Cerebellar mark, in maroon on yellow.">
+<img src=".github/assets/banner.webp" width="100%" alt="Cerebellar: an API for building superhuman learners. Three rays of a rising sun, the Cerebellar mark, in black on light blue.">
 
 # Spine
 
@@ -6,7 +6,7 @@ Spine by Cerebellar is an always-on training learner: an AI system that keeps le
 
 Guides and examples live in the [Spine cookbook](https://github.com/cerebellar-ai/spine-cookbook).
 
-<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.13.0 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live answers, and token usage.">
+<img src=".github/assets/interface/spine-showcase.gif" width="100%" alt="Spine 0.14.1 terminal interface: workspace overview, live dual-tone Braille learning curve beating the current approach on Lean 4 multi-step proof planning, sub-millisecond live answers, and token usage.">
 
 ## What is in Spine
 
@@ -24,7 +24,7 @@ The command-line tool, on macOS and Linux (Apple silicon, Intel, and ARM):
 curl -fsSL https://raw.githubusercontent.com/cerebellar-ai/spine/main/install.sh | sh
 ```
 
-The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.14.0`) for a specific release.
+The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.14.1`) for a specific release.
 
 The Python SDK requires Python 3.9 or newer and has zero dependencies:
 

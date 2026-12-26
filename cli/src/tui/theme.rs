@@ -1,8 +1,8 @@
 //! Factory Floor palette & shared editorial chrome helpers for the Spine TUI.
 //!
-//! Mirrors the Spine Console's dark tokens (`Console.module.css`): cream text and maroon
-//! hairlines, a single brand signal, the lab's sun yellow (`#ffc02e`), emerald
-//! (`#22c55e`) for superhuman / serving success, orange (`#ff8f45`) for baseline /
+//! Mirrors the Spine Console's dark tokens (`Console.module.css`): white text and grey
+//! hairlines, a single brand signal, the lab's light blue (`#9bcbff`), emerald
+//! (`#22c55e`) for superhuman / serving success, a deeper blue (`#6fa8dc`) for baseline /
 //! queued / attention, and rose (`#f43f5e`) for errors. Falls back cleanly to 256
 //! colours when `COLORTERM` is not truecolor, and to unstyled `Reset` under `NO_COLOR`.
 
@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 pub struct Theme {
     /// Headings, primary figures, and what was typed.
     pub ink: Color,
-    /// Secondary body copy slightly quieter than ivory headings.
+    /// Secondary body copy slightly quieter than headings.
     pub secondary: Color,
     /// Muted labels, hints, and supporting descriptions.
     pub faint: Color,
@@ -25,13 +25,13 @@ pub struct Theme {
     pub border_strong: Color,
     /// Unfilled progress bar track and subtle background gridlines.
     pub track: Color,
-    /// Subtle yellow tint beneath the curve below baseline.
+    /// Subtle blue tint beneath the curve below baseline.
     pub fill: Color,
     /// Soft emerald tint in the superhuman zone above baseline.
     pub fill_above: Color,
-    /// Single brand signal, the lab's yellow: active learning, focus borders, prompt.
+    /// Single brand signal, the lab's light blue: active learning, focus borders, prompt.
     pub accent: Color,
-    /// Secondary metric series (selection score) in muted warm sandstone.
+    /// Secondary metric series (selection score) in a muted steel grey.
     pub orange: Color,
     /// Superhuman zone, live serving, peak markers, verified states.
     pub green: Color,
@@ -87,9 +87,9 @@ impl Theme {
             border: Color::Indexed(244),
             border_strong: Color::Indexed(244),
             track: Color::Indexed(244),
-            accent: Color::Indexed(166),
+            accent: Color::Indexed(32),
             green: Color::Indexed(29),
-            amber: Color::Indexed(136),
+            amber: Color::Indexed(67),
             red: Color::Indexed(161),
             ..Self::mono()
         }
@@ -97,21 +97,21 @@ impl Theme {
 
     pub fn truecolor() -> Self {
         Self {
-            ink: Color::Rgb(255, 244, 222),         // #fff4de
-            secondary: Color::Rgb(228, 207, 174),   // #e4cfae
-            faint: Color::Rgb(184, 154, 134),       // #b89a86
-            dim: Color::Rgb(134, 105, 93),          // #86695d
-            border: Color::Rgb(80, 45, 47),         // #502d2f
-            border_strong: Color::Rgb(128, 82, 77), // #80524d (axis ticks & strong rules)
-            track: Color::Rgb(60, 29, 32),          // #3c1d20
-            fill: Color::Rgb(80, 53, 16),           // #503510 (sun tint below baseline)
+            ink: Color::Rgb(244, 246, 248),         // #f4f6f8
+            secondary: Color::Rgb(205, 210, 215),   // #cdd2d7
+            faint: Color::Rgb(154, 161, 168),       // #9aa1a8
+            dim: Color::Rgb(108, 115, 122),         // #6c737a
+            border: Color::Rgb(49, 54, 59),         // #31363b
+            border_strong: Color::Rgb(86, 93, 100), // #565d64 (axis ticks & strong rules)
+            track: Color::Rgb(36, 40, 44),          // #24282c
+            fill: Color::Rgb(30, 52, 74),           // #1e344a (blue tint below baseline)
             fill_above: Color::Rgb(21, 72, 41), // #154829 (emerald tint above baseline, superhuman)
-            accent: Color::Rgb(255, 192, 46),   // #ffc02e (the lab's yellow)
-            orange: Color::Rgb(201, 151, 120),  // #c99778 (muted sandstone for secondary series)
+            accent: Color::Rgb(155, 203, 255),  // #9bcbff (the lab's light blue)
+            orange: Color::Rgb(142, 153, 164),  // #8e99a4 (steel grey for secondary series)
             green: Color::Rgb(34, 197, 94),     // #22c55e (emerald)
-            amber: Color::Rgb(255, 143, 69),    // #ff8f45 (orange, apart from the yellow)
+            amber: Color::Rgb(111, 168, 220),   // #6fa8dc (deeper blue, apart from the accent)
             red: Color::Rgb(244, 63, 94),       // #f43f5e (rose)
-            selected: Color::Rgb(58, 22, 27),   // #3a161b (visible selection)
+            selected: Color::Rgb(29, 36, 43),   // #1d242b (visible selection)
         }
     }
 
@@ -124,12 +124,12 @@ impl Theme {
             border: Color::Indexed(238),
             border_strong: Color::Indexed(242),
             track: Color::Indexed(236),
-            fill: Color::Indexed(52),
+            fill: Color::Indexed(17),
             fill_above: Color::Indexed(22),
-            accent: Color::Indexed(214),
-            orange: Color::Indexed(137),
+            accent: Color::Indexed(153),
+            orange: Color::Indexed(103),
             green: Color::Indexed(41),
-            amber: Color::Indexed(208),
+            amber: Color::Indexed(74),
             red: Color::Indexed(204),
             selected: Color::Indexed(235),
         }

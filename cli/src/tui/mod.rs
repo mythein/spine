@@ -651,4 +651,26 @@ mod showcase_export {
         std::fs::write(&out_path, serde_json::to_string(&frames).unwrap()).unwrap();
         println!("Exported {} frames to {}", frames.len(), out_path);
     }
+
+    #[test]
+    #[ignore = "exports the sign-in screen when SPINE_EXPORT_SIGN_IN is set"]
+    fn export_sign_in_screen() {
+        let out_path = std::env::var("SPINE_EXPORT_SIGN_IN")
+            .expect("set SPINE_EXPORT_SIGN_IN=/path/to/frame.json");
+        let dir = tempfile::tempdir().unwrap();
+        let creds = dir.path().join("credentials.json");
+        let settings = Settings::from_lookup(
+            |name| match name {
+                "SPINE_CREDENTIALS_FILE" => Some(creds.display().to_string()),
+                "SPINE_BASE_URL" => Some("http://127.0.0.1:9".into()),
+                "SPINE_ACCEPT_TERMS" => Some(crate::consent::LEGAL_POLICY_VERSION.into()),
+                _ => None,
+            },
+            None,
+        );
+        let app = App::new(settings);
+        let theme = Theme::truecolor();
+        let frame = dump_frame(115, 32, 0, Some("sign-in"), |f| view::draw(f, &app, &theme));
+        std::fs::write(&out_path, serde_json::to_string(&[frame]).unwrap()).unwrap();
+    }
 }
