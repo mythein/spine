@@ -16,7 +16,7 @@ use crate::config::Settings;
 use crate::error::{CliError, Result};
 use crate::http::{upload_agent, ApiClient};
 use crate::opaque::{
-    contains_forbidden, feedback_json_schema, sanitize_ask_experience,
+    contains_forbidden, feedback_json_schema, is_unsupported, sanitize_ask_experience,
     sanitize_experience_decision, sanitize_experience_status, sanitize_experience_summary,
     sanitize_experience_update_response, sanitize_project, validate_feedback,
     validate_mcp_local_file, validate_plain_filename, validate_session_id, EXPERIENCE_ACTIONS,
@@ -27,7 +27,7 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 
 const SERVER_INSTRUCTIONS: &str = r#"Spine by Cerebellar is an always-on training learner: an AI system that keeps learning the user's projects and experiences, and gets better with every update and result it receives.
 
-A project holds the background of one area of the user's work. An experience is one goal inside a project: Spine builds environments from what the user describes and shares, learns in them, and keeps improving in the background. Each experience has a stable code name (code_name, such as M-v13-moonwalk-exp-midi-tr-3fa9c2), and so does its model (serving.model_code_name); mention them next to the experience's own name. Spine is a general learner, so welcome whatever the user wants to get better at over time (operations, planning, pricing, scheduling, agents and workflows, products, research, games and more) and help them bring it to Spine.
+A project holds the background of one area of the user's work. An experience is one goal inside a project: Spine builds environments from what the user describes and shares, learns in them, and keeps improving in the background. Each experience has a stable code name (code_name, such as M-v13-moonwalk-exp-midi-tr-3fa9c2), and so does its model (serving.model_code_name); mention them next to the experience's own name. Spine is a general learner: welcome whatever the user does again and again and wants to get better at (operations, planning, pricing, scheduling, agents, research, games), when the result can be checked: late or on time, cost, tests passed. One-off work (a website, a logo, a text, an app, one bug fix, a sum) does not belong in Spine: do it directly.
 
 How to work with Spine:
 1. Call list_projects and reuse a matching project, or create one with create_project.
@@ -201,7 +201,19 @@ fn strip_http_origin_suffix(details: &str) -> &str {
     }
 }
 
+/// What Claude does with a use case that does not belong in Spine.
+const UNSUPPORTED_STEP: &str = "Spine does not take this on. Tell the user so, and do the work directly if you can. Do not send it again in other words.";
+
 fn tool_error_result(error: &CliError) -> Value {
+    if is_unsupported(&error.message) {
+        return json!({
+            "content": [{ "type": "text", "text": format!(
+                "{} Nothing was created. {UNSUPPORTED_STEP}",
+                error.message.trim()
+            ) }],
+            "isError": true
+        });
+    }
     let safe_message = if contains_forbidden(&error.message) {
         "The request could not be completed.".to_string()
     } else {
@@ -990,6 +1002,14 @@ fn next_step_for_status(obj: &Map<String, Value>) -> String {
         "paused" => {
             return "Paused. When the user wants Spine to continue, call set_experience_state with action \"resume\".".into();
         }
+        "error"
+            if obj
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_some_and(is_unsupported) =>
+        {
+            return UNSUPPORTED_STEP.into();
+        }
         "error" => {
             return "Learning stopped unexpectedly. Tell the user, then send anything new with update_experience, or call set_experience_state with action \"resume\" to try again.".into();
         }
@@ -1150,7 +1170,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "create_experience",
-            "description": "Start a new experience: one goal inside a project that Spine learns and keeps improving. Write the brief in the user's words; add success_criteria, current_method and constraints when you know them, and attach any data, examples or documents as files. Spine starts learning right away and makes the experience live once it does better than the user's current method. The result carries the experience's stable code name (code_name). Read next_step in the result.",
+            "description": "Start a new experience: one goal inside a project that Spine learns and keeps improving. It is for something done again and again whose result can be checked, not for one-off work such as a website, a text or a single fix. Write the brief in the user's words; add success_criteria, current_method and constraints when you know them, and attach any data, examples or documents as files. Spine starts learning right away and makes the experience live once it does better than the user's current method. The result carries the experience's stable code name (code_name). Read next_step in the result.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1287,6 +1307,7 @@ fn tool_definitions() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::opaque::UNSUPPORTED;
 
     #[test]
     fn mcp_initialize_and_tools_list_expose_only_clean_project_experience_surface() {
@@ -1408,6 +1429,30 @@ mod tests {
         let text = res["content"][0]["text"].as_str().unwrap();
         assert!(!text.contains("/etc/passwd"), "{text}");
         assert!(!text.contains("/v1/experiences"), "{text}");
+    }
+
+    #[test]
+    fn a_use_case_that_does_not_belong_reads_as_an_answer_and_not_as_a_failure() {
+        use crate::http::ApiError;
+
+        for said in UNSUPPORTED {
+            let error: CliError = ApiError::Status {
+                status: 422,
+                detail: Some(said.into()),
+                method: "POST",
+                path: "/v1/experiences".into(),
+            }
+            .into();
+            assert_eq!(error.message, said);
+            assert_eq!(error.details.as_deref(), Some("Nothing was created."));
+            let res = tool_error_result(&error);
+            assert_eq!(res["isError"], true);
+            let text = res["content"][0]["text"].as_str().unwrap();
+            assert!(text.starts_with(said), "{text}");
+            assert!(text.contains("Do not send it again"), "{text}");
+            assert!(!text.contains("rejected the input"), "{text}");
+            assert_plain_messaging(text, "unsupported");
+        }
     }
 
     /// Words the product does not use when it talks to people or to Claude: no talk of the
@@ -1541,6 +1586,10 @@ mod tests {
             ),
             (json!({ "stage": "paused" }), "action \"resume\""),
             (json!({ "stage": "error" }), "Learning stopped unexpectedly"),
+            (
+                json!({ "stage": "error", "summary": UNSUPPORTED[1] }),
+                "Do not send it again",
+            ),
             (json!({ "stage": "idle" }), "not started yet"),
             (json!({ "stage": "archived" }), "\"unarchive\""),
         ];

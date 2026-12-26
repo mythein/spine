@@ -134,6 +134,16 @@ impl From<ApiError> for CliError {
         if std::env::var_os("SPINE_TUI_ERRORS").is_some_and(|v| !v.is_empty() && v != "0") {
             return CliError::new(error.tui_summary());
         }
+        // Nothing was wrong with the input, and nothing was made: the answer stands by itself.
+        if let ApiError::Status {
+            detail: Some(detail),
+            ..
+        } = &error
+        {
+            if crate::opaque::is_unsupported(detail) {
+                return CliError::with_details(detail.trim(), "Nothing was created.");
+            }
+        }
         let (message, hint): (String, Option<&str>) = match &error {
             ApiError::Status { status, .. } => match status {
                 400 => ("The request was not accepted".into(), None),
