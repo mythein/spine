@@ -251,8 +251,8 @@ def test_cli_fails_closed_without_legal_consent(isolated_home: Path, server: str
     denied = unaccepted.run("auth", "whoami")
     assert denied.returncode == 1
     assert "Terms not accepted" in denied.stderr
-    assert "https://mythein.com/terms" in denied.stderr
-    assert "https://mythein.com/privacy" in denied.stderr
+    assert "https://cerebellar.si/terms" in denied.stderr
+    assert "https://cerebellar.si/privacy" in denied.stderr
     assert "--accept-terms" in denied.stderr
     assert "SPINE_ACCEPT_TERMS=2026-12-19" in denied.stderr
     assert not consent_path.exists()

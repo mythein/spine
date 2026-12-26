@@ -7,8 +7,8 @@ use std::time::Duration;
 use crate::credentials::CredentialStore;
 use crate::error::{CliError, Result};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.mythein.com";
-pub const DEFAULT_CONSOLE_URL: &str = "https://mythein.com";
+pub const DEFAULT_BASE_URL: &str = "https://api.cerebellar.si";
+pub const DEFAULT_CONSOLE_URL: &str = "https://cerebellar.si";
 
 pub const ENV_API_KEY: &str = "SPINE_API_KEY";
 pub const ENV_BASE_URL: &str = "SPINE_BASE_URL";
@@ -214,13 +214,27 @@ mod tests {
     #[test]
     fn defaults_apply_when_nothing_is_set() {
         let s = settings(&[], Some("/home/ada"));
-        assert_eq!(s.base_url, "https://api.mythein.com");
-        assert_eq!(s.console_url, "https://mythein.com");
+        assert_eq!(s.base_url, "https://api.cerebellar.si");
+        assert_eq!(s.console_url, "https://cerebellar.si");
         assert_eq!(
             s.credentials_path().unwrap(),
             Path::new("/home/ada/.spine/credentials.json")
         );
         assert_eq!(s.poll_interval, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn addresses_from_before_the_rename_are_used_as_the_user_set_them() {
+        let s = settings(
+            &[
+                (ENV_BASE_URL, "https://api.mythein.com"),
+                (ENV_CONSOLE_URL, "https://mythein.com/"),
+            ],
+            None,
+        );
+        assert_eq!(s.base_url, "https://api.mythein.com");
+        assert_eq!(s.api_keys_url(), "https://mythein.com/platform/keys");
+        assert_eq!(s.terms_url(), "https://mythein.com/terms");
     }
 
     #[test]
@@ -290,13 +304,13 @@ mod tests {
         let s = settings(&[], None);
         assert_eq!(
             s.new_api_key_url("spine-cli-laptop"),
-            "https://mythein.com/platform/keys/new?name=spine-cli-laptop"
+            "https://cerebellar.si/platform/keys/new?name=spine-cli-laptop"
         );
         assert_eq!(
             s.new_api_key_url("spine-cli-my laptop&co"),
-            "https://mythein.com/platform/keys/new?name=spine-cli-my%20laptop%26co"
+            "https://cerebellar.si/platform/keys/new?name=spine-cli-my%20laptop%26co"
         );
-        assert_eq!(s.api_keys_url(), "https://mythein.com/platform/keys");
+        assert_eq!(s.api_keys_url(), "https://cerebellar.si/platform/keys");
         let s = settings(&[(ENV_CONSOLE_URL, "http://localhost:3000/")], None);
         assert_eq!(s.api_keys_url(), "http://localhost:3000/platform/keys");
     }

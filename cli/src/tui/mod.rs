@@ -193,7 +193,7 @@ mod showcase_export {
             }));
         }
         json!({
-            "organization_id": "org-mythein-demo",
+            "organization_id": "org-cerebellar-demo",
             "window_days": 14,
             "totals": {
                 "all_time_tokens": 1_248_500,
@@ -527,7 +527,7 @@ mod showcase_export {
                 "update_id": "u1",
                 "seq": 2,
                 "kind": "data",
-                "message": "Imported 240 scored proof traces from mythein-bench/lean4-formal-math",
+                "message": "Imported 240 scored proof traces from cerebellar-bench/lean4-formal-math",
                 "created_at": ago_iso(now, 14),
             })],
         );
@@ -590,8 +590,8 @@ mod showcase_export {
         app.cwd = "~/research/formal-math".into();
         app.screen = Screen::Home;
         app.profile = Some(Profile {
-            email: "ada@mythein.com".into(),
-            organization: "Mythein Lab".into(),
+            email: "ada@cerebellar.si".into(),
+            organization: "Cerebellar Lab".into(),
             org_kind: Some("organization".into()),
             org_role: Some("owner".into()),
             balance: Some("$240.00".into()),

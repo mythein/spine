@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-DEFAULT_BASE_URL = "https://api.mythein.com"
+DEFAULT_BASE_URL = "https://api.cerebellar.si"
 ENV_BASE_URL = "SPINE_BASE_URL"
 
 

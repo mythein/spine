@@ -464,7 +464,7 @@ pub(crate) fn default_summary_for_stage(stage: &str) -> &'static str {
         "updating" => "Reviewing your latest updates and adjusting the experience.",
         "training" => "Learning in progress.",
         "ready" => "Ready.",
-        "needs_input" => "Mythein needs a quick clarification before continuing.",
+        "needs_input" => "Spine needs a quick clarification before continuing.",
         "paused" => "Paused. Send resume to continue.",
         "archived" => "Archived.",
         "error" => "Learning stopped unexpectedly. Send an update or resume to retry.",
@@ -483,7 +483,7 @@ pub(crate) fn safe_schema(value: &Value) -> bool {
     }
 }
 
-/// Returns a Mythein code name (`M-v13-moonwalk-exp-midi-tr-3fa9c2`) only when it matches
+/// Returns a Spine code name (`M-v13-moonwalk-exp-midi-tr-3fa9c2`) only when it matches
 /// `^M-v\d{1,3}-[a-z]{3,12}-(exp|mod)-(mini|midi|maxi)-(tr|en)-[0-9a-f]{6}$`; anything else
 /// is treated as absent.
 pub(crate) fn clean_code_name(raw: Option<&Value>) -> Option<String> {
@@ -1881,6 +1881,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn internal_names_stay_hidden_and_the_public_name_is_shown() {
+        for internal in [
+            "mythein_agent",
+            "the Mythein agent stopped",
+            "mythein-agent",
+            "training_spine_engine",
+        ] {
+            assert!(contains_forbidden(internal), "{internal:?} is shown");
+        }
+        for public in [
+            "Cerebellar",
+            "Spine by Cerebellar",
+            "Cerebellar Superintelligence",
+            "Cerebellar agent",
+            "Spine needs a quick clarification before continuing.",
+        ] {
+            assert!(!contains_forbidden(public), "{public:?} is hidden");
+        }
+    }
+
+    #[test]
     fn zero_leak_denylist_catches_internal_terms_and_allows_plain_prose() {
         for forbidden in [
             "Using experience_runtime with entity_transformer",
@@ -2051,7 +2072,7 @@ mod tests {
         assert!(!serialized.contains("optimizer"), "{serialized}");
         assert_eq!(
             clean["summary"],
-            "Mythein needs a quick clarification before continuing."
+            "Spine needs a quick clarification before continuing."
         );
         assert_eq!(clean["questions"].as_array().unwrap().len(), 1);
         assert_eq!(

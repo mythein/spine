@@ -144,7 +144,7 @@ impl State {
         }
     }
 
-    /// Seed two connected GitHub organizations (`warpdotdev` active, `mythein` secondary)
+    /// Seed two connected GitHub organizations (`warpdotdev` active, `cerebellar-ai` secondary)
     /// and repositories for CLI & TUI tests.
     pub fn seed_github(&mut self) {
         self.github_installations = vec![
@@ -165,10 +165,10 @@ impl State {
             json!({
                 "installation_id": 2002,
                 "account_id": 5002,
-                "account_login": "mythein",
+                "account_login": "cerebellar-ai",
                 "account_type": "Organization",
                 "account_avatar_url": "https://avatars.githubusercontent.com/u/5002?v=4",
-                "manage_url": "https://github.com/organizations/mythein/settings/installations/2002",
+                "manage_url": "https://github.com/organizations/cerebellar-ai/settings/installations/2002",
                 "repository_selection": "all",
                 "permissions": {"contents": "write", "issues": "write", "metadata": "read"},
                 "suspended_at": null,
@@ -227,26 +227,26 @@ impl State {
                 json!({
                     "repo_id": 201,
                     "installation_id": 2002,
-                    "full_name": "mythein/spine",
+                    "full_name": "cerebellar-ai/spine",
                     "name": "spine",
-                    "owner_login": "mythein",
+                    "owner_login": "cerebellar-ai",
                     "default_branch": "main",
                     "private": false,
                     "archived": false,
-                    "html_url": "https://github.com/mythein/spine",
+                    "html_url": "https://github.com/cerebellar-ai/spine",
                     "is_selected": false,
                     "synced_at": "2026-12-17T09:30:00Z",
                 }),
                 json!({
                     "repo_id": 202,
                     "installation_id": 2002,
-                    "full_name": "mythein/backend",
+                    "full_name": "cerebellar-ai/backend",
                     "name": "backend",
-                    "owner_login": "mythein",
+                    "owner_login": "cerebellar-ai",
                     "default_branch": "main",
                     "private": true,
                     "archived": false,
-                    "html_url": "https://github.com/mythein/backend",
+                    "html_url": "https://github.com/cerebellar-ai/backend",
                     "is_selected": false,
                     "synced_at": "2026-12-17T09:30:00Z",
                 }),
@@ -641,7 +641,7 @@ fn route(
                     "expires_at": "2026-12-25T10:00:00Z",
                 },
                 "invite_token": "tok_test_1234567890",
-                "invite_url": "https://mythein.com/invite/tok_test_1234567890",
+                "invite_url": "https://cerebellar.si/invite/tok_test_1234567890",
             }))
         }
         (Method::Delete, ["v1", "orgs", org_id, "invitations", "inv-0001"])
@@ -1444,12 +1444,12 @@ fn github_routes(
             ok(json!({
                 "configured": state.github_configured,
                 "connected": !installations.is_empty(),
-                "app_slug": "mythein",
-                "bot_login": "mythein[bot]",
+                "app_slug": "cerebellar",
+                "bot_login": "cerebellar[bot]",
                 "bot_id": 370_317_400u64,
-                "bot_email": "370317400+mythein[bot]@users.noreply.github.com",
-                "coauthor_trailer": "Co-authored-by: mythein[bot] <370317400+mythein[bot]@users.noreply.github.com>",
-                "install_url": "https://github.com/apps/mythein/installations/new",
+                "bot_email": "370317400+cerebellar[bot]@users.noreply.github.com",
+                "coauthor_trailer": "Co-authored-by: cerebellar[bot] <370317400+cerebellar[bot]@users.noreply.github.com>",
+                "install_url": "https://github.com/apps/cerebellar/installations/new",
                 "installations": installations,
                 "active_installation_id": active_id,
                 "selected_repo_count": selected_repos.len(),
@@ -1468,7 +1468,7 @@ fn github_routes(
                 .insert(token.clone(), (source, 0));
             created(json!({
                 "state": token,
-                "install_url": format!("https://github.com/apps/mythein/installations/new?state={token}"),
+                "install_url": format!("https://github.com/apps/cerebellar/installations/new?state={token}"),
                 "expires_at": in_seconds(900),
             }))
         }

@@ -481,18 +481,18 @@ fn handle(mut request: Request, state: &Arc<Mutex<DemoState>>) {
                 "key_id": mock::KEY_ID,
                 "name": "spine-showcase",
                 "details": {
-                    "org_details": {"id": mock::ORG_ID, "name": "Mythein Lab"},
-                    "user_details": {"id": mock::USER_ID, "email": "ada@mythein.com"},
+                    "org_details": {"id": mock::ORG_ID, "name": "Cerebellar Lab"},
+                    "user_details": {"id": mock::USER_ID, "email": "ada@cerebellar.si"},
                 },
             }),
         ),
         (Method::Get, ["v1", "auth", "whoami"]) => (
             200,
             json!({
-                "email": "ada@mythein.com",
+                "email": "ada@cerebellar.si",
                 "user_id": mock::USER_ID,
                 "org_id": mock::ORG_ID,
-                "org_name": "Mythein Lab",
+                "org_name": "Cerebellar Lab",
                 "org_kind": "organization",
                 "org_role": "owner",
                 "legal_accepted_version": LEGAL_VERSION,
@@ -513,7 +513,7 @@ fn handle(mut request: Request, state: &Arc<Mutex<DemoState>>) {
             json!({
                 "organizations": [{
                     "id": mock::ORG_ID,
-                    "name": "Mythein Lab",
+                    "name": "Cerebellar Lab",
                     "kind": "organization",
                     "role": "owner",
                     "member_count": 4,

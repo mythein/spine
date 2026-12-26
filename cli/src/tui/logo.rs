@@ -1,5 +1,5 @@
 //! The lab's mark in braille, drawn from the site's own path (components/BrandLockup.tsx in
-//! mythein-client) at two sizes: each character is two dots across and four down, so the
+//! the web client) at two sizes: each character is two dots across and four down, so the
 //! dots come out square in a terminal cell. Three rays from one point, each twice as wide as
 //! the one before it.
 

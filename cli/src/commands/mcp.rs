@@ -25,7 +25,7 @@ use crate::opaque::{
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-const SERVER_INSTRUCTIONS: &str = r#"Spine by Mythein is an always-on training learner: an AI system that keeps learning the user's projects and experiences, and gets better with every update and result it receives.
+const SERVER_INSTRUCTIONS: &str = r#"Spine by Cerebellar is an always-on training learner: an AI system that keeps learning the user's projects and experiences, and gets better with every update and result it receives.
 
 A project holds the background of one area of the user's work. An experience is one goal inside a project: Spine builds environments from what the user describes and shares, learns in them, and keeps improving in the background. Each experience has a stable code name (code_name, such as M-v13-moonwalk-exp-midi-tr-3fa9c2), and so does its model (serving.model_code_name); mention them next to the experience's own name. Spine is a general learner, so welcome whatever the user wants to get better at over time (operations, planning, pricing, scheduling, agents and workflows, products, research, games and more) and help them bring it to Spine.
 
@@ -1299,7 +1299,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
         assert_eq!(init["result"]["serverInfo"]["name"], "spine");
         let instructions = init["result"]["instructions"].as_str().unwrap();
-        assert!(instructions.starts_with("Spine by Mythein is an always-on training learner"));
+        assert!(instructions.starts_with("Spine by Cerebellar is an always-on training learner"));
         assert!(instructions.contains("environments"));
         assert!(instructions.contains("next_step"));
         assert!(instructions.contains("update_experience"));

@@ -17,7 +17,7 @@ use crate::config::Settings;
 use crate::consent;
 use crate::update::{self, UpdateBanner, UpdateOutcome};
 
-pub const DOCS_URL: &str = "https://cookbook.mythein.com";
+pub const DOCS_URL: &str = "https://cookbook.cerebellar.si";
 
 /// The first words `spine` itself understands, so a line without a slash can run as one.
 const SPINE_WORDS: &[&str] = &[
@@ -108,7 +108,7 @@ pub enum Stage {
 /// The ways in, as the sign-in screen lists them: a name and a line under it.
 pub const SIGN_IN_CHOICES: [(&str, &str); 2] = [
     (
-        "Sign in with Mythein",
+        "Sign in with Cerebellar",
         "Opens the console to create a key for this machine",
     ),
     ("Paste an API key", "Use a key you already have"),

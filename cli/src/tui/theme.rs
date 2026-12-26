@@ -1,6 +1,6 @@
 //! Factory Floor palette & shared editorial chrome helpers for the Spine TUI.
 //!
-//! Mirrors Mythein Web Console's dark tokens (`Console.module.css`): cream text and maroon
+//! Mirrors the Spine Console's dark tokens (`Console.module.css`): cream text and maroon
 //! hairlines, a single brand signal, the lab's sun yellow (`#ffc02e`), emerald
 //! (`#22c55e`) for superhuman / serving success, orange (`#ff8f45`) for baseline /
 //! queued / attention, and rose (`#f43f5e`) for errors. Falls back cleanly to 256

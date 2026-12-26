@@ -1,10 +1,10 @@
 [package]
 name = "spine-cli"
-version = "0.13.5"
+version = "0.14.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Command-line tool for the Spine training and serving API"
-repository = "https://github.com/mythein/spine"
+repository = "https://github.com/cerebellar-ai/spine"
 publish = false
 
 [[bin]]

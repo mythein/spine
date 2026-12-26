@@ -759,7 +759,7 @@ pub fn draw(
             frame,
             main,
             theme.faint(),
-            "MYTHEIN · SPINE",
+            "CEREBELLAR · SPINE",
             "No projects yet. Create a project to start an always-on experience.",
             Some(hint),
             theme,
@@ -769,7 +769,7 @@ pub fn draw(
             frame,
             main,
             theme.accent(),
-            "MYTHEIN · SPINE",
+            "CEREBELLAR · SPINE",
             &format!("{spinner} Syncing your workspace…"),
             None,
             theme,
@@ -1994,6 +1994,18 @@ mod tests {
         for (cols, rows) in [(20, 8), (40, 12), (60, 16), (72, 20), (80, 24), (220, 60)] {
             let text = render(&many(5), cols, rows);
             assert_eq!(text.lines().count(), usize::from(rows));
+        }
+    }
+
+    #[test]
+    fn the_empty_workspace_heading_fits_the_narrowest_window_that_shows_it() {
+        let empty = WorkspaceState::new();
+        for (cols, rows) in [(44, 24), (80, 24), (220, 60)] {
+            let text = render(&empty, cols, rows);
+            assert!(
+                text.contains("CEREBELLAR · SPINE"),
+                "{cols}x{rows}:\n{text}"
+            );
         }
     }
 

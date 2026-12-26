@@ -143,7 +143,7 @@ def default_summary_for_stage(stage: str) -> str:
         "updating": "Reviewing your latest updates and adjusting the experience.",
         "training": "Learning in progress.",
         "ready": "Ready.",
-        "needs_input": "Mythein needs a quick clarification before continuing.",
+        "needs_input": "Spine needs a quick clarification before continuing.",
         "paused": "Paused. Send resume to continue.",
         "archived": "Archived.",
         "error": "Learning stopped unexpectedly. Send an update or resume to retry.",
@@ -168,7 +168,7 @@ def sanitize_schema(raw: Any) -> Optional[Dict[str, Any]]:
 
 
 def clean_code_name(raw: Any) -> Optional[str]:
-    """Return a Mythein code name such as ``M-v13-moonwalk-exp-midi-tr-3fa9c2``.
+    """Return a Spine code name such as ``M-v13-moonwalk-exp-midi-tr-3fa9c2``.
 
     Every experience and model has a stable code name. Anything not in that exact shape
     (including a missing value from an older server) is treated as absent.
@@ -1023,7 +1023,7 @@ def _validate_inline_files(inline_files: Optional[Sequence[Mapping[str, Any]]]) 
 
 
 class Project:
-    """Fluent handle for a persistent Mythein Project."""
+    """Fluent handle for a persistent Spine Project."""
 
     def __init__(self, client: "Client", raw: Mapping[str, Any]) -> None:
         self._client = client

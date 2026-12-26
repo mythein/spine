@@ -24,7 +24,7 @@ pub const LEGAL_POLICY_VERSION: &str = "2026-12-19";
 
 /// Plain-language refusal message printed when consent is declined.
 pub const DECLINED_MESSAGE: &str =
-    "Terms not accepted. You must accept the Mythein Terms of Use and Privacy Policy to continue.";
+    "Terms not accepted. You must accept the Cerebellar Terms of Use and Privacy Policy to continue.";
 
 pub const CONSENT_HEADING: &str = "Terms of Use & Privacy Policy";
 pub const CONSENT_CHECKBOX_LABEL: &str =
@@ -33,7 +33,7 @@ pub const CONSENT_CHECKBOX_LABEL: &str =
 pub const DISCLOSURES: [(&str, &str); 3] = [
     (
         "Data collection",
-        "We collect account, workspace, prompt, experience, output, and usage data when you use Mythein.",
+        "We collect account, workspace, prompt, experience, output, and usage data when you use Spine.",
     ),
     (
         "Third-party AI providers",
@@ -41,7 +41,7 @@ pub const DISCLOSURES: [(&str, &str); 3] = [
     ),
     (
         "Product improvement",
-        "We use collected data to operate, debug, evaluate, and improve Mythein products and services.",
+        "We use collected data to operate, debug, evaluate, and improve Cerebellar products and services.",
     ),
 ];
 
@@ -373,8 +373,8 @@ mod tests {
             assert!(rendered.contains("Gemini by Google"));
             assert!(rendered.contains("Claude by Anthropic"));
             assert!(rendered.contains("Codex by OpenAI"));
-            assert!(rendered.contains("https://mythein.com/terms"));
-            assert!(rendered.contains("https://mythein.com/privacy"));
+            assert!(rendered.contains("https://cerebellar.si/terms"));
+            assert!(rendered.contains("https://cerebellar.si/privacy"));
             assert!(rendered.contains("Accept Terms of Use and Privacy Policy? [y/N]: "));
         }
 
