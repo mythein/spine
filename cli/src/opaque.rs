@@ -255,6 +255,17 @@ const FORBIDDEN_EXTENSIONS: &[&str] = &[
     ".safetensors",
 ];
 
+/// What Spine answers when a use case does not belong in it, in the person's language.
+pub(crate) const UNSUPPORTED: [&str; 2] = [
+    "This use case is not suitable for modeling with Spine and is not supported.",
+    "Bu kullanım senaryosu Spine ile modellemeye uygun değil ve desteklenmiyor.",
+];
+
+/// Whether `text` is that answer.
+pub(crate) fn is_unsupported(text: &str) -> bool {
+    UNSUPPORTED.contains(&text.trim())
+}
+
 /// True if `text` contains any local path, URL, code extension, IPv4, or internal runtime/RL term.
 pub(crate) fn contains_forbidden(text: &str) -> bool {
     let normalized = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
